@@ -14,6 +14,7 @@ import { DEMO_USERS, seedDatabase } from '@/db/seed';
 import {
   createAppointmentInDatabase,
   getAppointmentDetailForParticipant,
+  revealAppointmentPhoneForParticipant,
   transitionAppointmentState,
 } from '@/services/appointment.service';
 import { searchListings } from '@/services/search.service';
@@ -136,13 +137,21 @@ describe('Phase 6 DoD (Core MVP Milestone #1) — Chat Realtime RLS, Appointment
       expect(apptNam.ok).toBe(true);
       if (!apptLinh.ok || !apptNam.ok) throw new Error('Expected appts');
 
-      // Before acceptance (PENDING_ACCEPT), phone MUST NOT be decrypted!
+      // Before acceptance (PENDING_ACCEPT), Click-to-Reveal MUST be unavailable and NO plaintext phone in page view!
       const beforeAcceptView = await getAppointmentDetailForParticipant(
         DEMO_USERS.linhFpt.id,
         apptLinh.data.appointmentId,
         testDb
       );
-      expect(beforeAcceptView?.counterpartyUnlockedPhone).toBeNull();
+      expect(beforeAcceptView?.canRevealCounterpartyPhone).toBe(false);
+      expect('counterpartyUnlockedPhone' in (beforeAcceptView ?? {})).toBe(false);
+      const prematureReveal = await revealAppointmentPhoneForParticipant({
+        actorUserId: DEMO_USERS.linhFpt.id,
+        appointmentId: apptLinh.data.appointmentId,
+        database: testDb,
+        now,
+      });
+      expect(prematureReveal.ok).toBe(false);
 
       // 4. Seller (Minh) accepts Linh's appointment -> CONFIRMED_RESERVED
       const acceptLinh = await transitionAppointmentState({
@@ -167,15 +176,26 @@ describe('Phase 6 DoD (Core MVP Milestone #1) — Chat Realtime RLS, Appointment
         expect(doubleAccept.code).toBe('CONFLICT');
       }
 
-      // Now in CONFIRMED_RESERVED, Linh sees Minh's decrypted phone, and 3rd-party Nam gets null (0 IDOR)!
+      // Now in CONFIRMED_RESERVED, initial view does NOT leak plaintext phone; Click-to-Reveal unlocks Minh's phone for Linh, and 3rd-party Nam gets FORBIDDEN (0 IDOR)!
       const confirmedView = await getAppointmentDetailForParticipant(
         DEMO_USERS.linhFpt.id,
         apptLinh.data.appointmentId,
         testDb
       );
-      expect(confirmedView?.counterpartyUnlockedPhone).toBe(
-        DEMO_USERS.minhHust.rawPhone
-      );
+      expect(confirmedView?.canRevealCounterpartyPhone).toBe(true);
+      expect('counterpartyUnlockedPhone' in (confirmedView ?? {})).toBe(false);
+
+      const linhReveal = await revealAppointmentPhoneForParticipant({
+        actorUserId: DEMO_USERS.linhFpt.id,
+        appointmentId: apptLinh.data.appointmentId,
+        clientIp: '203.113.152.10',
+        database: testDb,
+        now,
+      });
+      expect(linhReveal.ok).toBe(true);
+      if (linhReveal.ok) {
+        expect(linhReveal.data.phone).toBe(DEMO_USERS.minhHust.rawPhone);
+      }
 
       const thirdPartyIdorView = await getAppointmentDetailForParticipant(
         DEMO_USERS.namMinor17.id,
@@ -184,15 +204,42 @@ describe('Phase 6 DoD (Core MVP Milestone #1) — Chat Realtime RLS, Appointment
       );
       expect(thirdPartyIdorView).toBeNull();
 
-      // 5. Complete Pass 1-tap -> COMPLETED_PASSED & listing becomes PASSED
-      const completed = await transitionAppointmentState({
+      const thirdPartyReveal = await revealAppointmentPhoneForParticipant({
+        actorUserId: DEMO_USERS.namMinor17.id,
+        appointmentId: apptLinh.data.appointmentId,
+        database: testDb,
+        now,
+      });
+      expect(thirdPartyReveal.ok).toBe(false);
+      if (!thirdPartyReveal.ok) {
+        expect(thirdPartyReveal.code).toBe('FORBIDDEN');
+      }
+
+      // 5. Two-sided 1-tap handover on <= 150k adult listing: Seller alone stays CONFIRMED_RESERVED, then Buyer cross-confirms -> COMPLETED_PASSED
+      const sellerFirstConfirm = await transitionAppointmentState({
         actorUserId: DEMO_USERS.minhHust.id,
         appointmentId: apptLinh.data.appointmentId,
         transition: 'COMPLETE_PASSED',
         database: testDb,
         now,
       });
-      expect(completed.ok).toBe(true);
+      expect(sellerFirstConfirm.ok).toBe(true);
+      if (sellerFirstConfirm.ok) {
+        expect(sellerFirstConfirm.data.newStatus).toBe('CONFIRMED_RESERVED');
+        expect(sellerFirstConfirm.data.awaitingCounterpartyConfirmation).toBe(true);
+      }
+
+      const buyerSecondConfirm = await transitionAppointmentState({
+        actorUserId: DEMO_USERS.linhFpt.id,
+        appointmentId: apptLinh.data.appointmentId,
+        transition: 'COMPLETE_PASSED',
+        database: testDb,
+        now,
+      });
+      expect(buyerSecondConfirm.ok).toBe(true);
+      if (buyerSecondConfirm.ok) {
+        expect(buyerSecondConfirm.data.newStatus).toBe('COMPLETED_PASSED');
+      }
 
       // Once COMPLETED_PASSED, phone is automatically re-locked (not leaked forever after meetup!)
       const afterCompleteView = await getAppointmentDetailForParticipant(
@@ -202,7 +249,14 @@ describe('Phase 6 DoD (Core MVP Milestone #1) — Chat Realtime RLS, Appointment
       );
       expect(afterCompleteView?.appointment.status).toBe('COMPLETED_PASSED');
       expect(afterCompleteView?.listing.status).toBe('PASSED');
-      expect(afterCompleteView?.counterpartyUnlockedPhone).toBeNull();
+      expect(afterCompleteView?.canRevealCounterpartyPhone).toBe(false);
+      const afterCompleteReveal = await revealAppointmentPhoneForParticipant({
+        actorUserId: DEMO_USERS.linhFpt.id,
+        appointmentId: apptLinh.data.appointmentId,
+        database: testDb,
+        now,
+      });
+      expect(afterCompleteReveal.ok).toBe(false);
     } finally {
       await pglite.close();
     }

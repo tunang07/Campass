@@ -7,47 +7,40 @@ import {
   CheckCircle2,
   ImagePlus,
   Loader2,
+  ShieldCheck,
   Star,
   X,
 } from 'lucide-react';
 import { cleanupOrphanedDraftImagesAction } from '@/actions/media.actions';
 import type { ListingImageItem } from '@/db/schema';
+import {
+  blobToDataUrl,
+  CLIENT_COMPRESS_TARGET_MAX_BYTES,
+  compressImageOnClient,
+  computeConstrainedDimensions,
+  isHeicOrHeifFile,
+} from '@/lib/media/client-compress';
 import { cn } from '@/lib/utils';
 
 export const MAX_IMAGES_PER_LISTING = 5;
 export const MAX_IMAGE_DIMENSION_PX = 1200;
-export const MAX_WEBP_BYTES = 200 * 1024; // <= 200KB
+export const MAX_WEBP_BYTES = CLIENT_COMPRESS_TARGET_MAX_BYTES; // < 300KB
 
 export function calculateResizedDimensions(
   originalWidth: number,
   originalHeight: number,
   maxDimension = MAX_IMAGE_DIMENSION_PX
 ): { width: number; height: number } {
-  if (originalWidth <= maxDimension && originalHeight <= maxDimension) {
-    return { width: originalWidth, height: originalHeight };
-  }
-  const ratio = Math.min(
-    maxDimension / originalWidth,
-    maxDimension / originalHeight
+  return computeConstrainedDimensions(
+    originalWidth,
+    originalHeight,
+    maxDimension
   );
-  return {
-    width: Math.max(1, Math.round(originalWidth * ratio)),
-    height: Math.max(1, Math.round(originalHeight * ratio)),
-  };
 }
 
 export function isHeicFile(file: File): boolean {
-  const lowerName = file.name.toLowerCase();
-  const lowerType = file.type.toLowerCase();
-  return (
-    lowerType === 'image/heic' ||
-    lowerType === 'image/heif' ||
-    lowerName.endsWith('.heic') ||
-    lowerName.endsWith('.heif')
-  );
+  return isHeicOrHeifFile(file);
 }
-
-const MAX_HEIC_FALLBACK_BYTES = 5 * 1024 * 1024;
 
 interface PendingUpload {
   id: string;
@@ -55,108 +48,21 @@ interface PendingUpload {
   stage: 'compressing' | 'uploading';
 }
 
-async function decodeAndCompressToWebp(file: File): Promise<{
+export interface CompressedPhotoCallbackPayload {
   blob: Blob;
-  width: number;
-  height: number;
-  dataUrl: string;
+  mimeType: string;
   sizeKb: number;
-  usedHeicEdgeFallback?: boolean;
-}> {
-  let bitmap: ImageBitmap;
-  try {
-    bitmap = await createImageBitmap(file);
-  } catch {
-    if (isHeicFile(file)) {
-      if (file.size > MAX_HEIC_FALLBACK_BYTES) {
-        throw new Error(
-          'Ảnh iPhone .HEIC vượt quá 5MB. Bạn vui lòng chọn ảnh nhẹ hơn hoặc mở bằng Safari để tự động nén sang WebP.'
-        );
-      }
-      const placeholderSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600"><rect width="800" height="600" fill="#ecfdf5"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" font-family="sans-serif" font-size="24" fill="#047857">iPhone HEIC Auto-WebP</text></svg>`;
-      const placeholderDataUrl = `data:image/svg+xml;utf8,${encodeURIComponent(placeholderSvg)}`;
-      return {
-        blob: file,
-        width: 1200,
-        height: 900,
-        dataUrl: placeholderDataUrl,
-        sizeKb: Math.round(file.size / 1024),
-        usedHeicEdgeFallback: true,
-      };
-    }
-    throw new Error('Không thể đọc định dạng file ảnh này. Hãy chọn JPG, PNG, WebP hoặc HEIC.');
-  }
-
-  let { width, height } = calculateResizedDimensions(
-    bitmap.width,
-    bitmap.height,
-    MAX_IMAGE_DIMENSION_PX
-  );
-
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    bitmap.close();
-    throw new Error('Trình duyệt không hỗ trợ nén ảnh Canvas 2D');
-  }
-
-  const qualities = [0.82, 0.7, 0.58, 0.46, 0.34];
-  let bestBlob: Blob | null = null;
-
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    canvas.width = width;
-    canvas.height = height;
-    ctx.clearRect(0, 0, width, height);
-    ctx.drawImage(bitmap, 0, 0, width, height);
-
-    for (const q of qualities) {
-      const candidate = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob((b) => resolve(b), 'image/webp', q)
-      );
-      if (candidate) {
-        bestBlob = candidate;
-        if (candidate.size <= MAX_WEBP_BYTES) {
-          break;
-        }
-      }
-    }
-
-    if (bestBlob && bestBlob.size <= MAX_WEBP_BYTES) {
-      break;
-    }
-
-    width = Math.max(320, Math.round(width * 0.75));
-    height = Math.max(320, Math.round(height * 0.75));
-  }
-
-  bitmap.close();
-
-  if (!bestBlob || bestBlob.size > MAX_WEBP_BYTES) {
-    throw new Error('Không thể nén ảnh xuống dưới ngưỡng 200KB.');
-  }
-
-  const dataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('Lỗi đọc dữ liệu WebP'));
-    reader.readAsDataURL(bestBlob);
-  });
-
-  return {
-    blob: bestBlob,
-    width,
-    height,
-    dataUrl,
-    sizeKb: Math.max(1, Math.round(bestBlob.size / 1024)),
-  };
+  exifStripped: boolean;
 }
 
 export function ImageUploader({
   images,
   onChange,
+  onFirstCompressedBlob,
 }: {
   images: ListingImageItem[];
   onChange: (nextImages: ListingImageItem[]) => void;
+  onFirstCompressedBlob?: (payload: CompressedPhotoCallbackPayload) => void;
 }): React.JSX.Element {
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
@@ -164,6 +70,7 @@ export function ImageUploader({
   const [sizeByFileId, setSizeByFileId] = useState<Record<string, number>>({});
   const [isDragging, setIsDragging] = useState(false);
   const [heicNotice, setHeicNotice] = useState(false);
+  const [exifStrippedCount, setExifStrippedCount] = useState(0);
 
   const isUploading = pendingUploads.length > 0;
 
@@ -179,6 +86,8 @@ export function ImageUploader({
     const batch = selected.slice(0, availableSlots);
     const uploadedItems: ListingImageItem[] = [];
     const nextSizes: Record<string, number> = {};
+    let firstCompressedForCallback: CompressedPhotoCallbackPayload | null = null;
+    let newlyStrippedExif = 0;
 
     try {
       for (const rawFile of batch) {
@@ -193,10 +102,34 @@ export function ImageUploader({
           { id: tempId, name: rawFile.name, stage: 'compressing' },
         ]);
 
-        const compressed = await decodeAndCompressToWebp(rawFile);
+        // Nén WebP < 300KB + xóa 100% EXIF GPS cục bộ qua client-compress.ts
+        const compressed = await compressImageOnClient(rawFile);
         if (compressed.usedHeicEdgeFallback) {
           setHeicNotice(true);
         }
+        if (compressed.exifStripped) {
+          newlyStrippedExif += 1;
+        }
+
+        if (
+          !firstCompressedForCallback &&
+          images.length === 0 &&
+          uploadedItems.length === 0 &&
+          !compressed.usedHeicEdgeFallback
+        ) {
+          firstCompressedForCallback = {
+            blob: compressed.blob,
+            mimeType: compressed.mimeType,
+            sizeKb: compressed.sizeKb,
+            exifStripped: compressed.exifStripped,
+          };
+        }
+
+        const localDataUrl = compressed.usedHeicEdgeFallback
+          ? `data:image/svg+xml;utf8,${encodeURIComponent(
+              `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600"><rect width="800" height="600" fill="#ecfdf5"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" font-family="sans-serif" font-size="24" fill="#047857">iPhone HEIC Auto-WebP</text></svg>`
+            )}`
+          : await blobToDataUrl(compressed.blob);
 
         setPendingUploads((prev) =>
           prev.map((p) => (p.id === tempId ? { ...p, stage: 'uploading' } : p))
@@ -232,7 +165,7 @@ export function ImageUploader({
         if (authJson.data.isLocalStubMode) {
           const fileId = `local_ik_${authJson.data.token}`;
           uploadedItems.push({
-            url: compressed.dataUrl,
+            url: localDataUrl,
             fileId,
             width: compressed.width,
             height: compressed.height,
@@ -291,10 +224,16 @@ export function ImageUploader({
 
       if (uploadedItems.length > 0) {
         setSizeByFileId((prev) => ({ ...prev, ...nextSizes }));
+        if (newlyStrippedExif > 0) {
+          setExifStrippedCount((c) => c + newlyStrippedExif);
+        }
         onChange([...images, ...uploadedItems]);
         toast.success(
-          `Đã tối ưu WebP siêu nhẹ (<= 200KB) cho ${uploadedItems.length} ảnh!`
+          `Đã nén WebP < 300KB & xóa EXIF GPS cho ${uploadedItems.length} ảnh!`
         );
+        if (firstCompressedForCallback && onFirstCompressedBlob) {
+          onFirstCompressedBlob(firstCompressedForCallback);
+        }
       }
     } catch (err) {
       toast.error(
@@ -327,7 +266,6 @@ export function ImageUploader({
 
   return (
     <div className="space-y-3">
-      {/* Vùng kéo thả + nút mở Camera trực tiếp trên mobile */}
       {images.length < MAX_IMAGES_PER_LISTING ? (
         <div
           onDragOver={(e) => {
@@ -341,23 +279,23 @@ export function ImageUploader({
             void processFiles(Array.from(e.dataTransfer.files ?? []));
           }}
           className={cn(
-            'rounded-2xl border-2 border-dashed p-4 transition-colors',
+            'rounded-xl border-2 border-dashed p-4 transition-colors',
             isDragging
-              ? 'border-[#059669] bg-[#ECFDF5]/80'
-              : 'border-slate-300/90 bg-[#F6F8FA]'
+              ? 'border-[#047857] bg-[#ECFDF5]/80'
+              : 'border-zinc-300 bg-[#F8F9FA]'
           )}
         >
           <div className="flex flex-col items-center justify-between gap-3 sm:flex-row">
             <div className="flex items-center gap-3 text-left">
-              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#ECFDF5] text-[#059669]">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#ECFDF5] text-[#047857]">
                 <ImagePlus className="h-5 w-5" />
               </span>
               <div>
-                <p className="text-sm font-bold text-slate-900">
+                <p className="text-sm font-bold text-zinc-900">
                   Thêm ảnh thật ({images.length}/{MAX_IMAGES_PER_LISTING})
                 </p>
-                <p className="text-[11px] text-slate-500">
-                  Tự động nén WebP &lt;= 200KB ngay trên máy • Hỗ trợ ảnh iPhone .HEIC
+                <p className="text-[11px] text-zinc-500">
+                  Nén WebP &lt; 300KB &amp; tự xóa tọa độ EXIF GPS ngay trên máy • Hỗ trợ .HEIC
                 </p>
               </div>
             </div>
@@ -376,7 +314,7 @@ export function ImageUploader({
                 type="button"
                 disabled={isUploading}
                 onClick={() => galleryInputRef.current?.click()}
-                className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#059669] px-3.5 text-xs font-bold text-white hover:bg-[#047857] sm:flex-none cursor-pointer"
+                className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#047857] px-3.5 text-xs font-bold text-white hover:bg-[#065F46] sm:flex-none cursor-pointer"
               >
                 <ImagePlus className="h-4 w-4" />
                 Chọn từ máy
@@ -386,7 +324,16 @@ export function ImageUploader({
         </div>
       ) : null}
 
-      {/* Lưới ảnh đã tải + Progress Ring nén WebP */}
+      {exifStrippedCount > 0 ? (
+        <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-[#ECFDF5]/80 px-3 py-2 text-[11px] font-medium text-[#065F46]">
+          <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#047857]" />
+          <span>
+            Đã tự động nén WebP &lt; 300KB và xóa sạch metadata EXIF GPS khỏi ảnh để bảo vệ vị trí
+            phòng trọ.
+          </span>
+        </div>
+      ) : null}
+
       {images.length > 0 || pendingUploads.length > 0 ? (
         <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-5">
           {images.map((img, idx) => {
@@ -395,8 +342,8 @@ export function ImageUploader({
               <div
                 key={img.fileId}
                 className={cn(
-                  'group relative aspect-square overflow-hidden rounded-xl border-2 bg-[#EEF2F6]',
-                  idx === 0 ? 'border-[#059669]' : 'border-slate-200'
+                  'group relative aspect-square overflow-hidden rounded-xl border-2 bg-[#F4F4F5]',
+                  idx === 0 ? 'border-[#047857]' : 'border-zinc-200'
                 )}
               >
                 <img
@@ -407,14 +354,14 @@ export function ImageUploader({
                 <button
                   type="button"
                   onClick={() => handleRemoveImage(idx)}
-                  className="absolute right-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-slate-900/80 text-white hover:bg-[#DC2626] cursor-pointer"
+                  className="absolute right-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-zinc-900/80 text-white hover:bg-[#DC2626] cursor-pointer"
                   aria-label="Xóa ảnh"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
 
                 {idx === 0 ? (
-                  <span className="absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-[#059669] px-2 py-0.5 text-[10px] font-bold text-white shadow-xs">
+                  <span className="absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-[#047857] px-2 py-0.5 text-[10px] font-bold text-white">
                     <Star className="h-2.5 w-2.5 fill-current" />
                     Ảnh bìa
                   </span>
@@ -422,14 +369,14 @@ export function ImageUploader({
                   <button
                     type="button"
                     onClick={() => handleSetAsCover(idx)}
-                    className="absolute inset-x-1.5 bottom-1.5 rounded-lg bg-slate-900/75 px-1.5 py-1 text-[10px] font-semibold text-white backdrop-blur-xs hover:bg-[#059669] cursor-pointer"
+                    className="absolute inset-x-1.5 bottom-1.5 rounded-lg bg-zinc-900/75 px-1.5 py-1 text-[10px] font-semibold text-white backdrop-blur-xs hover:bg-[#047857] cursor-pointer"
                   >
                     Đặt ảnh bìa
                   </button>
                 )}
 
                 {sizeKb ? (
-                  <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-full bg-white/90 px-1.5 py-0.5 text-[9px] font-bold text-[#047857] tabular-nums">
+                  <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-full bg-white/95 px-1.5 py-0.5 text-[9px] font-bold text-[#047857] tabular-nums">
                     <CheckCircle2 className="h-2.5 w-2.5" />
                     {sizeKb}KB
                   </span>
@@ -443,7 +390,7 @@ export function ImageUploader({
               key={item.id}
               className="flex aspect-square flex-col items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-[#ECFDF5]/60 p-2 text-center"
             >
-              <Loader2 className="h-6 w-6 animate-spin text-[#059669]" />
+              <Loader2 className="h-6 w-6 animate-spin text-[#047857]" />
               <span className="text-[10px] font-bold text-[#047857]">
                 {item.stage === 'compressing' ? 'Đang nén WebP...' : 'Đang tải CDN...'}
               </span>

@@ -96,6 +96,9 @@ const serverEnvSchema = z
 
     // 8. Local Sandbox Auth (Strictly blocked on real Postgres Production/Vercel)
     ALLOW_LOCAL_DEMO_AUTH: booleanStringFlag('false'),
+
+    // 9. Optional Vision AI Key cho tính năng Đăng tin 15s (Graceful Degradation khi bỏ trống)
+    GEMINI_API_KEY: z.string().optional().default(''),
   })
   .superRefine((data, ctx) => {
     if (data.EMAIL_MODE === 'brevo_live' && data.BREVO_API_KEY.trim().length === 0) {
@@ -171,6 +174,7 @@ function buildRawEnv(
     ENABLE_WISHLIST_EMAILS: source.ENABLE_WISHLIST_EMAILS,
     ENABLE_FULL_HANOI_EXPANSION: source.ENABLE_FULL_HANOI_EXPANSION,
     ALLOW_LOCAL_DEMO_AUTH: source.ALLOW_LOCAL_DEMO_AUTH,
+    GEMINI_API_KEY: source.GEMINI_API_KEY,
   };
 }
 

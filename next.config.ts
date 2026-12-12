@@ -35,6 +35,13 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   allowedDevOrigins: getLocalDevOrigins(),
   serverExternalPackages: ['@electric-sql/pglite'],
+  outputFileTracingIncludes: {
+    '/api/og/bundle/[slug]': [
+      './src/assets/fonts/**/*',
+      './public/images/demo/**/*',
+    ],
+    '/bundles/[slug]/opengraph-image': ['./src/assets/fonts/**/*'],
+  },
   images: {
     remotePatterns: STRICT_IMAGE_REMOTE_PATTERNS,
   },

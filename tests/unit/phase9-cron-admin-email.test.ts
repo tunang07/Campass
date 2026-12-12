@@ -4,10 +4,8 @@ import { unaccent } from '@electric-sql/pglite/contrib/unaccent';
 import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { describe, expect, it } from 'vitest';
-import {
-  getAdminDashboardData,
-  moderateFlaggedListingInDatabase,
-} from '@/actions/admin.actions';
+import { moderateListingAsStaff } from '@/lib/admin/admin-mutations';
+import { getAdminOverviewData } from '@/lib/dal/admin';
 import { createListingForUser } from '@/actions/listing.actions';
 import { createWishlistAlertForUser } from '@/actions/wishlist.actions';
 import { extractQueryRows, type AppDatabase } from '@/db';
@@ -61,25 +59,41 @@ describe('Phase 9 DoD — pg_cron Stored Procedures, Analytical Views, /admin RB
       expect(flagged.ok && flagged.data.status).toBe('PENDING_REVIEW');
       if (!flagged.ok) throw new Error('Expected flagged listing');
 
-      const forbiddenAttempt = await moderateFlaggedListingInDatabase({
-        actorRole: 'USER',
-        actorId: DEMO_USERS.linhFpt.id,
-        listingId: flagged.data.listingId,
-        decision: 'REMOVE_VIOLATION',
-        database: testDb,
-      });
+      const forbiddenAttempt = await moderateListingAsStaff(
+        {
+          listingId: flagged.data.listingId,
+          decision: 'REMOVE_VIOLATION',
+          reason: 'Thử gỡ bài bằng tài khoản USER',
+        },
+        {
+          database: testDb,
+          overrideIdentity: {
+            id: DEMO_USERS.linhFpt.id,
+            email: DEMO_USERS.linhFpt.email,
+            source: 'local_demo',
+          },
+        }
+      );
       expect(forbiddenAttempt.ok).toBe(false);
       if (!forbiddenAttempt.ok) {
         expect(forbiddenAttempt.code).toBe('FORBIDDEN');
       }
 
-      const adminRemove = await moderateFlaggedListingInDatabase({
-        actorRole: 'ADMIN',
-        actorId: DEMO_USERS.adminHanoi.id,
-        listingId: flagged.data.listingId,
-        decision: 'REMOVE_VIOLATION',
-        database: testDb,
-      });
+      const adminRemove = await moderateListingAsStaff(
+        {
+          listingId: flagged.data.listingId,
+          decision: 'REMOVE_VIOLATION',
+          reason: 'Nội dung yêu cầu cọc trước vi phạm quy định',
+        },
+        {
+          database: testDb,
+          overrideIdentity: {
+            id: DEMO_USERS.adminHanoi.id,
+            email: DEMO_USERS.adminHanoi.email,
+            source: 'local_demo',
+          },
+        }
+      );
       expect(adminRemove.ok && adminRemove.data.newStatus).toBe('REMOVED');
 
       // 2. Verify pg_cron Stored Procedures:
@@ -176,8 +190,29 @@ describe('Phase 9 DoD — pg_cron Stored Procedures, Analytical Views, /admin RB
       expect(cleanupRes[0]?.res.deleted_otps).toBeGreaterThanOrEqual(1);
       expect(cleanupRes[0]?.res.deleted_rate_limits).toBeGreaterThanOrEqual(1);
 
-      // 3. Verify Analytical Views on /admin
-      const dashboardData = await getAdminDashboardData(testDb);
+      // 3. Verify Analytical Views on /admin (enforces requireRole(['ADMIN', 'MODERATOR']) in DAL)
+      await expect(
+        getAdminOverviewData({
+          database: testDb,
+          overrideIdentity: {
+            id: DEMO_USERS.minhHust.id,
+            email: DEMO_USERS.minhHust.email,
+            source: 'local_demo',
+          },
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        status: 403,
+      });
+
+      const dashboardData = await getAdminOverviewData({
+        database: testDb,
+        overrideIdentity: {
+          id: DEMO_USERS.adminHanoi.id,
+          email: DEMO_USERS.adminHanoi.email,
+          source: 'local_demo',
+        },
+      });
       expect(dashboardData.districtAnalytics.length).toBeGreaterThanOrEqual(2);
       expect(dashboardData.landmarkAnalytics.length).toBeGreaterThanOrEqual(2);
 

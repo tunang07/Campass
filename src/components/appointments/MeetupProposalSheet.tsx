@@ -139,12 +139,12 @@ export function MeetupProposalSheet({
       open={open}
       onOpenChange={onOpenChange}
       title="Đặt lịch hẹn xem đồ trực tiếp"
-      description="Gặp trực tiếp tại điểm hẹn an toàn — 0đ phí trung gian, không cọc tiền mặt trước."
+      description="Gặp trực tiếp tại điểm hẹn công cộng an toàn, không đặt cọc tiền trước."
     >
       {!isLoggedIn ? (
         <div className="space-y-4 py-2">
           <div className="rounded-2xl border border-emerald-200 bg-[#ECFDF5] p-4 text-xs leading-relaxed text-[#065F46]">
-            <p className="font-bold">Đăng nhập 1 chạm để chốt lịch &amp; bảo vệ SĐT</p>
+            <p className="font-bold">Đăng nhập để đặt lịch hẹn và giữ quyền riêng tư SĐT</p>
             <p className="mt-1">
               CamPass giữ quyền xem công khai cho mọi người và chỉ cần đăng nhập khi bạn gửi lời
               mời hẹn xem đồ để mở khóa SĐT an toàn cho cả hai bên.
@@ -328,7 +328,7 @@ export function MeetupProposalSheet({
 
           <p className="flex items-center justify-center gap-1 text-[11px] text-slate-500">
             <ShieldCheck className="h-3.5 w-3.5 text-[#059669]" />
-            100% Phi lợi nhuận — Hai bên kiểm tra trực tiếp trước khi trao đổi
+            Hai bên tự kiểm tra tình trạng đồ khi gặp trực tiếp tại điểm hẹn
           </p>
         </form>
       )}

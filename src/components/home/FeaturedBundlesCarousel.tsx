@@ -1,257 +1,151 @@
-'use client';
-
-import React, { useCallback, useEffect, useState } from 'react';
-import useEmblaCarousel from 'embla-carousel-react';
-import {
-  ArrowRight,
-  BadgeCheck,
-  ChevronLeft,
-  ChevronRight,
-  Heart,
-  MapPin,
-  PackageOpen,
-} from 'lucide-react';
+import React from 'react';
+import Link from 'next/link';
+import { ArrowRight, BadgeCheck, MapPin, PackageOpen } from 'lucide-react';
 import { getOptimizedImageKitUrl } from '@/lib/imagekit-url';
 import { cn, formatReferencePriceVnd } from '@/lib/utils';
-import { MoveOutCountdown } from '@/components/bundles/MoveOutCountdown';
-import {
-  useCamPassStore,
-  type InteractiveBundleDto,
-} from '@/components/shared/CamPassInteractiveContext';
+
+export interface BundleShelfCardDto {
+  id: string;
+  slug: string;
+  title: string;
+  landmarkShortName: string;
+  moveOutDeadlineIso: string;
+  sellerUsername: string;
+  sellerIsEduVerified: boolean;
+  totalItemsCount: number;
+  remainingActiveCount: number;
+  remainingReferencePriceVnd: number;
+  previewImages: Array<{ title: string; url: string | null }>;
+}
+
+function formatDeadlineShortVi(deadlineIso: string): string {
+  const dt = new Date(deadlineIso);
+  if (Number.isNaN(dt.getTime())) return 'Sắp trả phòng';
+  return `Trước ${new Intl.DateTimeFormat('vi-VN', {
+    day: '2-digit',
+    month: '2-digit',
+    timeZone: 'Asia/Ho_Chi_Minh',
+  }).format(dt)}`;
+}
 
 export function FeaturedBundlesCarousel({
   bundles,
-  onOpenBundle,
-  onCreateBundle,
 }: {
-  bundles: InteractiveBundleDto[];
-  onOpenBundle: (bundleId: string) => void;
-  onCreateBundle: () => void;
+  bundles: BundleShelfCardDto[];
 }): React.JSX.Element {
-  const { savedBundleIds, toggleSaveBundle } = useCamPassStore();
-
-  const [emblaRef, emblaApi] = useEmblaCarousel({
-    align: 'start',
-    containScroll: 'trimSnaps',
-    dragFree: true,
-  });
-
-  const [canPrev, setCanPrev] = useState(false);
-  const [canNext, setCanNext] = useState(false);
-
-  const onSelect = useCallback(() => {
-    if (!emblaApi) return;
-    setCanPrev(emblaApi.canScrollPrev());
-    setCanNext(emblaApi.canScrollNext());
-  }, [emblaApi]);
-
-  useEffect(() => {
-    if (!emblaApi) return;
-    onSelect();
-    emblaApi.on('select', onSelect);
-    emblaApi.on('reInit', onSelect);
-    return () => {
-      emblaApi.off('select', onSelect);
-      emblaApi.off('reInit', onSelect);
-    };
-  }, [emblaApi, onSelect]);
-
   if (bundles.length === 0) {
     return (
-      <div className="flex flex-col items-start justify-between gap-3 rounded-2xl border border-dashed border-orange-200 bg-white/80 p-4 sm:flex-row sm:items-center">
-        <div className="space-y-1">
-          <p className="text-sm font-bold text-slate-900">
-            Chưa có Combo chuyển trọ nào trong cụm trường này
+      <div className="flex flex-col items-start justify-between gap-3 rounded-xl border border-zinc-200 bg-white p-4 sm:flex-row sm:items-center">
+        <div>
+          <p className="text-sm font-semibold text-zinc-900">
+            Chưa có combo dọn phòng tại khu vực này
           </p>
-          <p className="text-xs text-slate-600">
-            Tạo trang Combo nhiều món kèm đồng hồ đếm ngược trong 60 giây để dán 1 link duy nhất
-            lên nhóm Facebook trường.
+          <p className="mt-0.5 text-xs text-zinc-500">
+            Gom nhiều món đồ phòng trọ vào một đường link duy nhất để chia sẻ nhanh.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onCreateBundle}
-          className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#F97316] to-[#EA580C] px-4 py-2 text-xs font-bold text-white shadow-xs hover:brightness-105 cursor-pointer"
+        <Link
+          href="/bundles/new"
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[#047857] px-3.5 text-xs font-medium text-white hover:bg-[#065F46]"
         >
-          <PackageOpen className="h-4 w-4" />
-          Tạo Combo đầu tiên
-        </button>
+          Tạo combo dọn phòng
+        </Link>
       </div>
     );
   }
 
   return (
-    <div className="relative">
-      <div className="overflow-hidden" ref={emblaRef}>
-        <div className="flex gap-3">
-          {bundles.map((bundle) => {
-            const totalItemsCount = bundle.items.length;
-            const remainingActiveItems = bundle.items.filter((i) => !i.isPassed);
-            const remainingActiveCount = remainingActiveItems.length;
-            const passedCount = Math.max(0, totalItemsCount - remainingActiveCount);
-            const remainingReferencePriceVnd = remainingActiveItems.reduce(
-              (acc, it) => acc + (it.isGiveaway ? 0 : it.priceVnd),
-              0
-            );
-            const progressPct =
-              totalItemsCount > 0
-                ? Math.round((passedCount / totalItemsCount) * 100)
-                : 0;
-            const slots = Array.from({ length: 4 }).map(
-              (_, idx) => bundle.items[idx] ?? null
-            );
-            const isSaved = savedBundleIds.includes(bundle.id);
+    <div className="no-scrollbar flex gap-3 overflow-x-auto pb-1 lg:grid lg:grid-cols-3 lg:overflow-visible">
+      {bundles.slice(0, 3).map((bundle) => {
+        const slots = Array.from({ length: 4 }).map(
+          (_, idx) => bundle.previewImages[idx] ?? null
+        );
+        const passedCount = Math.max(
+          0,
+          bundle.totalItemsCount - bundle.remainingActiveCount
+        );
+        const progressPct =
+          bundle.totalItemsCount > 0
+            ? Math.round((passedCount / bundle.totalItemsCount) * 100)
+            : 0;
 
-            return (
-              <div
-                key={bundle.id}
-                className="min-w-0 flex-[0_0_84%] sm:flex-[0_0_48%] xl:flex-[0_0_32.5%]"
-              >
-                <div className="surface-card surface-card-hover relative flex h-full flex-col justify-between gap-3 rounded-2xl p-3.5">
-                  <div className="space-y-2.5">
-                    {/* Top row: Orange Countdown + Remaining Counter + Save Heart */}
-                    <div className="flex items-center justify-between gap-1.5">
-                      <MoveOutCountdown
-                        deadlineIso={bundle.moveOutDeadlineIso}
-                        variant="compact"
+        return (
+          <Link
+            key={bundle.id}
+            href={`/bundles/${bundle.slug}`}
+            className="surface-card surface-card-hover group flex w-[300px] shrink-0 flex-col justify-between gap-3 rounded-xl p-3.5 lg:w-auto"
+          >
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="rounded-md border border-zinc-200/80 bg-zinc-100 px-2 py-0.5 font-medium text-zinc-700">
+                  {formatDeadlineShortVi(bundle.moveOutDeadlineIso)}
+                </span>
+                <span className="font-semibold text-[#047857] tabular-nums">
+                  Còn {bundle.remainingActiveCount}/{bundle.totalItemsCount} món
+                </span>
+              </div>
+
+              <div className="flex gap-3">
+                <div className="grid h-[76px] w-[76px] shrink-0 grid-cols-2 grid-rows-2 gap-1 overflow-hidden rounded-lg bg-[#F4F4F5] p-1">
+                  {slots.map((slot, sIdx) =>
+                    slot?.url ? (
+                      <img
+                        key={sIdx}
+                        src={getOptimizedImageKitUrl(slot.url, 'thumb')}
+                        alt={slot.title}
+                        loading="lazy"
+                        className="h-full w-full rounded-sm object-cover"
                       />
-                      <div className="flex items-center gap-1">
-                        <span className="rounded-full bg-[#ECFDF5] px-2 py-0.5 text-[11px] font-bold text-[#047857] tabular-nums">
-                          Còn {remainingActiveCount}/{totalItemsCount} món
-                        </span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleSaveBundle(bundle.id, bundle.title);
-                          }}
-                          aria-label={isSaved ? 'Bỏ lưu Combo' : 'Lưu Combo'}
-                          aria-pressed={isSaved}
-                          className={cn(
-                            'inline-flex h-7 w-7 items-center justify-center rounded-full border transition-colors cursor-pointer',
-                            isSaved
-                              ? 'border-rose-200 bg-rose-50 text-rose-600'
-                              : 'border-slate-200 bg-white text-slate-500 hover:text-rose-500'
-                          )}
-                        >
-                          <Heart
-                            className={cn(
-                              'h-3.5 w-3.5',
-                              isSaved && 'fill-rose-500 text-rose-500'
-                            )}
-                          />
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Clickable Body -> Opens BundleDetailDrawer */}
-                    <button
-                      type="button"
-                      onClick={() => onOpenBundle(bundle.id)}
-                      className="flex w-full gap-3 text-left cursor-pointer"
-                    >
-                      <div className="grid h-20 w-20 shrink-0 grid-cols-2 grid-rows-2 gap-1 overflow-hidden rounded-xl bg-[#EEF2F6] p-1">
-                        {slots.map((slot, sIdx) =>
-                          slot?.imageUrl ? (
-                            <img
-                              key={sIdx}
-                              src={getOptimizedImageKitUrl(slot.imageUrl, 'thumb')}
-                              alt={slot.title}
-                              loading="lazy"
-                              className={cn(
-                                'h-full w-full rounded-md object-cover',
-                                slot.isPassed && 'opacity-50 grayscale'
-                              )}
-                            />
-                          ) : (
-                            <div
-                              key={sIdx}
-                              className={cn(
-                                'flex items-center justify-center rounded-md bg-white/90 px-0.5 text-center text-[9px] font-semibold',
-                                slot?.isPassed
-                                  ? 'text-slate-300 line-through'
-                                  : 'text-slate-600'
-                              )}
-                            >
-                              {slot ? (
-                                <span className="line-clamp-1">
-                                  {slot.title.split(' ')[0]}
-                                </span>
-                              ) : (
-                                <PackageOpen className="h-3 w-3 text-slate-300" />
-                              )}
-                            </div>
-                          )
-                        )}
-                      </div>
-
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <h3 className="line-clamp-2 text-[14px] font-bold leading-snug text-slate-900">
-                          {bundle.title}
-                        </h3>
-                        <p className="flex items-center gap-1 truncate text-[11px] font-medium text-slate-500">
-                          <MapPin className="h-3 w-3 shrink-0 text-[#059669]" />
-                          <span className="truncate">{bundle.landmarkShortName}</span>
-                          {bundle.sellerIsEduVerified ? (
-                            <BadgeCheck className="h-3.5 w-3.5 shrink-0 text-[#4F46E5]" />
-                          ) : null}
-                        </p>
-                        <p className="text-[12px] font-bold text-[#047857] tabular-nums">
-                          Tổng còn:{' '}
-                          {formatReferencePriceVnd(remainingReferencePriceVnd)}
-                        </p>
-                      </div>
-                    </button>
-                  </div>
-
-                  {/* Mini Progress Bar + Xem Combo -> */}
-                  <div className="space-y-1.5 border-t border-slate-100 pt-2">
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                    ) : (
                       <div
-                        className="h-full rounded-full bg-gradient-to-r from-[#059669] to-[#10B981] transition-all duration-300"
-                        style={{ width: `${Math.max(progressPct, 12)}%` }}
-                      />
-                    </div>
-                    <div className="flex items-center justify-between text-[11px] font-semibold">
-                      <span className="text-slate-500">@{bundle.sellerUsername}</span>
-                      <button
-                        type="button"
-                        onClick={() => onOpenBundle(bundle.id)}
-                        className="inline-flex items-center gap-0.5 font-bold text-[#059669] hover:underline cursor-pointer"
+                        key={sIdx}
+                        className={cn(
+                          'flex items-center justify-center rounded-sm bg-white text-zinc-300'
+                        )}
                       >
-                        Xem Combo
-                        <ArrowRight className="h-3 w-3" />
-                      </button>
-                    </div>
-                  </div>
+                        <PackageOpen className="h-3 w-3" />
+                      </div>
+                    )
+                  )}
+                </div>
+
+                <div className="min-w-0 flex-1 space-y-1">
+                  <h3 className="line-clamp-2 text-[13px] font-semibold leading-snug text-zinc-900 group-hover:text-[#047857]">
+                    {bundle.title}
+                  </h3>
+                  <p className="flex items-center gap-1 truncate text-[11px] text-zinc-500">
+                    <MapPin className="h-3 w-3 shrink-0 text-zinc-400" />
+                    <span className="truncate">{bundle.landmarkShortName}</span>
+                    {bundle.sellerIsEduVerified ? (
+                      <BadgeCheck className="h-3.5 w-3.5 shrink-0 text-[#047857]" />
+                    ) : null}
+                  </p>
+                  <p className="text-xs font-semibold text-zinc-900 tabular-nums">
+                    Còn lại:{' '}
+                    {formatReferencePriceVnd(bundle.remainingReferencePriceVnd)}
+                  </p>
                 </div>
               </div>
-            );
-          })}
-        </div>
-      </div>
+            </div>
 
-      {/* Desktop prev/next controls */}
-      {canPrev ? (
-        <button
-          type="button"
-          onClick={() => emblaApi?.scrollPrev()}
-          aria-label="Combo trước"
-          className="absolute -left-3 top-1/2 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 shadow-md hover:bg-slate-50 lg:flex cursor-pointer"
-        >
-          <ChevronLeft className="h-4 w-4" />
-        </button>
-      ) : null}
-      {canNext ? (
-        <button
-          type="button"
-          onClick={() => emblaApi?.scrollNext()}
-          aria-label="Combo tiếp theo"
-          className="absolute -right-3 top-1/2 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 shadow-md hover:bg-slate-50 lg:flex cursor-pointer"
-        >
-          <ChevronRight className="h-4 w-4" />
-        </button>
-      ) : null}
+            <div className="space-y-1.5 border-t border-zinc-100 pt-2">
+              <div className="h-1 w-full overflow-hidden rounded-full bg-zinc-100">
+                <div
+                  className="h-full rounded-full bg-[#047857]"
+                  style={{ width: `${Math.max(progressPct, 8)}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-zinc-500">@{bundle.sellerUsername}</span>
+                <span className="inline-flex items-center gap-0.5 font-medium text-[#047857] group-hover:underline">
+                  Xem danh sách
+                  <ArrowRight className="h-3 w-3" />
+                </span>
+              </div>
+            </div>
+          </Link>
+        );
+      })}
     </div>
   );
 }

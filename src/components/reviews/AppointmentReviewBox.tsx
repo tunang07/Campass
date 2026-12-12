@@ -24,7 +24,7 @@ export function AppointmentReviewBox({
   if (alreadyReviewed) {
     return (
       <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs font-semibold text-emerald-900">
-        ✓ Bạn đã gửi đánh giá xác thực lên Hộ Chiếu Uy Tín của đối tác.
+        ✓ Bạn đã gửi đánh giá xác thực lên hồ sơ của đối tác.
       </div>
     );
   }
@@ -44,7 +44,7 @@ export function AppointmentReviewBox({
         return;
       }
 
-      toast.success('Đã ghi nhận đánh giá 2 chiều lên Hộ Chiếu Uy Tín!');
+      toast.success('Đã ghi nhận đánh giá sau lịch hẹn!');
       router.refresh();
     });
   };
@@ -105,7 +105,7 @@ export function AppointmentReviewBox({
       </div>
 
       <Button type="submit" size="sm" disabled={isPending}>
-        Gửi đánh giá lên Hộ Chiếu Uy Tín
+        Gửi đánh giá sau lịch hẹn
       </Button>
     </form>
   );

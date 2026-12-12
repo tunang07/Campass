@@ -10,7 +10,11 @@ import {
   type ListingImageItem,
 } from '@/db/schema';
 import type { HanoiDistrict } from '@/lib/constants/hanoi';
-import { stripVietnameseDiacritics } from '@/lib/utils';
+import {
+  escapeSqlLikeToken,
+  normalizeVietnameseSearch,
+  tokenizeVietnameseSearchQuery,
+} from '@/lib/search/normalize-vi';
 
 export interface SearchListingsFilter {
   query?: string;
@@ -49,6 +53,9 @@ export interface ListingCardDto {
   isBoosted: boolean;
   boostedUntil: Date | null;
   createdAt: Date;
+  earlyAccessEndsAt?: string | null;
+  earlyAccessUnlockTimeVi?: string | null;
+  postedRelativeLabel?: string;
   categoryName: string;
   categorySlug: string;
   requiresAdult18Plus: boolean;
@@ -67,6 +74,33 @@ export interface SearchListingsResult {
   items: ListingCardDto[];
   nextCursor: string | null;
   elapsedMs: number;
+}
+
+const EARLY_ACCESS_WINDOW_MS = 15 * 60 * 1000;
+
+const VN_SHORT_DATE_FORMATTER = new Intl.DateTimeFormat('vi-VN', {
+  day: '2-digit',
+  month: '2-digit',
+  timeZone: 'Asia/Ho_Chi_Minh',
+});
+
+const VN_TIME_HM_FORMATTER = new Intl.DateTimeFormat('vi-VN', {
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+  timeZone: 'Asia/Ho_Chi_Minh',
+});
+
+function formatRelativeFromServerNow(createdAt: Date, nowMs: number): string {
+  const diffSec = Math.max(0, Math.floor((nowMs - createdAt.getTime()) / 1000));
+  if (diffSec < 60) return 'Vừa đăng';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}p trước`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `${diffHours}g trước`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays < 30) return `${diffDays} ngày trước`;
+  return VN_SHORT_DATE_FORMATTER.format(createdAt);
 }
 
 function parseCursor(cursor?: string): { createdAt: Date; id: string } | null {
@@ -94,12 +128,11 @@ export async function searchListings(
 
   const pageSize = Math.min(Math.max(filter.limit ?? 12, 1), 80);
   const normalizedQuery = filter.query
-    ? stripVietnameseDiacritics(filter.query)
-        .toLowerCase()
-        .replace(/[^a-z0-9\s]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
+    ? normalizeVietnameseSearch(filter.query)
     : '';
+  const queryTokens = filter.query
+    ? tokenizeVietnameseSearchQuery(filter.query)
+    : [];
 
   const conditions: SQL[] = [
     eq(listings.status, 'ACTIVE'),
@@ -141,16 +174,13 @@ export async function searchListings(
     );
   }
 
-  if (normalizedQuery.length > 0) {
-    const tokens = normalizedQuery.split(' ').filter((t) => t.length >= 2);
-    const likePattern = `%${tokens.join('%')}%`;
-    // Kết hợp unaccent + pg_trgm word_similarity (>= 0.28) + ILIKE theo token để chịu lỗi gõ sai chính tả & không dấu
-    conditions.push(
-      sql`(
-        ${listings.searchText} ILIKE ${likePattern}
-        OR word_similarity(unaccent(${normalizedQuery}), ${listings.searchText}) >= 0.28
-      )`
-    );
+  if (queryTokens.length > 0) {
+    // Khớp AND toàn bộ token đã chuẩn hóa không dấu + mở rộng alias cụm trường:
+    // Chạy đồng nhất 100% trên cả PGlite local và PostgreSQL 16 (tự động tận dụng GIN pg_trgm trên Postgres).
+    for (const token of queryTokens) {
+      const pattern = `%${escapeSqlLikeToken(token)}%`;
+      conditions.push(sql`${listings.searchText} ILIKE ${pattern}`);
+    }
   }
 
   const parsedCursor = parseCursor(filter.cursor);
@@ -171,18 +201,18 @@ export async function searchListings(
   const boostRankExpr = sql<number>`CASE WHEN ${listings.boostedUntil} IS NOT NULL AND ${listings.boostedUntil} > ${nowIso}::timestamptz THEN 1 ELSE 0 END`;
   // Huy hiệu Sinh viên .edu.vn tự nguyện được ưu tiên hiển thị tự nhiên trên trang tìm kiếm
   const eduVerifiedRankExpr = sql<number>`CASE WHEN ${users.isEduVerified} = true THEN 1 ELSE 0 END`;
+  const exactPhrasePattern = `%${escapeSqlLikeToken(normalizedQuery)}%`;
+  const exactPhraseRankExpr = sql<number>`CASE WHEN ${listings.searchText} ILIKE ${exactPhrasePattern} THEN 1 ELSE 0 END`;
 
   const orderClauses =
     filter.sort === 'price_asc'
       ? [asc(listings.priceVnd), desc(listings.createdAt), desc(listings.id)]
       : filter.sort === 'price_desc'
         ? [desc(listings.priceVnd), desc(listings.createdAt), desc(listings.id)]
-        : normalizedQuery.length > 0
+        : queryTokens.length > 0
           ? [
               desc(boostRankExpr),
-              desc(
-                sql<number>`word_similarity(unaccent(${normalizedQuery}), ${listings.searchText})`
-              ),
+              desc(exactPhraseRankExpr),
               desc(eduVerifiedRankExpr),
               desc(listings.createdAt),
               desc(listings.id),
@@ -239,10 +269,22 @@ export async function searchListings(
   const slice = hasMore ? rows.slice(0, pageSize) : rows;
   const nowMs = Date.now();
 
-  const items: ListingCardDto[] = slice.map((r) => ({
-    ...r,
-    isBoosted: Boolean(r.boostedUntil && r.boostedUntil.getTime() > nowMs),
-  }));
+  const items: ListingCardDto[] = slice.map((r) => {
+    const unlockMs = r.createdAt.getTime() + EARLY_ACCESS_WINDOW_MS;
+    const isInEarlyAccess =
+      r.isGiveaway && r.status === 'ACTIVE' && unlockMs > nowMs;
+    const unlockDate = isInEarlyAccess ? new Date(unlockMs) : null;
+
+    return {
+      ...r,
+      isBoosted: Boolean(r.boostedUntil && r.boostedUntil.getTime() > nowMs),
+      earlyAccessEndsAt: unlockDate ? unlockDate.toISOString() : null,
+      earlyAccessUnlockTimeVi: unlockDate
+        ? VN_TIME_HM_FORMATTER.format(unlockDate)
+        : null,
+      postedRelativeLabel: formatRelativeFromServerNow(r.createdAt, nowMs),
+    };
+  });
 
   const last = items[items.length - 1];
   const nextCursor =

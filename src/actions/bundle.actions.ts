@@ -15,6 +15,8 @@ import {
 } from '@/db/schema';
 import { checkMinorListingCompliance } from '@/lib/age-guard';
 import { getCurrentUserProfile } from '@/lib/auth/session';
+import { setMyBundleStatus } from '@/lib/bundles/my-bundles';
+import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
 import { invalidateListingCaches } from '@/lib/cache';
 import {
   HANOI_DISTRICTS,
@@ -762,4 +764,60 @@ export async function countMyActiveListingsNotInBundle(
       )
     )
     .orderBy(desc(listings.createdAt));
+}
+
+const toggleMyBundleStatusSchema = z.object({
+  bundleId: z.string().uuid(),
+  nextStatus: z.enum(['ACTIVE', 'CLOSED']),
+});
+
+/**
+ * Đóng / mở lại Combo của chính mình trên `/dashboard/bundles` (chống IDOR theo `seller_id`).
+ */
+export async function toggleMyBundleStatusAction(rawInput: {
+  bundleId: string;
+  nextStatus: 'ACTIVE' | 'CLOSED';
+}): Promise<
+  ActionResult<{ bundleId: string; slug: string; status: 'ACTIVE' | 'CLOSED' }>
+> {
+  try {
+    let profile: Awaited<ReturnType<typeof requireUser>>;
+    try {
+      profile = await requireUser();
+    } catch (error) {
+      if (isDalAuthorizationError(error)) {
+        return actionErr(
+          error.code === 'UNAUTHENTICATED' ? 'UNAUTHORIZED' : 'FORBIDDEN',
+          error.message
+        );
+      }
+      return actionErr('UNAUTHORIZED', 'Vui lòng đăng nhập.');
+    }
+
+    const parsed = toggleMyBundleStatusSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      return actionErr('VALIDATION_ERROR', 'Yêu cầu cập nhật Combo không hợp lệ.');
+    }
+
+    await ensureDatabaseReady();
+    const res = await setMyBundleStatus(
+      profile.id,
+      parsed.data.bundleId,
+      parsed.data.nextStatus,
+      db
+    );
+
+    if (res.ok) {
+      invalidateListingCaches();
+      revalidatePath('/');
+      revalidatePath('/bundles');
+      revalidatePath(`/bundles/${res.data.slug}`);
+      revalidatePath('/dashboard');
+      revalidatePath('/dashboard/bundles');
+    }
+    return res;
+  } catch (error) {
+    captureServerException(error, { action: 'toggleMyBundleStatusAction' });
+    return actionErr('INTERNAL_ERROR', 'Không thể cập nhật Combo lúc này.');
+  }
 }

@@ -177,7 +177,7 @@ export function LoginForm({
               CamPass Hà Nội
             </div>
             <h2 className="text-2xl font-bold leading-snug tracking-tight">
-              Bảng tin sinh viên phi lợi nhuận quanh cổng trường của bạn
+              Bảng tin trao đổi đồ cũ của sinh viên quanh cổng trường
             </h2>
             <p className="text-xs leading-relaxed text-emerald-50/90">
               Dành cho học sinh THPT từ đủ 16 tuổi, sinh viên Đại học và người đi làm trẻ tại TP.
@@ -190,19 +190,19 @@ export function LoginForm({
               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/15">
                 <CheckCircle2 className="h-4 w-4" />
               </span>
-              <span>0đ phí trung gian — 100% Phi lợi nhuận</span>
+              <span>Gặp trực tiếp tại trường, không thu phí trung gian</span>
             </li>
             <li className="flex items-center gap-2.5">
               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/15">
                 <PackageOpen className="h-4 w-4" />
               </span>
-              <span>Tạo Combo chuyển trọ 60s dán nhóm trường</span>
+              <span>Tạo Combo dọn phòng trong 1 phút để chia sẻ nhóm trường</span>
             </li>
             <li className="flex items-center gap-2.5">
               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/15">
                 <Lock className="h-4 w-4" />
               </span>
-              <span>Ẩn SĐT mã hóa AES-256 chống gọi rác</span>
+              <span>Ẩn số điện thoại công khai, chỉ mở khi hai bên chốt hẹn</span>
             </li>
           </ul>
 
@@ -323,9 +323,9 @@ export function LoginForm({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
               <Sparkles className="h-4 w-4 text-[#059669]" />
-              Vào nhanh bằng tài khoản mẫu (Local Sandbox)
+              Vào nhanh bằng tài khoản mẫu (Môi trường thử nghiệm)
             </p>
-            <Badge variant="default">Dev Mode</Badge>
+            <Badge variant="default">Thử nghiệm</Badge>
           </div>
           <div className="grid gap-2 sm:grid-cols-2">
             <Button

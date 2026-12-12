@@ -12,7 +12,8 @@ import {
   messages,
   users,
 } from '@/db/schema';
-import { getCurrentUserProfile } from '@/lib/auth/session';
+import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
+import { evaluateGiveawayEarlyAccess } from '@/lib/early-access-guard';
 import {
   buildNewChatInquiryEmailHtml,
   sendTransactionalEmail,
@@ -20,19 +21,76 @@ import {
 import { getEnv } from '@/lib/env';
 import { inspectChatMessageSafety } from '@/lib/moderation';
 import { consumeRateLimit } from '@/lib/rate-limit';
-import { captureServerException } from '@/lib/telemetry';
+import { captureServerException, recordTelemetryEvent } from '@/lib/telemetry';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
+
+export interface PublicChatMessageMetadata {
+  appointmentId?: string;
+  appointmentCode?: string;
+  landmarkName?: string;
+  landmarkShortName?: string;
+  meetupScheduledAtIso?: string;
+  agreedReferencePriceVnd?: number;
+  offeredPriceVnd?: number;
+  stakeCamCoinRequested?: boolean;
+}
+
+/**
+ * Lọc metadata công khai cho tin nhắn chat:
+ * Tuyệt đối chỉ cho phép các khóa công khai của lịch hẹn / đề xuất giá, KHÔNG BAO GIỜ rò rỉ SĐT hay PII.
+ */
+function sanitizePublicMessageMetadata(
+  raw: Record<string, unknown> | null | undefined
+): PublicChatMessageMetadata | null {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+
+  const out: PublicChatMessageMetadata = {};
+  if (typeof raw.appointmentId === 'string') out.appointmentId = raw.appointmentId;
+  if (typeof raw.appointmentCode === 'string')
+    out.appointmentCode = raw.appointmentCode;
+  if (typeof raw.landmarkName === 'string') out.landmarkName = raw.landmarkName;
+  if (typeof raw.landmarkShortName === 'string')
+    out.landmarkShortName = raw.landmarkShortName;
+  if (typeof raw.meetupScheduledAtIso === 'string')
+    out.meetupScheduledAtIso = raw.meetupScheduledAtIso;
+  if (typeof raw.agreedReferencePriceVnd === 'number')
+    out.agreedReferencePriceVnd = raw.agreedReferencePriceVnd;
+  if (typeof raw.offeredPriceVnd === 'number')
+    out.offeredPriceVnd = raw.offeredPriceVnd;
+  if (typeof raw.stakeCamCoinRequested === 'boolean')
+    out.stakeCamCoinRequested = raw.stakeCamCoinRequested;
+
+  return Object.keys(out).length > 0 ? out : null;
+}
 
 export async function getOrCreateConversationForBuyer(
   buyerId: string,
   listingId: string,
-  database: AppDatabase = db
+  database: AppDatabase = db,
+  now: Date = new Date()
 ): Promise<ActionResult<{ conversationId: string }>> {
-  const itemRows = await database
-    .select()
-    .from(listings)
-    .where(eq(listings.id, listingId))
-    .limit(1);
+  const [itemRows, buyerRows] = await Promise.all([
+    database
+      .select()
+      .from(listings)
+      .where(eq(listings.id, listingId))
+      .limit(1),
+    database
+      .select({
+        id: users.id,
+        isEduVerified: users.isEduVerified,
+        trustScore: users.trustScore,
+        completedPassesCount: users.completedPassesCount,
+        noShowFlags: users.noShowFlags,
+        isBanned: users.isBanned,
+        deletedAt: users.deletedAt,
+      })
+      .from(users)
+      .where(eq(users.id, buyerId))
+      .limit(1),
+  ]);
 
   const item = itemRows[0];
   if (!item || item.deletedAt) {
@@ -46,17 +104,51 @@ export async function getOrCreateConversationForBuyer(
     );
   }
 
+  const buyer = buyerRows[0];
+  if (!buyer || buyer.deletedAt || buyer.isBanned) {
+    return actionErr('FORBIDDEN', 'Tài khoản không hợp lệ hoặc đã bị khóa.');
+  }
+
+  // Chốt chặn #2: Cổng "Anti-Scalper Early Access 0đ 15 phút" tại tầng Server
+  const earlyAccess = evaluateGiveawayEarlyAccess({
+    listing: {
+      priceVnd: item.priceVnd,
+      isGiveaway: item.isGiveaway,
+      sellerId: item.sellerId,
+      createdAt: item.createdAt,
+    },
+    viewer: {
+      id: buyer.id,
+      isEduVerified: buyer.isEduVerified,
+      trustScore: buyer.trustScore,
+      completedPassesCount: buyer.completedPassesCount,
+      noShowFlags: buyer.noShowFlags,
+    },
+    now,
+  });
+
+  if (!earlyAccess.allowed) {
+    recordTelemetryEvent('appointment.early_access_blocked', {
+      channel: 'chat_open',
+    });
+    return actionErr(
+      'FORBIDDEN',
+      earlyAccess.reason ??
+        'Tin tặng 0đ đang trong 15 phút ưu tiên sinh viên đã xác thực .edu.vn.'
+    );
+  }
+
   const upserted = await database
     .insert(conversations)
     .values({
       listingId: item.id,
       buyerId,
       sellerId: item.sellerId,
-      lastMessageAt: new Date(),
+      lastMessageAt: now,
     })
     .onConflictDoUpdate({
       target: [conversations.listingId, conversations.buyerId],
-      set: { lastMessageAt: new Date() },
+      set: { lastMessageAt: now },
     })
     .returning({ id: conversations.id });
 
@@ -79,12 +171,14 @@ const sendMessageSchema = z.object({
 export async function sendChatMessageForUser(
   senderId: string,
   rawInput: z.infer<typeof sendMessageSchema>,
-  database: AppDatabase = db
+  database: AppDatabase = db,
+  now: Date = new Date()
 ): Promise<
   ActionResult<{
     id: string;
     content: string;
     messageType: string;
+    metadata: PublicChatMessageMetadata | null;
     createdAt: string;
   }>
 > {
@@ -109,7 +203,57 @@ export async function sendChatMessageForUser(
 
   // Chống IDOR tuyệt đối: Chỉ buyer hoặc seller mới được gửi tin
   if (conv.buyerId !== senderId && conv.sellerId !== senderId) {
-    return actionErr('FORBIDDEN', 'Bạn không có quyền gửi tin vào cuộc trò chuyện này.');
+    return actionErr(
+      'FORBIDDEN',
+      'Bạn không có quyền gửi tin vào cuộc trò chuyện này.'
+    );
+  }
+
+  // Chốt chặn #2: Kiểm tra Early Access 0đ 15 phút nếu người gửi là người mua (người bán luôn được miễn)
+  if (senderId === conv.buyerId) {
+    const [listingRows, buyerRows] = await Promise.all([
+      database
+        .select({
+          priceVnd: listings.priceVnd,
+          isGiveaway: listings.isGiveaway,
+          sellerId: listings.sellerId,
+          createdAt: listings.createdAt,
+        })
+        .from(listings)
+        .where(eq(listings.id, conv.listingId))
+        .limit(1),
+      database
+        .select({
+          id: users.id,
+          isEduVerified: users.isEduVerified,
+          trustScore: users.trustScore,
+          completedPassesCount: users.completedPassesCount,
+          noShowFlags: users.noShowFlags,
+        })
+        .from(users)
+        .where(eq(users.id, senderId))
+        .limit(1),
+    ]);
+
+    const item = listingRows[0];
+    const buyer = buyerRows[0];
+    if (item && buyer) {
+      const earlyAccess = evaluateGiveawayEarlyAccess({
+        listing: item,
+        viewer: buyer,
+        now,
+      });
+      if (!earlyAccess.allowed) {
+        recordTelemetryEvent('appointment.early_access_blocked', {
+          channel: 'chat_send',
+        });
+        return actionErr(
+          'FORBIDDEN',
+          earlyAccess.reason ??
+            'Tin tặng 0đ đang trong 15 phút ưu tiên sinh viên đã xác thực .edu.vn.'
+        );
+      }
+    }
   }
 
   // Kiểm tra có lịch hẹn CONFIRMED_RESERVED nào đang hiệu lực trên listing này không -> kích hoạt PIN Leak Guard
@@ -132,7 +276,6 @@ export async function sendChatMessageForUser(
     return actionErr('VALIDATION_ERROR', safety.reason);
   }
 
-  const now = new Date();
   const inserted = await database
     .insert(messages)
     .values({
@@ -153,7 +296,7 @@ export async function sendChatMessageForUser(
     .set({ lastMessageAt: now })
     .where(eq(conversations.id, conv.id));
 
-  // Thông báo email tin nhắn mới gộp tối đa 1 email / 30 phút / hội thoại (Giải pháp Push không cần App di động)
+  // Thông báo email tin nhắn mới gộp tối đa 1 email / 30 phút / hội thoại
   try {
     const recipientId = senderId === conv.buyerId ? conv.sellerId : conv.buyerId;
     const debounce = await consumeRateLimit({
@@ -207,6 +350,7 @@ export async function sendChatMessageForUser(
     id: msg.id,
     content: msg.content,
     messageType: msg.messageType,
+    metadata: sanitizePublicMessageMetadata(msg.metadata),
     createdAt: msg.createdAt.toISOString(),
   });
 }
@@ -218,12 +362,21 @@ export async function sendChatMessageAction(
     id: string;
     content: string;
     messageType: string;
+    metadata: PublicChatMessageMetadata | null;
     createdAt: string;
   }>
 > {
   try {
-    const profile = await getCurrentUserProfile();
-    if (!profile) {
+    let profile: Awaited<ReturnType<typeof requireUser>>;
+    try {
+      profile = await requireUser();
+    } catch (error) {
+      if (isDalAuthorizationError(error)) {
+        return actionErr(
+          error.code === 'UNAUTHENTICATED' ? 'UNAUTHORIZED' : 'FORBIDDEN',
+          error.message
+        );
+      }
       return actionErr('UNAUTHORIZED', 'Vui lòng đăng nhập để nhắn tin.');
     }
 
@@ -264,13 +417,22 @@ export async function syncConversationMessagesAction(params: {
       senderId: string;
       messageType: string;
       content: string;
+      metadata: PublicChatMessageMetadata | null;
       createdAt: string;
     }>
   >
 > {
   try {
-    const profile = await getCurrentUserProfile();
-    if (!profile) {
+    let profile: Awaited<ReturnType<typeof requireUser>>;
+    try {
+      profile = await requireUser();
+    } catch (error) {
+      if (isDalAuthorizationError(error)) {
+        return actionErr(
+          error.code === 'UNAUTHENTICATED' ? 'UNAUTHORIZED' : 'FORBIDDEN',
+          error.message
+        );
+      }
       return actionErr('UNAUTHORIZED', 'Phiên đăng nhập hết hạn.');
     }
 
@@ -291,7 +453,10 @@ export async function syncConversationMessagesAction(params: {
       .limit(1);
 
     if (convRows.length === 0) {
-      return actionErr('FORBIDDEN', 'Bạn không có quyền xem cuộc hội thoại này.');
+      return actionErr(
+        'FORBIDDEN',
+        'Bạn không có quyền xem cuộc hội thoại này.'
+      );
     }
 
     const afterDate = params.afterIso ? new Date(params.afterIso) : null;
@@ -315,6 +480,7 @@ export async function syncConversationMessagesAction(params: {
         senderId: m.senderId,
         messageType: m.messageType,
         content: m.content,
+        metadata: sanitizePublicMessageMetadata(m.metadata),
         createdAt: m.createdAt.toISOString(),
       }))
     );
@@ -343,15 +509,26 @@ export interface QuickConversationThreadDto {
 }
 
 /**
- * Tải danh sách phòng chat thật từ PostgreSQL cho QuickMessagesDrawer (thay thế hoàn toàn chatbot giả trên localStorage).
+ * Tải danh sách phòng chat thật từ PostgreSQL cho màn hình hội thoại.
  */
 export async function listMyConversationsPreviewAction(): Promise<
   ActionResult<QuickConversationThreadDto[]>
 > {
   try {
-    const profile = await getCurrentUserProfile();
-    if (!profile) {
-      return actionErr('UNAUTHORIZED', 'Vui lòng đăng nhập để xem hộp thư tin nhắn.');
+    let profile: Awaited<ReturnType<typeof requireUser>>;
+    try {
+      profile = await requireUser();
+    } catch (error) {
+      if (isDalAuthorizationError(error)) {
+        return actionErr(
+          error.code === 'UNAUTHENTICATED' ? 'UNAUTHORIZED' : 'FORBIDDEN',
+          error.message
+        );
+      }
+      return actionErr(
+        'UNAUTHORIZED',
+        'Vui lòng đăng nhập để xem hộp thư tin nhắn.'
+      );
     }
 
     await ensureDatabaseReady();
@@ -465,9 +642,20 @@ export async function startConversationForListingAction(params: {
   initialMessage?: string;
 }): Promise<ActionResult<{ conversationId: string }>> {
   try {
-    const profile = await getCurrentUserProfile();
-    if (!profile) {
-      return actionErr('UNAUTHORIZED', 'Vui lòng đăng nhập để nhắn tin cho người đăng.');
+    let profile: Awaited<ReturnType<typeof requireUser>>;
+    try {
+      profile = await requireUser();
+    } catch (error) {
+      if (isDalAuthorizationError(error)) {
+        return actionErr(
+          error.code === 'UNAUTHENTICATED' ? 'UNAUTHORIZED' : 'FORBIDDEN',
+          error.message
+        );
+      }
+      return actionErr(
+        'UNAUTHORIZED',
+        'Vui lòng đăng nhập để nhắn tin cho người đăng.'
+      );
     }
 
     await ensureDatabaseReady();

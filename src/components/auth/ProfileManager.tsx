@@ -70,7 +70,7 @@ export function ProfileManager({
         return;
       }
       setRawPhone('');
-      toast.success('Đã lưu hồ sơ & mã hóa AES-256-GCM số điện thoại');
+      toast.success('Đã lưu hồ sơ và bảo vệ số điện thoại của bạn');
       router.refresh();
     });
   };
@@ -92,7 +92,7 @@ export function ProfileManager({
         toast.error(res.message);
         return;
       }
-      toast.success('Tài khoản đã được ẩn danh PII và xóa vĩnh viễn.');
+      toast.success('Tài khoản và dữ liệu cá nhân đã được xóa vĩnh viễn.');
       router.push('/');
       router.refresh();
     });
@@ -119,7 +119,7 @@ export function ProfileManager({
         </Button>
         <Button asChild variant="subtle" size="sm">
           <Link href={`/u/${profile.username}`}>
-            Hộ Chiếu Uy Tín
+            Hồ sơ công khai
             <ExternalLink className="h-3.5 w-3.5" />
           </Link>
         </Button>
@@ -139,7 +139,9 @@ export function ProfileManager({
                 <Badge variant="neutral">Chưa gắn .edu.vn</Badge>
               )}
               <Badge variant="default">Uy tín: {profile.trustScore}</Badge>
-              <Badge variant="metro">Nhóm tuổi động: {profile.ageTier}</Badge>
+              <Badge variant="metro">
+                {profile.ageTier === 'MINOR_16_17' ? 'Nhóm 16–17 tuổi' : 'Thành viên 18+'}
+              </Badge>
             </div>
           </div>
         </CardHeader>
@@ -199,7 +201,7 @@ export function ProfileManager({
 
               <div className="space-y-1.5">
                 <Label htmlFor="pf-phone">
-                  Cập nhật Số điện thoại (AES-256-GCM v1:)
+                  Cập nhật số điện thoại liên hệ
                 </Label>
                 <Input
                   id="pf-phone"
@@ -208,14 +210,14 @@ export function ProfileManager({
                   onChange={(e) => setRawPhone(e.target.value)}
                   placeholder={
                     maskedPhone
-                      ? `Đang lưu mã hóa: ${maskedPhone}`
+                      ? `Đang bảo vệ: ${maskedPhone}`
                       : 'Nhập SĐT di động 10 số'
                   }
                 />
                 {profile.hasEncryptedPhoneV1 ? (
                   <p className="flex items-center gap-1 text-[11px] text-emerald-700">
                     <Lock className="h-3 w-3" />
-                    Đã mã hóa chuẩn v1:AES-256-GCM (chỉ giải mã khi có hẹn CONFIRMED_RESERVED)
+                    SĐT đang được ẩn bảo mật và chỉ mở cho hai bên khi lịch hẹn đã chốt
                   </p>
                 ) : null}
               </div>
@@ -248,8 +250,8 @@ export function ProfileManager({
             Xóa Vĩnh Viễn Tài Khoản (Quyền Xóa Dữ Liệu — Luật BVDLCN 2025)
           </CardTitle>
           <CardDescription className="text-rose-900/80">
-            Thao tác này sẽ xóa sạch SĐT mã hóa, ẩn danh toàn bộ PII, gỡ tin đăng, xóa ảnh gốc trên
-            ImageKit và thu hồi phiên đăng nhập ngay lập tức.
+            Thao tác này sẽ xóa sạch số điện thoại, ẩn danh thông tin cá nhân, gỡ tin đăng, xóa
+            ảnh đã tải lên và đăng xuất ngay lập tức.
           </CardDescription>
         </CardHeader>
         <CardContent>

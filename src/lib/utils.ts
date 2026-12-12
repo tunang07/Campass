@@ -1,5 +1,9 @@
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import {
+  normalizeVietnameseSearch,
+  stripVietnameseAccents,
+} from '@/lib/search/normalize-vi';
 
 export function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs));
@@ -65,14 +69,17 @@ export function slugifyVietnamese(input: string, suffix?: string): string {
 export function buildListingSearchText(
   parts: Array<string | null | undefined>
 ): string {
-  return stripVietnameseDiacritics(
-    parts
-      .filter((part): part is string => Boolean(part && part.trim().length > 0))
-      .join(' ')
-  )
+  const joined = parts
+    .filter((part): part is string => Boolean(part && part.trim().length > 0))
+    .join(' ');
+  const rawAscii = stripVietnameseAccents(joined)
     .toLowerCase()
-    .replace(/\s+/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
     .trim();
+  const aliasExpanded = normalizeVietnameseSearch(joined);
+  return Array.from(
+    new Set(`${aliasExpanded} ${rawAscii}`.split(/\s+/).filter(Boolean))
+  ).join(' ');
 }
 
 /**

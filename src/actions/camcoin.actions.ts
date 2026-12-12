@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { revalidatePath } from 'next/cache';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { db } from '@/db';
-import { getCurrentUserProfile } from '@/lib/auth/session';
+import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
 import { captureServerException } from '@/lib/telemetry';
 import { boostListingWithCamCoin } from '@/services/camcoin.service';
 import { actionErr, type ActionResult } from '@/types/actions';
@@ -20,8 +20,16 @@ export async function boostMyListingAction(
   }>
 > {
   try {
-    const profile = await getCurrentUserProfile();
-    if (!profile) {
+    let profile: Awaited<ReturnType<typeof requireUser>>;
+    try {
+      profile = await requireUser();
+    } catch (error) {
+      if (isDalAuthorizationError(error)) {
+        return actionErr(
+          error.code === 'UNAUTHENTICATED' ? 'UNAUTHORIZED' : 'FORBIDDEN',
+          error.message
+        );
+      }
       return actionErr('UNAUTHORIZED', 'Vui lòng đăng nhập để đẩy tin.');
     }
 

@@ -572,7 +572,7 @@ export function OnboardingForm({
                 {/* SĐT tùy chọn (mã hóa AES-256) */}
                 <div className="space-y-1.5">
                   <Label htmlFor="ob-phone">
-                    Số điện thoại liên hệ (Tùy chọn • Ẩn công khai bằng AES-256)
+                    Số điện thoại liên hệ (Tùy chọn • Ẩn công khai)
                   </Label>
                   <Input
                     id="ob-phone"
@@ -592,8 +592,8 @@ export function OnboardingForm({
                     className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#059669]"
                   />
                   <span>
-                    Tôi xác nhận mình từ đủ 16 tuổi trở lên và đồng ý với Điều khoản bảng tin cộng
-                    đồng 100% phi lợi nhuận.
+                    Tôi xác nhận mình từ đủ 16 tuổi trở lên và đồng ý với Điều khoản sử dụng cộng
+                    đồng CamPass.
                   </span>
                 </label>
 

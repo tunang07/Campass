@@ -9,6 +9,7 @@ import { isLocalDemoAuthEnabled } from '@/lib/env';
 const PROTECTED_PREFIXES = [
   '/onboarding',
   '/sell',
+  '/bundles/new',
   '/messages',
   '/appointments',
   '/dashboard',
@@ -74,6 +75,12 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
     const loginUrl = new URL('/login', request.url);
     loginUrl.searchParams.set('next', pathname);
     return NextResponse.redirect(loginUrl);
+  }
+
+  // Lớp 1 Defense-in-Depth cho Back-Office: không cache, không index; RBAC thật nằm ở Lớp 2 (DAL + page) và Lớp 3 (Server Action).
+  if (pathname === '/admin' || pathname.startsWith('/admin/')) {
+    response.headers.set('Cache-Control', 'private, no-store');
+    response.headers.set('X-Robots-Tag', 'noindex, nofollow');
   }
 
   return response;

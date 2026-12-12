@@ -13,8 +13,8 @@ export function LegalNoticeBanner({
         <div className="flex items-start gap-2.5">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#059669]" />
           <p className="leading-relaxed">
-            <strong>100% Phi lợi nhuận — 0đ trung gian:</strong> CamPass không giữ tiền hộ và không
-            thu phí trung gian. Hai bên tự kiểm tra hiện trạng khi{' '}
+            <strong>Gặp trực tiếp, không thu phí trung gian:</strong> CamPass không giữ tiền hộ.
+            Hai bên tự kiểm tra tình trạng đồ khi{' '}
             <Link
               href="/safety"
               className="font-semibold text-[#047857] underline underline-offset-2"
@@ -37,9 +37,9 @@ export function LegalNoticeBanner({
             Nguyên tắc An toàn Cộng đồng CamPass Hà Nội
           </p>
           <p className="leading-relaxed text-slate-700">
-            CamPass là bảng tin cộng đồng <strong>100% Phi lợi nhuận — 0đ trung gian</strong>.
-            Tuyệt đối <strong>không chuyển khoản đặt cọc trước</strong>. Luôn gặp trực tiếp tại điểm
-            hẹn an toàn (cổng trường có bảo vệ, sảnh KTX, nhà sách hoặc ga Metro 2A/3).
+            CamPass là bảng tin sinh viên gặp trao đổi trực tiếp, không thu phí trung gian. Tuyệt
+            đối <strong>không chuyển khoản đặt cọc trước</strong>. Luôn hẹn tại điểm công cộng an
+            toàn (cổng trường có bảo vệ, sảnh KTX, nhà sách hoặc ga Metro 2A/3).
           </p>
         </div>
       </div>

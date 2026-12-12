@@ -7,7 +7,7 @@ export function Skeleton({
 }: React.HTMLAttributes<HTMLDivElement>): React.JSX.Element {
   return (
     <div
-      className={cn('animate-pulse rounded-xl bg-[#EEF2F6]', className)}
+      className={cn('animate-pulse rounded-lg bg-zinc-200/70', className)}
       {...props}
     />
   );
@@ -15,30 +15,27 @@ export function Skeleton({
 
 export function ListingCardSkeleton(): React.JSX.Element {
   return (
-    <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-      <Skeleton className="aspect-[4/3] w-full rounded-none" />
-      <div className="space-y-2.5 p-3">
-        <Skeleton className="h-5 w-24 rounded-md" />
+    <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white">
+      <Skeleton className="aspect-square w-full rounded-none" />
+      <div className="space-y-2 p-2.5 sm:p-3">
         <div className="space-y-1.5">
-          <Skeleton className="h-4 w-full rounded-md" />
-          <Skeleton className="h-4 w-3/4 rounded-md" />
+          <Skeleton className="h-3.5 w-full rounded" />
+          <Skeleton className="h-3.5 w-3/4 rounded" />
         </div>
-        <div className="flex items-center justify-between pt-1">
-          <Skeleton className="h-3.5 w-32 rounded-md" />
-          <Skeleton className="h-4 w-12 rounded-full" />
-        </div>
+        <Skeleton className="h-5 w-24 rounded" />
+        <Skeleton className="h-3 w-32 rounded" />
       </div>
     </div>
   );
 }
 
 export function ListingGridSkeleton({
-  count = 8,
+  count = 10,
 }: {
   count?: number;
 }): React.JSX.Element {
   return (
-    <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 xl:grid-cols-4">
+    <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
       {Array.from({ length: count }).map((_, index) => (
         <ListingCardSkeleton key={index} />
       ))}

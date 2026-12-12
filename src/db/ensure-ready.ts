@@ -21,14 +21,23 @@ export async function ensureDatabaseReady(): Promise<void> {
         return;
       }
 
-      // Idempotent backfill nếu .local-pgdata cũ chưa có đủ dữ liệu mẫu 3 Combo cụm trường
+      // Idempotent backfill nếu .local-pgdata cũ chưa có đủ 3 Combo hoặc tin mẫu cũ chưa được nâng cấp ảnh thật
       try {
-        const rows = extractQueryRows<{ c: number }>(
-          await db.execute(
+        const [bundleRows, emptyImgRows] = await Promise.all([
+          db.execute(
             sql`SELECT count(*)::int AS c FROM public.listing_bundles`
-          )
+          ),
+          db.execute(
+            sql`SELECT count(*)::int AS c FROM public.listings WHERE slug = 'giai-tich-1-mi1111-dai-hoc-bach-khoa-ha-noi' AND jsonb_array_length(images) = 0`
+          ),
+        ]);
+        const bundleCount = Number(
+          extractQueryRows<{ c: number }>(bundleRows)[0]?.c ?? 0
         );
-        if (Number(rows[0]?.c ?? 0) < 3) {
+        const emptySeedImgCount = Number(
+          extractQueryRows<{ c: number }>(emptyImgRows)[0]?.c ?? 0
+        );
+        if (bundleCount < 3 || emptySeedImgCount > 0) {
           await seedDatabase();
         }
       } catch {

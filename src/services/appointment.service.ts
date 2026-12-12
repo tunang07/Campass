@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
+import { metric } from '@vercel/functions';
 import { and, desc, eq, gte, ne, or, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { db, extractQueryRows, type AppDatabase } from '@/db';
 import {
   categories,
@@ -9,6 +11,7 @@ import {
   meetupAppointments,
   messages,
   users,
+  type PhoneRevealAuditEntry,
 } from '@/db/schema';
 import {
   checkMinorAppointmentCompliance,
@@ -18,13 +21,21 @@ import { invalidateListingCaches } from '@/lib/cache';
 import {
   decryptSensitiveText,
   encryptSensitiveText,
+  hmacSha256Hex,
+  maskVietnamPhone,
   verifyEncryptedPin,
 } from '@/lib/crypto';
+import { evaluateGiveawayEarlyAccess } from '@/lib/early-access-guard';
+import { consumeRateLimit } from '@/lib/rate-limit';
 import { recordTelemetryEvent } from '@/lib/telemetry';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
 export const THREE_HOURS_MS = 3 * 60 * 60 * 1000;
 export const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+export const ONE_TAP_HANDOVER_MAX_PRICE_VND = 150_000;
+export const MAX_PHONE_REVEAL_AUDIT_ENTRIES = 20;
+
+const appointmentIdSchema = z.string().uuid('Mã lịch hẹn không hợp lệ.');
 
 /**
  * Kiểm tra người dùng có bị tạm khóa đặt hẹn do >= 2 đối tác khác nhau báo cáo NO_SHOW_FLAGGED trong 30 ngày hay không.
@@ -159,8 +170,40 @@ export async function createAppointmentInDatabase(
 
   const buyer = buyerRows[0];
   const landmark = landmarkRows[0];
-  if (!buyer || !landmark) {
-    return actionErr('VALIDATION_ERROR', 'Thông tin người đặt hoặc điểm hẹn không hợp lệ.');
+  if (!buyer || buyer.deletedAt || buyer.isBanned || !landmark) {
+    return actionErr(
+      'VALIDATION_ERROR',
+      'Thông tin người đặt hoặc điểm hẹn không hợp lệ.'
+    );
+  }
+
+  // 2.5. Chốt chặn #2: Cổng "Anti-Scalper Early Access 0đ 15 phút" tại tầng Server
+  const earlyAccess = evaluateGiveawayEarlyAccess({
+    listing: {
+      priceVnd: bundle.listing.priceVnd,
+      isGiveaway: bundle.listing.isGiveaway,
+      sellerId: bundle.listing.sellerId,
+      createdAt: bundle.listing.createdAt,
+    },
+    viewer: {
+      id: buyer.id,
+      isEduVerified: buyer.isEduVerified,
+      trustScore: buyer.trustScore,
+      completedPassesCount: buyer.completedPassesCount,
+      noShowFlags: buyer.noShowFlags,
+    },
+    now,
+  });
+
+  if (!earlyAccess.allowed) {
+    recordTelemetryEvent('appointment.early_access_blocked', {
+      channel: 'appointment',
+    });
+    return actionErr(
+      'FORBIDDEN',
+      earlyAccess.reason ??
+        'Tin tặng 0đ đang trong 15 phút ưu tiên sinh viên đã xác thực .edu.vn.'
+    );
   }
 
   const agreedPrice =
@@ -203,7 +246,6 @@ export async function createAppointmentInDatabase(
       })
       .returning();
 
-    // Nếu Phase 8 stakeCamCoin bật trên cột mở rộng, lưu cờ đề xuất cọc 15 CamCoin vào metadata chat
     const convRows = await tx
       .insert(conversations)
       .values({
@@ -220,6 +262,7 @@ export async function createAppointmentInDatabase(
 
     const conv = convRows[0];
     if (conv) {
+      // Tuyệt đối chỉ lưu appointmentId + metadata công khai vào messages (KHÔNG bao giờ lưu SĐT plaintext!)
       await tx.insert(messages).values({
         conversationId: conv.id,
         senderId: buyer.id,
@@ -228,8 +271,14 @@ export async function createAppointmentInDatabase(
         metadata: {
           appointmentId: inserted[0]!.id,
           appointmentCode,
+          landmarkId: landmark.id,
+          landmarkName: landmark.name,
+          landmarkShortName: landmark.shortName,
+          meetupScheduledAtIso: params.meetupScheduledAt.toISOString(),
+          agreedReferencePriceVnd: agreedPrice,
           stakeCamCoinRequested: Boolean(params.stakeCamCoin),
         },
+        createdAt: now,
       });
     }
 
@@ -252,6 +301,16 @@ export type AppointmentTransitionAction =
   | 'MET_NO_DEAL'
   | 'FLAG_NO_SHOW';
 
+export interface AppointmentTransitionOutcome {
+  appointmentId: string;
+  newStatus: string;
+  generatedHandoverPin?: string;
+  awaitingCounterpartyConfirmation?: boolean;
+  buyerConfirmedAt?: string | null;
+  sellerConfirmedAt?: string | null;
+  requiresPin?: boolean;
+}
+
 export async function transitionAppointmentState(params: {
   actorUserId: string;
   appointmentId: string;
@@ -260,13 +319,7 @@ export async function transitionAppointmentState(params: {
   enableCamCoinStakeOnAccept?: boolean;
   database?: AppDatabase;
   now?: Date;
-}): Promise<
-  ActionResult<{
-    appointmentId: string;
-    newStatus: string;
-    generatedHandoverPin?: string;
-  }>
-> {
+}): Promise<ActionResult<AppointmentTransitionOutcome>> {
   const database = params.database ?? db;
   const now = params.now ?? new Date();
 
@@ -303,6 +356,52 @@ export async function transitionAppointmentState(params: {
         return actionErr('VALIDATION_ERROR', 'Tin đăng gốc không tồn tại.');
       }
 
+      const [buyerRows, sellerRows, landmarkRows] = await Promise.all([
+        tx
+          .select({
+            id: users.id,
+            dateOfBirth: users.dateOfBirth,
+          })
+          .from(users)
+          .where(eq(users.id, appt.buyerId))
+          .limit(1),
+        tx
+          .select({
+            id: users.id,
+            dateOfBirth: users.dateOfBirth,
+          })
+          .from(users)
+          .where(eq(users.id, appt.sellerId))
+          .limit(1),
+        tx
+          .select({
+            id: hanoiLandmarks.id,
+            isMinorSafeSpot: hanoiLandmarks.isMinorSafeSpot,
+          })
+          .from(hanoiLandmarks)
+          .where(eq(hanoiLandmarks.id, appt.meetupLandmarkId))
+          .limit(1),
+      ]);
+
+      const buyerParty = buyerRows[0];
+      const sellerParty = sellerRows[0];
+      const landmark = landmarkRows[0];
+
+      const involvesMinor1617 =
+        (buyerParty
+          ? evaluateDynamicAgeTier(buyerParty.dateOfBirth, now) === 'MINOR_16_17'
+          : false) ||
+        (sellerParty
+          ? evaluateDynamicAgeTier(sellerParty.dateOfBirth, now) === 'MINOR_16_17'
+          : false);
+
+      const effectivePriceVnd = Math.max(
+        appt.agreedReferencePriceVnd,
+        listing.priceVnd
+      );
+      const requiresPinByPolicy =
+        involvesMinor1617 || effectivePriceVnd > ONE_TAP_HANDOVER_MAX_PRICE_VND;
+
       // 1. PENDING_ACCEPT -> CONFIRMED_RESERVED (Người bán chấp nhận lịch hẹn)
       if (params.transition === 'ACCEPT_RESERVE') {
         if (!isSeller) {
@@ -324,12 +423,23 @@ export async function transitionAppointmentState(params: {
           );
         }
 
-        let generatedPin: string | undefined;
+        if (involvesMinor1617 && landmark && !landmark.isMinorSafeSpot) {
+          return actionErr(
+            'AGE_RESTRICTED',
+            'Lịch hẹn có thành viên 16–17 tuổi bắt buộc diễn ra tại Điểm hẹn công cộng an toàn.'
+          );
+        }
+
+        const generatedPin = String(crypto.randomInt(100000, 999999));
+        const encryptedPin = encryptSensitiveText(generatedPin, {
+          preferredVersion: 'v1',
+        });
 
         await tx
           .update(meetupAppointments)
           .set({
             status: 'CONFIRMED_RESERVED',
+            handoverPinEncrypted: encryptedPin,
             updatedAt: now,
           })
           .where(eq(meetupAppointments.id, appt.id));
@@ -342,15 +452,11 @@ export async function transitionAppointmentState(params: {
           })
           .where(eq(listings.id, listing.id));
 
-        // Phase 8 Hook: Nếu bật đặt cọc 15 CamCoin + PIN 6 số
+        // Phase 8 Hook: Nếu bật đặt cọc 15 CamCoin
         if (params.enableCamCoinStakeOnAccept) {
           const { lockAppointmentStakeInTx } = await import(
             '@/services/camcoin.service'
           );
-          generatedPin = String(crypto.randomInt(100000, 999999));
-          const encryptedPin = encryptSensitiveText(generatedPin, {
-            preferredVersion: 'v1',
-          });
           await lockAppointmentStakeInTx(tx, {
             appointmentId: appt.id,
             buyerId: appt.buyerId,
@@ -367,6 +473,8 @@ export async function transitionAppointmentState(params: {
           appointmentId: appt.id,
           newStatus: 'CONFIRMED_RESERVED',
           generatedHandoverPin: generatedPin,
+          requiresPin:
+            requiresPinByPolicy || Boolean(params.enableCamCoinStakeOnAccept),
         });
       }
 
@@ -399,7 +507,6 @@ export async function transitionAppointmentState(params: {
           );
         }
 
-        // Hoàn cọc CamCoin nếu có (Phase 8)
         try {
           const { refundAppointmentStakeIfAnyInTx } = await import(
             '@/services/camcoin.service'
@@ -428,7 +535,12 @@ export async function transitionAppointmentState(params: {
         });
       }
 
-      // 3. CONFIRMED_RESERVED -> COMPLETED_PASSED (Xác nhận 1 chạm ở MVP / PIN 6 số khi có cọc CamCoin ở Phase 8)
+      // 3. CONFIRMED_RESERVED -> COMPLETED_PASSED
+      // Chốt chặn #3: Phân tầng chống farm điểm:
+      // - Tin > 150.000đ HOẶC có thành viên 16–17 tuổi HOẶC có đặt cọc CamCoin: BẮT BUỘC mã PIN 6 số.
+      // - Tin <= 150.000đ VÀ cả hai bên >= 18 tuổi VÀ không đặt cọc:
+      //   Cho phép chốt tức thì bằng mã PIN (nếu người bán nhập PIN) HOẶC xác nhận 1 chạm CHÉO từ CẢ 2 PHÍA.
+      //   Tuyệt đối không cho 1 phía tự bấm hoàn tất một mình để farm CamCoin / trustScore!
       if (params.transition === 'COMPLETE_PASSED') {
         if (appt.status !== 'CONFIRMED_RESERVED') {
           return actionErr(
@@ -437,90 +549,127 @@ export async function transitionAppointmentState(params: {
           );
         }
 
-        // Kiểm tra Mã PIN 6 số nếu lịch hẹn có gắn handover_pin_encrypted (Phase 8 + v4.1 Lockout)
-        const rawPinRow = extractQueryRows<{ column_name: string }>(
-          await tx.execute(sql`
-            SELECT column_name
-            FROM information_schema.columns
-            WHERE table_schema = 'public'
-              AND table_name = 'meetup_appointments'
-              AND column_name = 'handover_pin_encrypted'
-          `)
-        );
-        if (rawPinRow.length > 0) {
-          const hasAttemptsCol =
-            extractQueryRows<{ column_name: string }>(
-              await tx.execute(sql`
-                SELECT column_name
-                FROM information_schema.columns
-                WHERE table_schema = 'public'
-                  AND table_name = 'meetup_appointments'
-                  AND column_name = 'pin_failed_attempts'
-              `)
-            ).length > 0;
+        const pinProvided = (params.handoverPinInput ?? '').trim();
+        const mustRequirePin =
+          requiresPinByPolicy || appt.stakedCamcoinEach > 0;
 
-          const pinQuery = extractQueryRows<{
-            handover_pin_encrypted: string | null;
-            staked_camcoin_each: number;
-            pin_failed_attempts: number;
-          }>(
-            hasAttemptsCol
-              ? await tx.execute(sql`
-                  SELECT handover_pin_encrypted, staked_camcoin_each, pin_failed_attempts
-                  FROM public.meetup_appointments
-                  WHERE id = ${appt.id}::uuid
-                `)
-              : await tx.execute(sql`
-                  SELECT handover_pin_encrypted, staked_camcoin_each, 0::int AS pin_failed_attempts
-                  FROM public.meetup_appointments
-                  WHERE id = ${appt.id}::uuid
-                `)
-          );
-          const pinInfo = pinQuery[0];
-          if (pinInfo?.handover_pin_encrypted) {
-            if (!isSeller) {
-              return actionErr(
-                'FORBIDDEN',
-                'Với lịch hẹn có đặt cọc CamCoin, người bán cần nhập Mã PIN 6 số từ người mua tại điểm hẹn.'
-              );
-            }
-
-            const failedAttempts = Number(pinInfo.pin_failed_attempts ?? 0);
-            if (failedAttempts >= 5) {
-              return actionErr(
-                'RATE_LIMITED',
-                'Mã PIN bàn giao của lịch hẹn này đã bị khóa vĩnh viễn sau 5 lần nhập sai liên tiếp để chống dò mã.'
-              );
-            }
-
-            const pinValid = verifyEncryptedPin(
-              params.handoverPinInput ?? '',
-              pinInfo.handover_pin_encrypted
+        if (mustRequirePin || pinProvided.length > 0) {
+          if (!appt.handoverPinEncrypted) {
+            return actionErr(
+              'CONFLICT',
+              'Lịch hẹn chưa khởi tạo mã PIN bàn giao hợp lệ.'
             );
-            if (!pinValid) {
-              const nextAttempts = failedAttempts + 1;
-              if (hasAttemptsCol) {
-                await tx.execute(sql`
-                  UPDATE public.meetup_appointments
-                  SET pin_failed_attempts = ${nextAttempts},
-                      updated_at = ${now.toISOString()}::timestamptz
-                  WHERE id = ${appt.id}::uuid
-                `);
-              }
-              return actionErr(
-                nextAttempts >= 5 ? 'RATE_LIMITED' : 'VALIDATION_ERROR',
-                nextAttempts >= 5
-                  ? 'Bạn đã nhập sai Mã PIN đủ 5 lần. Lịch hẹn này đã bị khóa xác nhận PIN.'
-                  : `Mã PIN bàn giao 6 số không chính xác (còn ${5 - nextAttempts} lần thử).`
-              );
-            }
           }
+
+          if (!isSeller) {
+            return actionErr(
+              'FORBIDDEN',
+              mustRequirePin
+                ? 'Lịch hẹn này yêu cầu người bán nhập Mã PIN 6 số do người mua đọc trực tiếp tại điểm hẹn.'
+                : 'Chỉ người bán mới nhập Mã PIN 6 số để chốt tức thì.'
+            );
+          }
+
+          const failedAttempts = Number(appt.pinFailedAttempts ?? 0);
+          if (failedAttempts >= 5) {
+            return actionErr(
+              'RATE_LIMITED',
+              'Mã PIN bàn giao của lịch hẹn này đã bị khóa vĩnh viễn sau 5 lần nhập sai liên tiếp để chống dò mã.'
+            );
+          }
+
+          if (pinProvided.length === 0) {
+            return actionErr(
+              'VALIDATION_ERROR',
+              involvesMinor1617
+                ? 'Lịch hẹn có thành viên 16–17 tuổi bắt buộc xác nhận bằng Mã PIN 6 số tại điểm hẹn công cộng an toàn.'
+                : 'Tin đăng trên 150.000đ hoặc có cọc CamCoin bắt buộc xác nhận bằng Mã PIN 6 số tại điểm hẹn.'
+            );
+          }
+
+          const pinValid = verifyEncryptedPin(
+            pinProvided,
+            appt.handoverPinEncrypted
+          );
+          if (!pinValid) {
+            const nextAttempts = failedAttempts + 1;
+            await tx
+              .update(meetupAppointments)
+              .set({
+                pinFailedAttempts: nextAttempts,
+                updatedAt: now,
+              })
+              .where(eq(meetupAppointments.id, appt.id));
+
+            return actionErr(
+              nextAttempts >= 5 ? 'RATE_LIMITED' : 'VALIDATION_ERROR',
+              nextAttempts >= 5
+                ? 'Bạn đã nhập sai Mã PIN đủ 5 lần. Lịch hẹn này đã bị khóa xác nhận PIN.'
+                : `Mã PIN bàn giao 6 số không chính xác (còn ${5 - nextAttempts} lần thử).`
+            );
+          }
+        } else {
+          // Chế độ xác nhận 1 chạm chéo từ cả 2 phía (<= 150.000đ & cả 2 bên >= 18 tuổi)
+          const nextBuyerConfirmedAt = isBuyer
+            ? (appt.buyerConfirmedPassedAt ?? now)
+            : appt.buyerConfirmedPassedAt;
+          const nextSellerConfirmedAt = isSeller
+            ? (appt.sellerConfirmedPassedAt ?? now)
+            : appt.sellerConfirmedPassedAt;
+
+          const bothPartiesConfirmed = Boolean(
+            nextBuyerConfirmedAt && nextSellerConfirmedAt
+          );
+
+          if (!bothPartiesConfirmed) {
+            await tx
+              .update(meetupAppointments)
+              .set({
+                buyerConfirmedPassedAt: nextBuyerConfirmedAt,
+                sellerConfirmedPassedAt: nextSellerConfirmedAt,
+                updatedAt: now,
+              })
+              .where(eq(meetupAppointments.id, appt.id));
+
+            recordTelemetryEvent('appointment.one_side_confirmed', {
+              viewerRole: isSeller ? 'SELLER' : 'BUYER',
+            });
+
+            return actionOk({
+              appointmentId: appt.id,
+              newStatus: 'CONFIRMED_RESERVED',
+              awaitingCounterpartyConfirmation: true,
+              buyerConfirmedAt: nextBuyerConfirmedAt
+                ? nextBuyerConfirmedAt.toISOString()
+                : null,
+              sellerConfirmedAt: nextSellerConfirmedAt
+                ? nextSellerConfirmedAt.toISOString()
+                : null,
+              requiresPin: false,
+            });
+          }
+
+          // Ghi nhận mốc xác nhận của phía thứ 2 trước khi chốt hoàn tất
+          await tx
+            .update(meetupAppointments)
+            .set({
+              buyerConfirmedPassedAt: nextBuyerConfirmedAt,
+              sellerConfirmedPassedAt: nextSellerConfirmedAt,
+              updatedAt: now,
+            })
+            .where(eq(meetupAppointments.id, appt.id));
         }
+
+        // Hoàn tất chính thức (đã đủ PIN 6 số HOẶC xác nhận chéo cả 2 phía)
+        const finalBuyerConfirmedAt = appt.buyerConfirmedPassedAt ?? now;
+        const finalSellerConfirmedAt = appt.sellerConfirmedPassedAt ?? now;
 
         await tx
           .update(meetupAppointments)
           .set({
             status: 'COMPLETED_PASSED',
+            buyerConfirmedPassedAt: finalBuyerConfirmedAt,
+            sellerConfirmedPassedAt: finalSellerConfirmedAt,
             completedAt: now,
             updatedAt: now,
           })
@@ -569,6 +718,10 @@ export async function transitionAppointmentState(params: {
         return actionOk({
           appointmentId: appt.id,
           newStatus: 'COMPLETED_PASSED',
+          awaitingCounterpartyConfirmation: false,
+          buyerConfirmedAt: finalBuyerConfirmedAt.toISOString(),
+          sellerConfirmedAt: finalSellerConfirmedAt.toISOString(),
+          requiresPin: mustRequirePin,
         });
       }
 
@@ -674,7 +827,10 @@ export async function transitionAppointmentState(params: {
         });
       }
 
-      return actionErr('VALIDATION_ERROR', 'Hành động chuyển trạng thái không hợp lệ.');
+      return actionErr(
+        'VALIDATION_ERROR',
+        'Hành động chuyển trạng thái không hợp lệ.'
+      );
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : '';
@@ -692,8 +848,180 @@ export async function transitionAppointmentState(params: {
 }
 
 /**
+ * Chốt chặn #4: Click-to-Reveal Phone phía Server (AES-256-GCM + Anti-IDOR + Rate-Limit + Audit Log).
+ * Tuyệt đối KHÔNG lưu SĐT plaintext vào messages.content, Realtime payload hay props khởi tạo trang.
+ */
+export async function revealAppointmentPhoneForParticipant(params: {
+  actorUserId: string;
+  appointmentId: string;
+  clientIp?: string;
+  database?: AppDatabase;
+  now?: Date;
+}): Promise<
+  ActionResult<{
+    appointmentId: string;
+    counterpartyName: string;
+    phone: string;
+    maskedPhone: string;
+    revealedAtIso: string;
+    revealCount: number;
+  }>
+> {
+  const database = params.database ?? db;
+  const now = params.now ?? new Date();
+
+  const parsedId = appointmentIdSchema.safeParse(params.appointmentId);
+  if (!parsedId.success) {
+    return actionErr('VALIDATION_ERROR', 'Mã lịch hẹn không hợp lệ.');
+  }
+
+  // 1. Rate-limit chống thu thập hàng loạt SĐT
+  const perApptRl = await consumeRateLimit({
+    key: `phone_reveal:${params.actorUserId}:${parsedId.data}`,
+    limit: 5,
+    windowSeconds: 15 * 60,
+    database,
+    now,
+  });
+  if (!perApptRl.allowed) {
+    metric('campass.phone_reveal.requests', 1, { outcome: 'rate_limited' });
+    return actionErr(
+      'RATE_LIMITED',
+      'Bạn đã yêu cầu xem SĐT quá nhiều lần trong 15 phút. Vui lòng thử lại sau.'
+    );
+  }
+
+  const perUserRl = await consumeRateLimit({
+    key: `phone_reveal_user:${params.actorUserId}`,
+    limit: 20,
+    windowSeconds: 3600,
+    database,
+    now,
+  });
+  if (!perUserRl.allowed) {
+    metric('campass.phone_reveal.requests', 1, { outcome: 'rate_limited' });
+    return actionErr(
+      'RATE_LIMITED',
+      'Bạn đã vượt quá giới hạn xem SĐT trong giờ. Vui lòng thử lại sau.'
+    );
+  }
+
+  // 2. Xác thực đúng 2 bên tham gia & kiểm tra trạng thái CONFIRMED_RESERVED trong transaction
+  return database.transaction(async (tx) => {
+    const apptRows = await tx
+      .select()
+      .from(meetupAppointments)
+      .where(eq(meetupAppointments.id, parsedId.data))
+      .for('update');
+
+    const appt = apptRows[0];
+    if (!appt) {
+      return actionErr('VALIDATION_ERROR', 'Lịch hẹn không tồn tại.');
+    }
+
+    const isBuyer = appt.buyerId === params.actorUserId;
+    const isSeller = appt.sellerId === params.actorUserId;
+    if (!isBuyer && !isSeller) {
+      metric('campass.phone_reveal.requests', 1, { outcome: 'forbidden' });
+      return actionErr(
+        'FORBIDDEN',
+        'Bạn không phải thành viên của lịch hẹn này nên không có quyền xem SĐT.'
+      );
+    }
+
+    if (appt.status !== 'CONFIRMED_RESERVED') {
+      metric('campass.phone_reveal.requests', 1, { outcome: 'conflict' });
+      return actionErr(
+        'CONFLICT',
+        'Số điện thoại chỉ được mở xem khi lịch hẹn đang ở trạng thái Đã chốt (CONFIRMED_RESERVED).'
+      );
+    }
+
+    const counterpartyId = isBuyer ? appt.sellerId : appt.buyerId;
+    const cpRows = await tx
+      .select({
+        id: users.id,
+        fullName: users.fullName,
+        phoneEncrypted: users.phoneEncrypted,
+        deletedAt: users.deletedAt,
+      })
+      .from(users)
+      .where(eq(users.id, counterpartyId))
+      .limit(1);
+
+    const cp = cpRows[0];
+    if (!cp || cp.deletedAt || !cp.phoneEncrypted) {
+      return actionErr(
+        'VALIDATION_ERROR',
+        'Đối phương chưa cập nhật số điện thoại liên hệ — vui lòng trao đổi trong phòng chat.'
+      );
+    }
+
+    let decryptedPhone: string;
+    try {
+      decryptedPhone = decryptSensitiveText(cp.phoneEncrypted);
+    } catch {
+      return actionErr(
+        'INTERNAL_ERROR',
+        'Không thể giải mã SĐT liên hệ lúc này. Vui lòng liên hệ qua phòng chat.'
+      );
+    }
+
+    const viewerRole: 'BUYER' | 'SELLER' = isBuyer ? 'BUYER' : 'SELLER';
+    const revealedAtIso = now.toISOString();
+    const clientIpHash = hmacSha256Hex(
+      params.clientIp ?? 'unknown',
+      'phone_reveal_ip_audit'
+    ).slice(0, 16);
+
+    const existingLog = Array.isArray(appt.phoneRevealAuditLog)
+      ? appt.phoneRevealAuditLog
+      : [];
+    const nextLog: PhoneRevealAuditEntry[] = [
+      ...existingLog.slice(-(MAX_PHONE_REVEAL_AUDIT_ENTRIES - 1)),
+      {
+        actorUserId: params.actorUserId,
+        viewerRole,
+        revealedAtIso,
+        clientIpHash,
+      },
+    ];
+    const nextRevealCount = Number(appt.phoneRevealCount ?? 0) + 1;
+
+    await tx
+      .update(meetupAppointments)
+      .set({
+        phoneRevealCount: nextRevealCount,
+        phoneLastRevealedAt: now,
+        phoneLastRevealedBy: params.actorUserId,
+        phoneRevealAuditLog: nextLog,
+        updatedAt: now,
+      })
+      .where(eq(meetupAppointments.id, appt.id));
+
+    recordTelemetryEvent('appointment.phone_revealed', {
+      viewerRole,
+    });
+    metric('campass.phone_reveal.requests', 1, {
+      outcome: 'success',
+      viewerRole,
+    });
+
+    return actionOk({
+      appointmentId: appt.id,
+      counterpartyName: cp.fullName,
+      phone: decryptedPhone,
+      maskedPhone: maskVietnamPhone(decryptedPhone),
+      revealedAtIso,
+      revealCount: nextRevealCount,
+    });
+  });
+}
+
+/**
  * Lấy chi tiết lịch hẹn có kiểm tra quyền sở hữu chống IDOR.
- * SỐ ĐIỆN THOẠI CHỈ ĐƯỢC GIẢI MÃ KHI status === 'CONFIRMED_RESERVED' (Chương 6).
+ * Chốt chặn #4: KHÔNG BAO GIỜ giải mã hay trả SĐT plaintext trong props khởi tạo trang!
+ * SĐT chỉ được giải mã khi người dùng bấm nút "Xem SĐT liên hệ" qua `revealAppointmentPhoneAction`.
  */
 export async function getAppointmentDetailForParticipant(
   viewerUserId: string,
@@ -723,7 +1051,7 @@ export async function getAppointmentDetailForParticipant(
   const isBuyer = row.appointment.buyerId === viewerUserId;
   const isSeller = row.appointment.sellerId === viewerUserId;
   if (!isBuyer && !isSeller) {
-    // 0 IDOR: người thứ 3 tuyệt đối không đọc được lịch hẹn hoặc SĐT
+    // 0 IDOR: người thứ 3 tuyệt đối không đọc được lịch hẹn hoặc metadata
     return null;
   }
 
@@ -744,23 +1072,15 @@ export async function getAppointmentDetailForParticipant(
   const seller = sellerRows[0]!;
   const counterparty = isBuyer ? seller : buyer;
 
-  let counterpartyUnlockedPhone: string | null = null;
-  if (
-    row.appointment.status === 'CONFIRMED_RESERVED' &&
-    counterparty.phoneEncrypted
-  ) {
-    try {
-      counterpartyUnlockedPhone = decryptSensitiveText(
-        counterparty.phoneEncrypted
-      );
-    } catch {
-      counterpartyUnlockedPhone = null;
-    }
-  }
+  const hasCounterpartyPhone = Boolean(
+    counterparty.phoneEncrypted && counterparty.phoneEncrypted.trim().length > 0
+  );
+  const canRevealCounterpartyPhone =
+    row.appointment.status === 'CONFIRMED_RESERVED' && hasCounterpartyPhone;
 
-  // Nếu có mã PIN bàn giao (Phase 8), chỉ hiển thị mã PIN giải mã cho NGƯỜI MUA để đọc tại điểm hẹn
+  // Chỉ hiển thị mã PIN giải mã cho NGƯỜI MUA khi lịch hẹn đang CONFIRMED_RESERVED để đọc tại điểm hẹn
   let buyerHandoverPinToReadInPerson: string | null = null;
-  let stakedCamcoinEach = 0;
+  let stakedCamcoinEach = Number(row.appointment.stakedCamcoinEach ?? 0);
   try {
     const colCheck = extractQueryRows<{ column_name: string }>(
       await database.execute(sql`
@@ -783,7 +1103,11 @@ export async function getAppointmentDetailForParticipant(
         `)
       );
       stakedCamcoinEach = Number(pinRes[0]?.staked_camcoin_each ?? 0);
-      if (isBuyer && pinRes[0]?.handover_pin_encrypted) {
+      if (
+        isBuyer &&
+        row.appointment.status === 'CONFIRMED_RESERVED' &&
+        pinRes[0]?.handover_pin_encrypted
+      ) {
         buyerHandoverPinToReadInPerson = decryptSensitiveText(
           pinRes[0].handover_pin_encrypted
         );
@@ -797,12 +1121,24 @@ export async function getAppointmentDetailForParticipant(
     evaluateDynamicAgeTier(buyer.dateOfBirth) === 'MINOR_16_17' ||
     evaluateDynamicAgeTier(seller.dateOfBirth) === 'MINOR_16_17';
 
+  const effectivePriceVnd = Math.max(
+    row.appointment.agreedReferencePriceVnd,
+    row.listing.priceVnd
+  );
+  const requiresPinForCompletion =
+    involvesMinor1617 ||
+    effectivePriceVnd > ONE_TAP_HANDOVER_MAX_PRICE_VND ||
+    stakedCamcoinEach > 0;
+
   return {
     appointment: row.appointment,
     listing: row.listing,
     landmark: row.landmark,
     viewerRole: isBuyer ? ('BUYER' as const) : ('SELLER' as const),
     involvesMinor1617,
+    requiresPinForCompletion,
+    buyerConfirmedPassedAt: row.appointment.buyerConfirmedPassedAt,
+    sellerConfirmedPassedAt: row.appointment.sellerConfirmedPassedAt,
     buyer: {
       id: buyer.id,
       username: buyer.username,
@@ -815,7 +1151,9 @@ export async function getAppointmentDetailForParticipant(
       fullName: seller.fullName,
       isEduVerified: seller.isEduVerified,
     },
-    counterpartyUnlockedPhone,
+    hasCounterpartyPhone,
+    canRevealCounterpartyPhone,
+    phoneRevealCount: Number(row.appointment.phoneRevealCount ?? 0),
     stakedCamcoinEach,
     buyerHandoverPinToReadInPerson,
   };

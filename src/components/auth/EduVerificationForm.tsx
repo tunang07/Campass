@@ -44,8 +44,8 @@ export function EduVerificationForm({
       setConsolePreviewOtp(res.data.devPreviewOtp ?? null);
       toast.success(
         res.data.mode === 'console'
-          ? 'Đã xuất mã OTP ra Console Preview (Chế độ 0đ chờ gắn tên miền)'
-          : `Đã gửi mã OTP tới ${res.data.sentTo}`
+          ? 'Đã tạo mã xác thực thử nghiệm cục bộ'
+          : `Đã gửi mã xác thực tới ${res.data.sentTo}`
       );
     });
   };
@@ -76,16 +76,17 @@ export function EduVerificationForm({
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Badge variant="edu">Zero-ID-Card Policy • Không thu thẻ SV/CCCD</Badge>
-            <Badge variant="neutral">EMAIL_MODE={emailMode}</Badge>
+            <Badge variant="edu">Không yêu cầu ảnh CCCD hay thẻ sinh viên</Badge>
+            {emailMode === 'console' ? (
+              <Badge variant="neutral">Thử nghiệm cục bộ</Badge>
+            ) : null}
           </div>
           <CardTitle className="mt-1 flex items-center gap-2">
             <GraduationCap className="h-6 w-6 text-sky-600" />
-            Xác Thực Huy Hiệu Sinh Viên .edu.vn
+            Xác thực email sinh viên .edu.vn
           </CardTitle>
           <CardDescription>
-            Tăng độ tin cậy trên Hộ Chiếu Uy Tín và nhận thưởng điểm cộng đồng mà không cần chụp ảnh
-            thẻ sinh viên.
+            Tăng độ tin cậy trên hồ sơ cá nhân và nhận điểm thưởng cộng đồng chỉ qua hộp thư trường.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -101,8 +102,8 @@ export function EduVerificationForm({
             </div>
           ) : !enableEduOtpUi ? (
             <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950">
-              Hệ thống đang ở chế độ chờ kích hoạt tên miền riêng (ENABLE_EDU_OTP_UI=false). Ngay
-              khi gắn tên miền .id.vn / .vn kèm SPF/DKIM/DMARC, luồng OTP .edu.vn sẽ tự động mở.
+              Tính năng gửi mã xác thực qua email .edu.vn đang tạm đóng để bảo trì tên miền gửi thư.
+              Vui lòng quay lại sau.
             </div>
           ) : (
             <>
@@ -126,7 +127,7 @@ export function EduVerificationForm({
 
               {consolePreviewOtp ? (
                 <div className="rounded-xl border border-sky-200 bg-sky-50 p-3 text-xs text-sky-950">
-                  <strong>[EMAIL_MODE=console Preview]:</strong> Mã OTP thử nghiệm của bạn là{' '}
+                  <strong>Mã OTP thử nghiệm cục bộ:</strong>{' '}
                   <code className="rounded bg-white px-2 py-0.5 text-sm font-extrabold text-sky-800">
                     {consolePreviewOtp}
                   </code>
@@ -139,7 +140,7 @@ export function EduVerificationForm({
                   className="space-y-3 border-t border-slate-200 pt-4"
                 >
                   <div className="space-y-1.5">
-                    <Label htmlFor="edu-otp">Nhập mã OTP 6 chữ số (HMAC-SHA256)</Label>
+                    <Label htmlFor="edu-otp">Nhập mã xác thực 6 chữ số</Label>
                     <Input
                       id="edu-otp"
                       required

@@ -1,0 +1,83 @@
+'use client';
+
+import React from 'react';
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+import { Home, PackageOpen, PlusCircle, Search, User } from 'lucide-react';
+import { cn } from '@/lib/utils';
+
+export function MobileBottomNav({
+  isAuthenticated,
+}: {
+  isAuthenticated: boolean;
+}): React.JSX.Element | null {
+  const pathname = usePathname();
+
+  // Ẩn MobileBottomNav trên trang chi tiết sản phẩm để nhường đáy cho Sticky Bottom Action Bar
+  if (pathname.startsWith('/items/')) {
+    return null;
+  }
+
+  const navItems = [
+    { label: 'Trang chủ', href: '/', icon: Home, active: pathname === '/' },
+    {
+      label: 'Tìm kiếm',
+      href: '/search',
+      icon: Search,
+      active: pathname.startsWith('/search'),
+    },
+    {
+      label: 'Đăng tin',
+      href: '/sell',
+      icon: PlusCircle,
+      active: pathname === '/sell',
+      accent: true,
+    },
+    {
+      label: 'Combo',
+      href: '/bundles',
+      icon: PackageOpen,
+      active: pathname.startsWith('/bundles'),
+    },
+    {
+      label: isAuthenticated ? 'Tài khoản' : 'Đăng nhập',
+      href: isAuthenticated ? '/dashboard' : '/login',
+      icon: User,
+      active: pathname.startsWith('/dashboard') || pathname === '/login',
+    },
+  ];
+
+  return (
+    <nav
+      data-shell="mobile-bottom-nav"
+      aria-label="Điều hướng chính"
+      className="bottom-safe fixed inset-x-0 bottom-0 z-40 border-t border-zinc-200 bg-white lg:hidden"
+    >
+      <div className="mx-auto grid h-14 max-w-lg grid-cols-5">
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              className={cn(
+                'flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors',
+                item.accent
+                  ? 'text-[#047857] font-semibold'
+                  : item.active
+                    ? 'text-zinc-900 font-semibold'
+                    : 'text-zinc-500'
+              )}
+            >
+              <Icon
+                className={cn('h-5 w-5', item.accent && 'text-[#047857]')}
+                strokeWidth={item.active || item.accent ? 2.1 : 1.75}
+              />
+              <span>{item.label}</span>
+            </Link>
+          );
+        })}
+      </div>
+    </nav>
+  );
+}

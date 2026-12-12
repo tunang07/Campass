@@ -104,6 +104,13 @@ export interface ListingImageItem {
   height: number;
 }
 
+export interface PhoneRevealAuditEntry {
+  actorUserId: string;
+  viewerRole: 'BUYER' | 'SELLER';
+  revealedAtIso: string;
+  clientIpHash: string;
+}
+
 // 2. hanoi_landmarks
 export const hanoiLandmarks = pgTable('hanoi_landmarks', {
   id: serial('id').primaryKey(),
@@ -288,6 +295,21 @@ export const meetupAppointments = pgTable(
     stakedCamcoinEach: integer('staked_camcoin_each').notNull().default(0),
     handoverPinEncrypted: text('handover_pin_encrypted'),
     pinFailedAttempts: integer('pin_failed_attempts').notNull().default(0),
+    buyerConfirmedPassedAt: timestamp('buyer_confirmed_passed_at', {
+      withTimezone: true,
+    }),
+    sellerConfirmedPassedAt: timestamp('seller_confirmed_passed_at', {
+      withTimezone: true,
+    }),
+    phoneRevealCount: integer('phone_reveal_count').notNull().default(0),
+    phoneLastRevealedAt: timestamp('phone_last_revealed_at', {
+      withTimezone: true,
+    }),
+    phoneLastRevealedBy: uuid('phone_last_revealed_by').references(() => users.id),
+    phoneRevealAuditLog: jsonb('phone_reveal_audit_log')
+      .$type<PhoneRevealAuditEntry[]>()
+      .notNull()
+      .default([]),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },

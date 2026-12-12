@@ -15,13 +15,19 @@ const SAMPLE_EDU_TARGETS = [
   'test@fpt.edu.vn',
 ];
 
-export function AdminEmailTestPanel(): React.JSX.Element {
+export function AdminEmailTestPanel({
+  canSend,
+}: {
+  /** Chỉ ADMIN mới được gửi thư kiểm thử; MODERATOR chỉ xem. */
+  canSend: boolean;
+}): React.JSX.Element {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [targetEmail, setTargetEmail] = useState('');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canSend) return;
     startTransition(async () => {
       const res = await adminSendDeliverabilityTestEmailAction(targetEmail);
       if (!res.ok) {
@@ -35,10 +41,21 @@ export function AdminEmailTestPanel(): React.JSX.Element {
     });
   };
 
+  if (!canSend) {
+    return (
+      <p className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-600">
+        Chỉ tài khoản <code className="font-mono">ADMIN</code> được gửi thư kiểm thử. Vai trò
+        MODERATOR chỉ xem trạng thái hệ thống.
+      </p>
+    );
+  }
+
   return (
-    <form onSubmit={handleSubmit} className="space-y-4">
+    <form onSubmit={handleSubmit} className="space-y-3">
       <div className="space-y-1.5">
-        <Label htmlFor="admin-test-email">Hộp thư đích cần kiểm tra SPF / DKIM / DMARC</Label>
+        <Label htmlFor="admin-test-email">
+          Hộp thư đích cần kiểm tra SPF / DKIM / DMARC
+        </Label>
         <div className="flex flex-col gap-2 sm:flex-row">
           <Input
             id="admin-test-email"
@@ -50,12 +67,12 @@ export function AdminEmailTestPanel(): React.JSX.Element {
           />
           <Button type="submit" disabled={isPending} className="shrink-0">
             <Send className="h-4 w-4" />
-            Gửi Thư Kiểm Thử
+            Gửi thư kiểm thử
           </Button>
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
+      <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-600">
         <MailCheck className="h-3.5 w-3.5 text-emerald-600" />
         <span>Mẫu tên miền trường ĐH Hà Nội:</span>
         {SAMPLE_EDU_TARGETS.map((sample) => (
@@ -63,7 +80,7 @@ export function AdminEmailTestPanel(): React.JSX.Element {
             key={sample}
             type="button"
             onClick={() => setTargetEmail(sample)}
-            className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] hover:border-emerald-400 hover:bg-emerald-50"
+            className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-1 font-mono text-[11px] hover:border-emerald-400 hover:bg-emerald-50"
           >
             {sample}
           </button>

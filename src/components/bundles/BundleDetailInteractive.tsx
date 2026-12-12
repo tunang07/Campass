@@ -10,6 +10,8 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
+  Image as ImageIcon,
   MapPin,
   MessageSquare,
   PackageOpen,
@@ -21,7 +23,6 @@ import { toggleBundleItemPassedAction } from '@/actions/bundle.actions';
 import type { ListingImageItem } from '@/db/schema';
 import { getOptimizedImageKitUrl } from '@/lib/imagekit-url';
 import { cn, formatReferencePriceVnd, getInitials } from '@/lib/utils';
-import { BorderBeam } from '@/components/magic/BorderBeam';
 import { MoveOutCountdown } from '@/components/bundles/MoveOutCountdown';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
@@ -130,7 +131,7 @@ export function BundleDetailInteractive({
       `✅ Hiện còn ${remainingActiveCount}/${totalCount} món (cập nhật tự động khi pass xong):`,
       ...lines,
       bundle.bundleDiscountNote ? `🎁 ${bundle.bundleDiscountNote}` : '',
-      `👉 Xem ảnh thật & giữ lịch xem 0đ trung gian tại: ${shareUrl}`,
+      `Xem ảnh thật và hẹn xem trực tiếp tại: ${shareUrl}`,
     ].filter(Boolean);
 
     return parts.join('\n');
@@ -196,52 +197,40 @@ export function BundleDetailInteractive({
 
   return (
     <div className="space-y-6">
-      {/* 1. Sticky / Prominent Bundle Hero Card (TopCV Countdown + MISA Bento) */}
-      <section className="relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_2px_12px_rgba(15,23,42,0.05)]">
-        {/* Thanh nhấn cam trên cùng */}
-        <div
-          aria-hidden="true"
-          className="h-1.5 w-full bg-gradient-to-r from-[#F97316] via-[#EA580C] to-[#059669]"
-        />
-        <BorderBeam
-          size={240}
-          duration={13}
-          colorFrom="#F97316"
-          colorTo="#059669"
-        />
-
-        <div className="relative z-10 space-y-5 p-5 sm:p-6">
+      {/* 1. Bundle Header Card */}
+      <section className="rounded-xl border border-zinc-200 bg-white">
+        <div className="space-y-5 p-5 sm:p-6">
           {/* Top metadata + Countdown */}
           <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-start">
             <div className="min-w-0 flex-1 space-y-2.5">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="urgency">Combo Chuyển Trọ</Badge>
+                <Badge variant="neutral">Combo dọn phòng</Badge>
                 <Badge variant="default" className="tabular-nums">
-                  Còn {remainingActiveCount}/{totalCount} món đang chờ
+                  Còn {remainingActiveCount}/{totalCount} món
                 </Badge>
                 {isOwner ? (
-                  <Badge variant="edu">Chế độ Chủ phòng (Gạch ngang 1 chạm)</Badge>
+                  <Badge variant="neutral">Chế độ chủ phòng</Badge>
                 ) : null}
               </div>
 
-              <h1 className="text-xl font-bold leading-[1.25] tracking-tight text-slate-900 sm:text-3xl">
+              <h1 className="text-xl font-bold leading-[1.3] tracking-tight text-zinc-900 sm:text-2xl">
                 {bundle.title}
               </h1>
 
-              <p className="text-sm leading-relaxed text-slate-600">
+              <p className="text-sm leading-relaxed text-zinc-600">
                 {bundle.description}
               </p>
 
-              <p className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
-                <MapPin className="h-4 w-4 shrink-0 text-[#059669]" />
+              <p className="flex items-center gap-1.5 text-xs font-medium text-zinc-600">
+                <MapPin className="h-4 w-4 shrink-0 text-[#047857]" />
                 <span>
-                  <strong className="text-slate-900">{location.landmarkName}</strong> (
+                  <strong className="text-zinc-900">{location.landmarkName}</strong> (
                   {location.districtLabel})
                 </span>
               </p>
             </div>
 
-            <div className="shrink-0 rounded-2xl border border-orange-200/80 bg-orange-50/50 p-3.5">
+            <div className="shrink-0 rounded-lg border border-zinc-200 bg-zinc-50 p-3.5">
               <MoveOutCountdown
                 deadlineIso={bundle.moveOutDeadlineIso}
                 variant="hero"
@@ -323,15 +312,35 @@ export function BundleDetailInteractive({
               >
                 {copiedCaption ? (
                   <>
-                    <Check className="h-4 w-4 text-[#059669]" />
+                    <Check className="h-4 w-4 text-[#047857]" />
                     Đã copy bài đăng!
                   </>
                 ) : (
                   <>
-                    <Share2 className="h-4 w-4 text-[#059669]" />
-                    Chia sẻ lên nhóm Facebook / Zalo
+                    <Share2 className="h-4 w-4 text-[#047857]" />
+                    Copy bài dán Facebook / Zalo
                   </>
                 )}
+              </Button>
+
+              <Button asChild variant="outline" className="flex-1 sm:flex-none">
+                <a
+                  href={`/api/og/bundle/${bundle.slug}?format=square&download=1`}
+                  download={`campass-combo-${bundle.slug}-square.png`}
+                >
+                  <Download className="h-4 w-4 text-[#047857]" />
+                  Poster 1:1 (Facebook)
+                </a>
+              </Button>
+
+              <Button asChild variant="outline" className="flex-1 sm:flex-none">
+                <a
+                  href={`/api/og/bundle/${bundle.slug}?format=story&download=1`}
+                  download={`campass-combo-${bundle.slug}-story.png`}
+                >
+                  <ImageIcon className="h-4 w-4 text-[#047857]" />
+                  Poster Story 9:16
+                </a>
               </Button>
 
               {!isOwner && firstActiveItem ? (

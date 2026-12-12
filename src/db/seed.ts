@@ -7,7 +7,7 @@ import {
   HANOI_DISTRICT_LABELS,
   HANOI_LANDMARKS_SEED,
 } from '@/lib/constants/hanoi';
-import { buildListingSearchText } from '@/lib/utils';
+import { buildNormalizedListingSearchText } from '@/lib/search/normalize-vi';
 import {
   closeDatabaseConnections,
   createDatabaseConnection,
@@ -20,7 +20,161 @@ import {
   listingBundles,
   listings,
   users,
+  type ListingImageItem,
 } from './schema';
+
+const DEMO_PORTRAIT_BOOK_IMAGES = {
+  giaiTich: {
+    url: '/images/demo/giai-tich-bach-khoa.jpg',
+    fileId: 'seed_demo_giai_tich_bk',
+    width: 600,
+    height: 800,
+  },
+  cauTrucDuLieu: {
+    url: '/images/demo/cau-truc-du-lieu-it3011.jpg',
+    fileId: 'seed_demo_ctdl_it3011',
+    width: 600,
+    height: 800,
+  },
+  ieltsKinhTe: {
+    url: '/images/demo/sach-ielts-kinh-te.jpg',
+    fileId: 'seed_demo_ielts_kinh_te',
+    width: 600,
+    height: 800,
+  },
+  luatDanSu: {
+    url: '/images/demo/luat-dan-su-hlu.jpg',
+    fileId: 'seed_demo_luat_dan_su',
+    width: 600,
+    height: 800,
+  },
+} as const satisfies Record<string, ListingImageItem>;
+
+const DEMO_SQUARE_ITEM_IMAGES = {
+  casio580: {
+    url: '/images/demo/casio-fx-580vnx.jpg',
+    fileId: 'seed_demo_casio_580vnx',
+    width: 720,
+    height: 720,
+  },
+  denHoc: {
+    url: '/images/demo/den-hoc-rang-dong.jpg',
+    fileId: 'seed_demo_den_hoc_rd',
+    width: 720,
+    height: 720,
+  },
+  quatSenko: {
+    url: '/images/demo/quat-cay-senko.jpg',
+    fileId: 'seed_demo_quat_senko',
+    width: 720,
+    height: 720,
+  },
+  banGapGo: {
+    url: '/images/demo/ban-gap-go-soi.jpg',
+    fileId: 'seed_demo_ban_gap_go',
+    width: 720,
+    height: 720,
+  },
+  phimCoChuot: {
+    url: '/images/demo/phim-co-chuot-g102.jpg',
+    fileId: 'seed_demo_phim_co_g102',
+    width: 720,
+    height: 720,
+  },
+  keSachGo: {
+    url: '/images/demo/ke-sach-go-3-tang.jpg',
+    fileId: 'seed_demo_ke_sach_go',
+    width: 720,
+    height: 720,
+  },
+  dungCuVe: {
+    url: '/images/demo/dung-cu-ve-kien-truc.jpg',
+    fileId: 'seed_demo_dung_cu_ve',
+    width: 720,
+    height: 720,
+  },
+  xeDapMini: {
+    url: '/images/demo/xe-dap-mini-sinh-vien.jpg',
+    fileId: 'seed_demo_xe_dap_mini',
+    width: 720,
+    height: 720,
+  },
+  amSieuToc: {
+    url: '/images/demo/am-sieu-toc-inox.jpg',
+    fileId: 'seed_demo_am_sieu_toc',
+    width: 720,
+    height: 720,
+  },
+  noiComMini: {
+    url: '/images/demo/noi-com-dien-mini.jpg',
+    fileId: 'seed_demo_noi_com_mini',
+    width: 720,
+    height: 720,
+  },
+  gheXoayLuoi: {
+    url: '/images/demo/ghe-xoay-luoi.jpg',
+    fileId: 'seed_demo_ghe_xoay_luoi',
+    width: 720,
+    height: 720,
+  },
+  manChupMocAo: {
+    url: '/images/demo/man-chup-moc-ao-ktx.jpg',
+    fileId: 'seed_demo_man_chup_ktx',
+    width: 720,
+    height: 720,
+  },
+} as const satisfies Record<string, ListingImageItem>;
+
+export const SEED_IMAGE_BY_LISTING_SLUG: Readonly<
+  Record<string, ListingImageItem>
+> = {
+  'giai-tich-1-mi1111-dai-hoc-bach-khoa-ha-noi':
+    DEMO_PORTRAIT_BOOK_IMAGES.giaiTich,
+  'tang-0d-tai-lieu-lap-trinh-c-va-cau-truc-du-lieu-it3011-hust':
+    DEMO_PORTRAIT_BOOK_IMAGES.cauTrucDuLieu,
+  'den-hoc-chong-can-va-ban-gap-sinh-vien-fpt-hoa-lac':
+    DEMO_SQUARE_ITEM_IMAGES.denHoc,
+  'may-tinh-casio-fx-580vn-x-on-thi-thptqg-hsa-cau-giay':
+    DEMO_SQUARE_ITEM_IMAGES.casio580,
+  'sach-cambridge-ielts-academic-va-giao-trinh-kinh-te-vi-mo-neu':
+    DEMO_PORTRAIT_BOOK_IMAGES.ieltsKinhTe,
+  'quat-cay-senko-3-toc-do-em-mat-ktx-neu': DEMO_SQUARE_ITEM_IMAGES.quatSenko,
+  'ban-hoc-gap-gon-chan-thep-60x40-xay-dung': DEMO_SQUARE_ITEM_IMAGES.banGapGo,
+  'tang-0d-man-chup-tu-bung-va-moc-ao-ktx-fpt':
+    DEMO_SQUARE_ITEM_IMAGES.manChupMocAo,
+  'ban-phim-co-akko-blue-switch-va-chuot-logitech-g102':
+    DEMO_SQUARE_ITEM_IMAGES.phimCoChuot,
+  'giao-trinh-luat-dan-su-hlu-moi-99': DEMO_PORTRAIT_BOOK_IMAGES.luatDanSu,
+  'tang-0d-ke-gia-sach-go-3-tang-chua-lang': DEMO_SQUARE_ITEM_IMAGES.keSachGo,
+  'bo-dung-cu-ve-ky-thuat-kien-truc-hau-ptit': DEMO_SQUARE_ITEM_IMAGES.dungCuVe,
+  'xe-dap-mini-sinh-vien-thong-nhat-gia-lam': DEMO_SQUARE_ITEM_IMAGES.xeDapMini,
+
+  // Combo Hòa Lạc (5 món)
+  'combo-hl-1-quat-lung-senko-3-toc-do': DEMO_SQUARE_ITEM_IMAGES.quatSenko,
+  'combo-hl-2-ban-hoc-go-thong-gap-gon': DEMO_SQUARE_ITEM_IMAGES.banGapGo,
+  'combo-hl-3-ke-sach-4-tang-lap-ghep': DEMO_SQUARE_ITEM_IMAGES.keSachGo,
+  'combo-hl-4-am-sieu-toc-sunhouse-1-8l': DEMO_SQUARE_ITEM_IMAGES.amSieuToc,
+  'combo-hl-5-gia-phoi-quan-ao-inox-don': DEMO_SQUARE_ITEM_IMAGES.manChupMocAo,
+
+  // Combo Bách Khoa KTX B7 (5 món)
+  'combo-bkx-1-quat-cay-lung-senko-b7': DEMO_SQUARE_ITEM_IMAGES.quatSenko,
+  'combo-bkx-2-ban-hoc-gap-gon-go-soi-b7': DEMO_SQUARE_ITEM_IMAGES.banGapGo,
+  'combo-bkx-3-den-ban-hoc-chong-can-b7': DEMO_SQUARE_ITEM_IMAGES.denHoc,
+  'combo-bkx-4-tang-0d-de-cuong-vat-ly-dai-cuong':
+    DEMO_PORTRAIT_BOOK_IMAGES.giaiTich,
+  'combo-bkx-5-noi-com-dien-mini-1-2l-ktx-b7':
+    DEMO_SQUARE_ITEM_IMAGES.noiComMini,
+
+  // Combo Xuân Thủy Cầu Giấy (4 món)
+  'combo-cg-1-ghe-xoay-luoi-hoc-bai-cau-giay':
+    DEMO_SQUARE_ITEM_IMAGES.gheXoayLuoi,
+  'combo-cg-2-gia-do-laptop-nhom-nguyen-khoi':
+    DEMO_SQUARE_ITEM_IMAGES.phimCoChuot,
+  'combo-cg-3-ke-sach-de-ban-go-thong-xuan-thuy':
+    DEMO_SQUARE_ITEM_IMAGES.keSachGo,
+  'combo-cg-4-tang-0d-khay-dung-tai-lieu-3-ngan':
+    DEMO_PORTRAIT_BOOK_IMAGES.cauTrucDuLieu,
+};
 
 export const DEMO_USERS = {
   minhHust: {
@@ -456,16 +610,20 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
         Boolean(item.academicMeta.universityShortName) ||
         Boolean(item.academicMeta.examTag);
 
-      const searchText = buildListingSearchText([
-        item.title,
-        item.description,
-        item.academicMeta.courseCode,
-        item.academicMeta.universityShortName,
-        item.academicMeta.examTag,
-        HANOI_DISTRICT_LABELS[item.hanoiDistrict],
-        lm.name,
-        lm.shortName,
-      ]);
+      const searchText = buildNormalizedListingSearchText({
+        title: item.title,
+        courseCode: item.academicMeta.courseCode,
+        schoolName: item.academicMeta.universityShortName,
+        landmarkName: lm.name,
+        landmarkShortName: lm.shortName,
+        districtLabel: HANOI_DISTRICT_LABELS[item.hanoiDistrict],
+        categoryName: cat.name,
+        examTag: item.academicMeta.examTag,
+        description: item.description,
+      });
+
+      const seedImg = SEED_IMAGE_BY_LISTING_SLUG[item.slug];
+      const itemImages: ListingImageItem[] = seedImg ? [seedImg] : [];
 
       await database
         .insert(listings)
@@ -486,10 +644,16 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
           landmarkId: lm.id,
           preferredMetroStationId: metro?.id ?? null,
           meetupNote: item.meetupNote,
-          images: [],
+          images: itemImages,
           status: 'ACTIVE',
         })
-        .onConflictDoNothing();
+        .onConflictDoUpdate({
+          target: listings.slug,
+          set: {
+            searchText,
+            images: itemImages,
+          },
+        });
 
       demoListingsCount += 1;
     }
@@ -566,6 +730,19 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
           ];
 
             for (const bi of bundleItems) {
+              const biCat = allCategories.find((c) => c.id === bi.catId);
+              const biSearchText = buildNormalizedListingSearchText({
+                title: bi.title,
+                schoolName: 'ĐH FPT Hòa Lạc',
+                landmarkName: fptLm.name,
+                landmarkShortName: fptLm.shortName,
+                districtLabel: HANOI_DISTRICT_LABELS.THACH_THAT,
+                categoryName: biCat?.name,
+                description: `${bi.title} thuộc Combo chuyển trọ Tân Xá – ĐH FPT Hòa Lạc, dùng kỹ còn rất mới.`,
+              });
+              const biImg = SEED_IMAGE_BY_LISTING_SLUG[bi.slug];
+              const biImages: ListingImageItem[] = biImg ? [biImg] : [];
+
               await database
                 .insert(listings)
                 .values({
@@ -573,10 +750,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
                   categoryId: bi.catId,
                   bundleId,
                   title: bi.title,
-                  searchText: buildListingSearchText([
-                    bi.title,
-                    'FPT Hòa Lạc Thạch Thất chuyển trọ',
-                  ]),
+                  searchText: biSearchText,
                   slug: bi.slug,
                   description: `${bi.title} thuộc Combo chuyển trọ Tân Xá – ĐH FPT Hòa Lạc, dùng kỹ còn rất mới.`,
                   priceVnd: bi.priceVnd,
@@ -586,10 +760,17 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
                   hanoiDistrict: 'THACH_THAT',
                   landmarkId: fptLm.id,
                   meetupNote: 'Xem đồ trực tiếp tại cổng ĐH FPT Hòa Lạc hoặc ngã ba Tân Xá.',
-                  images: [],
+                  images: biImages,
                   status: 'ACTIVE',
                 })
-                .onConflictDoNothing();
+                .onConflictDoUpdate({
+                  target: listings.slug,
+                  set: {
+                    bundleId,
+                    searchText: biSearchText,
+                    images: biImages,
+                  },
+                });
               demoListingsCount += 1;
             }
           }
@@ -740,7 +921,21 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
           }
 
           if (ebId) {
+            const ebLm = allLandmarks.find((l) => l.id === eb.landmarkId);
             for (const bi of eb.items) {
+              const biCat = allCategories.find((c) => c.id === bi.catId);
+              const biSearchText = buildNormalizedListingSearchText({
+                title: bi.title,
+                schoolName: eb.searchHint,
+                landmarkName: ebLm?.name,
+                landmarkShortName: ebLm?.shortName,
+                districtLabel: HANOI_DISTRICT_LABELS[eb.hanoiDistrict],
+                categoryName: biCat?.name,
+                description: `${bi.title} — thuộc "${eb.title}", dùng kỹ còn rất tốt.`,
+              });
+              const biImg = SEED_IMAGE_BY_LISTING_SLUG[bi.slug];
+              const biImages: ListingImageItem[] = biImg ? [biImg] : [];
+
               await database
                 .insert(listings)
                 .values({
@@ -748,7 +943,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
                   categoryId: bi.catId,
                   bundleId: ebId,
                   title: bi.title,
-                  searchText: buildListingSearchText([bi.title, eb.searchHint]),
+                  searchText: biSearchText,
                   slug: bi.slug,
                   description: `${bi.title} — thuộc "${eb.title}", dùng kỹ còn rất tốt.`,
                   priceVnd: bi.priceVnd,
@@ -758,10 +953,17 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
                   hanoiDistrict: eb.hanoiDistrict,
                   landmarkId: eb.landmarkId,
                   meetupNote: eb.meetupNote,
-                  images: [],
+                  images: biImages,
                   status: bi.status,
                 })
-                .onConflictDoNothing();
+                .onConflictDoUpdate({
+                  target: listings.slug,
+                  set: {
+                    bundleId: ebId,
+                    searchText: biSearchText,
+                    images: biImages,
+                  },
+                });
               demoListingsCount += 1;
             }
           }

@@ -89,10 +89,10 @@ export function CreateAppointmentCard({
     <Card className="border-emerald-300 bg-emerald-50/30">
       <CardHeader>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Badge variant="default">Đặt lịch hẹn 1 chạm • 0đ cọc tiền mặt</Badge>
+          <Badge variant="default">Đặt lịch hẹn xem đồ • Không cọc tiền trước</Badge>
           {minorProtectionActive ? (
             <Badge variant="warning">
-              Chế độ 16–17 tuổi: Bắt buộc 07:00 – 19:00 &amp; Safe Spot
+              Bảo vệ 16–17 tuổi: 07:00 – 19:00 tại điểm hẹn công cộng an toàn
             </Badge>
           ) : null}
         </div>
@@ -113,7 +113,7 @@ export function CreateAppointmentCard({
             <div className="space-y-2 rounded-2xl border border-indigo-200 bg-indigo-50/60 p-3.5">
               <p className="flex items-center gap-1.5 text-xs font-bold text-indigo-950">
                 <TrainFront className="h-4 w-4 text-indigo-600" />
-                Gợi ý 3 Điểm Hẹn Trung Gian (Haversine Metro 2A/3 &amp; Safe Spots):
+                Gợi ý 3 điểm hẹn thuận tiện giữa hai bên (Ga Metro 2A/3 &amp; cổng trường):
               </p>
               <div className="grid gap-2 sm:grid-cols-3">
                 {suggestedMidpoints.map((spot) => (

@@ -70,6 +70,11 @@ export async function deleteImageKitFiles(fileIds: string[]): Promise<{
     return { deletedCount: uniqueIds.length, mode: 'local_stub' };
   }
 
+  const remoteFileIds = uniqueIds.filter((id) => !id.startsWith('seed_demo_'));
+  if (remoteFileIds.length === 0) {
+    return { deletedCount: uniqueIds.length, mode: 'local_stub' };
+  }
+
   const basicAuth = Buffer.from(`${env.IMAGEKIT_PRIVATE_KEY}:`, 'utf8').toString(
     'base64'
   );
@@ -82,7 +87,7 @@ export async function deleteImageKitFiles(fileIds: string[]): Promise<{
         Authorization: `Basic ${basicAuth}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ fileIds: uniqueIds }),
+      body: JSON.stringify({ fileIds: remoteFileIds }),
     }
   );
 

@@ -19,6 +19,8 @@ import { Button } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { SemesterTextbookHunter } from '@/components/wishlist/SemesterTextbookHunter';
+import { cn } from '@/lib/utils';
 
 export interface WishlistItemDto {
   id: string;
@@ -40,6 +42,7 @@ export function WishlistManager({
   const [courseCode, setCourseCode] = useState('');
   const [district, setDistrict] = useState<'' | HanoiDistrict>('');
   const [maxPrice, setMaxPrice] = useState('');
+  const [tab, setTab] = useState<'hunt' | 'alerts'>('hunt');
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -78,12 +81,53 @@ export function WishlistManager({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-lg font-bold text-zinc-900">Săn giáo trình theo kỳ học</h1>
+          <p className="text-xs text-zinc-500">
+            Tìm đồ đang có sẵn hoặc bật báo tin tự động khi có người đăng mới.
+          </p>
+        </div>
         <Button asChild variant="outline" size="sm">
-          <Link href="/dashboard/profile">← Hồ sơ</Link>
+          <Link href="/dashboard/saved">Tin đã lưu</Link>
         </Button>
       </div>
 
+      <div
+        role="tablist"
+        aria-label="Săn giáo trình"
+        className="inline-flex rounded-lg border border-zinc-200 bg-white p-1 text-[13px] font-medium"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'hunt'}
+          onClick={() => setTab('hunt')}
+          className={cn(
+            'rounded-md px-3 py-1.5 transition-colors',
+            tab === 'hunt' ? 'bg-[#ECFDF5] text-[#047857]' : 'text-zinc-600 hover:text-zinc-900'
+          )}
+        >
+          Giỏ săn theo kỳ
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'alerts'}
+          onClick={() => setTab('alerts')}
+          className={cn(
+            'rounded-md px-3 py-1.5 transition-colors',
+            tab === 'alerts' ? 'bg-[#ECFDF5] text-[#047857]' : 'text-zinc-600 hover:text-zinc-900'
+          )}
+        >
+          Báo tin tự động ({items.length})
+        </button>
+      </div>
+
+      {tab === 'hunt' ? <SemesterTextbookHunter /> : null}
+
+      {tab === 'alerts' ? (
+      <>
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
@@ -212,6 +256,8 @@ export function WishlistManager({
           </Card>
         ))}
       </div>
+      </>
+      ) : null}
     </div>
   );
 }

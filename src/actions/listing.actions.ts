@@ -21,8 +21,9 @@ import {
 } from '@/lib/constants/hanoi';
 import { moderateListingContent } from '@/lib/moderation';
 import { consumeRateLimit } from '@/lib/rate-limit';
+import { buildNormalizedListingSearchText } from '@/lib/search/normalize-vi';
 import { captureServerException, recordTelemetryEvent } from '@/lib/telemetry';
-import { buildListingSearchText, slugifyVietnamese } from '@/lib/utils';
+import { slugifyVietnamese } from '@/lib/utils';
 import { deleteImageKitFiles } from '@/services/imagekit.service';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
@@ -172,16 +173,17 @@ export async function createListingForUser(
         }
       : null;
 
-  const searchText = buildListingSearchText([
-    input.title,
-    input.description,
-    academicMeta?.courseCode,
-    academicMeta?.universityShortName,
-    academicMeta?.examTag,
-    HANOI_DISTRICT_LABELS[input.hanoiDistrict],
-    landmark.name,
-    landmark.shortName,
-  ]);
+  const searchText = buildNormalizedListingSearchText({
+    title: input.title,
+    courseCode: academicMeta?.courseCode,
+    schoolName: academicMeta?.universityShortName,
+    landmarkName: landmark.name,
+    landmarkShortName: landmark.shortName,
+    districtLabel: HANOI_DISTRICT_LABELS[input.hanoiDistrict],
+    categoryName: category.name,
+    examTag: academicMeta?.examTag,
+    description: input.description,
+  });
 
   const shortSuffix = crypto.randomBytes(3).toString('hex');
   const slug = slugifyVietnamese(input.title, shortSuffix);

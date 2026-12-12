@@ -82,7 +82,7 @@ describe('Phase 8 DoD — Immutable CamCoin Ledger Trigger, 5x Concurrent Boost 
 
       // 4. Staked 15 CamCoin + 6-Digit PIN + 7-Day Anti-Sybil verification
       const giveawayItems = await searchListings(
-        { onlyGiveaway: true },
+        { onlyGiveaway: true, sellerId: DEMO_USERS.minhHust.id },
         testDb
       );
       const giveawayListing = giveawayItems.items[0]!;

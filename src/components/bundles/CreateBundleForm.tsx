@@ -71,7 +71,7 @@ export function CreateBundleForm({
     return (
       <Button type="button" variant="urgency" onClick={() => setOpen(true)}>
         <PackagePlus className="h-4 w-4" />
-        Tạo Combo Chuyển Trọ 1-Click (3–15 món)
+        Tạo Combo dọn phòng (3–15 món)
       </Button>
     );
   }
@@ -108,9 +108,9 @@ export function CreateBundleForm({
       />
       <CardHeader>
         <Badge variant="urgency" className="w-fit">
-          Hoàn tất trong 60 giây • 0đ trung gian
+          Gom đồ nhanh trước hạn trả phòng
         </Badge>
-        <CardTitle className="mt-1">Tạo Combo Chuyển Trọ / Ra Trường 1-Click</CardTitle>
+        <CardTitle className="mt-1">Tạo Combo dọn phòng / ra trường</CardTitle>
         <CardDescription>
           Gom từ 3 đến 15 món đồ đang mở của bạn vào 1 link duy nhất có đồng hồ đếm ngược ngày trả
           phòng để dán lên nhóm Facebook / Zalo trường.

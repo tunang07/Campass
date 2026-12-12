@@ -1,16 +1,20 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
+import { headers } from 'next/headers';
 import { z } from 'zod';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { db } from '@/db';
-import { getCurrentUserProfile } from '@/lib/auth/session';
+import { extractClientIp } from '@/lib/client-ip';
+import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
 import { consumeRateLimit } from '@/lib/rate-limit';
 import { captureServerException } from '@/lib/telemetry';
 import {
   createAppointmentInDatabase,
+  revealAppointmentPhoneForParticipant,
   transitionAppointmentState,
   type AppointmentTransitionAction,
+  type AppointmentTransitionOutcome,
 } from '@/services/appointment.service';
 import { actionErr, type ActionResult } from '@/types/actions';
 
@@ -34,9 +38,20 @@ export async function createMeetupAppointmentAction(
   }>
 > {
   try {
-    const profile = await getCurrentUserProfile();
-    if (!profile) {
-      return actionErr('UNAUTHORIZED', 'Vui lòng đăng nhập để đặt lịch hẹn xem đồ.');
+    let profile: Awaited<ReturnType<typeof requireUser>>;
+    try {
+      profile = await requireUser();
+    } catch (error) {
+      if (isDalAuthorizationError(error)) {
+        return actionErr(
+          error.code === 'UNAUTHENTICATED' ? 'UNAUTHORIZED' : 'FORBIDDEN',
+          error.message
+        );
+      }
+      return actionErr(
+        'UNAUTHORIZED',
+        'Vui lòng đăng nhập để đặt lịch hẹn xem đồ.'
+      );
     }
 
     const parsed = createApptSchema.safeParse(rawInput);
@@ -82,6 +97,7 @@ export async function createMeetupAppointmentAction(
     if (res.ok) {
       revalidatePath('/appointments');
       revalidatePath(`/appointments/${res.data.appointmentId}`);
+      revalidatePath('/messages');
     }
     return res;
   } catch (error) {
@@ -95,17 +111,22 @@ export async function transitionAppointmentAction(params: {
   transition: AppointmentTransitionAction;
   handoverPinInput?: string;
   enableCamCoinStakeOnAccept?: boolean;
-}): Promise<
-  ActionResult<{
-    appointmentId: string;
-    newStatus: string;
-    generatedHandoverPin?: string;
-  }>
-> {
+}): Promise<ActionResult<AppointmentTransitionOutcome>> {
   try {
-    const profile = await getCurrentUserProfile();
-    if (!profile) {
-      return actionErr('UNAUTHORIZED', 'Vui lòng đăng nhập để cập nhật lịch hẹn.');
+    let profile: Awaited<ReturnType<typeof requireUser>>;
+    try {
+      profile = await requireUser();
+    } catch (error) {
+      if (isDalAuthorizationError(error)) {
+        return actionErr(
+          error.code === 'UNAUTHENTICATED' ? 'UNAUTHORIZED' : 'FORBIDDEN',
+          error.message
+        );
+      }
+      return actionErr(
+        'UNAUTHORIZED',
+        'Vui lòng đăng nhập để cập nhật lịch hẹn.'
+      );
     }
 
     await ensureDatabaseReady();
@@ -121,11 +142,69 @@ export async function transitionAppointmentAction(params: {
     if (res.ok) {
       revalidatePath('/appointments');
       revalidatePath(`/appointments/${params.appointmentId}`);
+      revalidatePath('/messages');
       revalidatePath('/dashboard/camcoin');
+      revalidatePath('/dashboard/listings');
     }
     return res;
   } catch (error) {
     captureServerException(error, { action: 'transitionAppointmentAction' });
-    return actionErr('INTERNAL_ERROR', 'Không thể cập nhật trạng thái lịch hẹn.');
+    return actionErr(
+      'INTERNAL_ERROR',
+      'Không thể cập nhật trạng thái lịch hẹn.'
+    );
+  }
+}
+
+/**
+ * Chốt chặn #4: Server Action Click-to-Reveal Phone.
+ * Xác thực đúng 2 bên trong lịch hẹn, kiểm tra trạng thái CONFIRMED_RESERVED,
+ * áp rate-limit, giải mã AES-256-GCM và ghi audit log phía server.
+ */
+export async function revealAppointmentPhoneAction(
+  appointmentId: string
+): Promise<
+  ActionResult<{
+    appointmentId: string;
+    counterpartyName: string;
+    phone: string;
+    maskedPhone: string;
+    revealedAtIso: string;
+    revealCount: number;
+  }>
+> {
+  try {
+    let profile: Awaited<ReturnType<typeof requireUser>>;
+    try {
+      profile = await requireUser();
+    } catch (error) {
+      if (isDalAuthorizationError(error)) {
+        return actionErr(
+          error.code === 'UNAUTHENTICATED' ? 'UNAUTHORIZED' : 'FORBIDDEN',
+          error.message
+        );
+      }
+      return actionErr(
+        'UNAUTHORIZED',
+        'Vui lòng đăng nhập để xem số điện thoại liên hệ.'
+      );
+    }
+
+    const reqHeaders = await headers();
+    const clientIp = extractClientIp(reqHeaders);
+
+    await ensureDatabaseReady();
+    return await revealAppointmentPhoneForParticipant({
+      actorUserId: profile.id,
+      appointmentId,
+      clientIp,
+      database: db,
+    });
+  } catch (error) {
+    captureServerException(error, { action: 'revealAppointmentPhoneAction' });
+    return actionErr(
+      'INTERNAL_ERROR',
+      'Không thể mở xem số điện thoại lúc này.'
+    );
   }
 }

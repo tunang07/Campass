@@ -10,7 +10,7 @@ export const Input = React.forwardRef<
       type={type}
       ref={ref}
       className={cn(
-        'flex min-h-11 w-full rounded-xl border border-slate-200/90 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus-visible:border-[#059669] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#059669]/20 disabled:cursor-not-allowed disabled:opacity-50',
+        'flex h-11 sm:h-10 w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 transition-colors focus-visible:border-[#047857] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#047857]/15 disabled:cursor-not-allowed disabled:opacity-50',
         className
       )}
       {...props}
@@ -27,7 +27,7 @@ export const Textarea = React.forwardRef<
     <textarea
       ref={ref}
       className={cn(
-        'flex min-h-24 w-full rounded-xl border border-slate-200/90 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus-visible:border-[#059669] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#059669]/20 disabled:cursor-not-allowed disabled:opacity-50',
+        'flex min-h-24 w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 transition-colors focus-visible:border-[#047857] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#047857]/15 disabled:cursor-not-allowed disabled:opacity-50',
         className
       )}
       {...props}
@@ -42,7 +42,7 @@ export function Label({
 }: React.LabelHTMLAttributes<HTMLLabelElement>): React.JSX.Element {
   return (
     <label
-      className={cn('block text-[13px] font-semibold text-slate-800', className)}
+      className={cn('block text-[13px] font-medium text-zinc-800', className)}
       {...props}
     />
   );

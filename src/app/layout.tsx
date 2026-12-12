@@ -2,7 +2,6 @@ import type { Metadata, Viewport } from 'next';
 import { Be_Vietnam_Pro } from 'next/font/google';
 import { Analytics } from '@vercel/analytics/next';
 import { Toaster } from 'sonner';
-import { SiteShell } from '@/components/layout/SiteShell';
 import { AppProviders } from '@/components/shared/AppProviders';
 import { DOMAIN_TOPOLOGY } from '@/lib/domain';
 import './globals.css';
@@ -22,11 +21,11 @@ const defaultAppUrl =
 
 export const metadata: Metadata = {
   title: {
-    default: 'CamPass Hà Nội — Bảng Tin Cộng Đồng Sinh Viên 100% Phi Lợi Nhuận',
+    default: 'CamPass Hà Nội — Trao đổi giáo trình & đồ sinh viên',
     template: '%s | CamPass Hà Nội',
   },
   description:
-    'Bảng tin cộng đồng sinh viên 100% Phi lợi nhuận — 0đ trung gian tại Hà Nội. Combo chuyển trọ 60s, giáo trình theo mã học phần, đặt lịch hẹn xem đồ trực tiếp tại điểm hẹn an toàn.',
+    'Trao đổi, pass giáo trình theo mã học phần, đồ học tập và combo dọn phòng trực tiếp giữa sinh viên các cụm trường tại Hà Nội.',
   metadataBase: new URL(defaultAppUrl),
 };
 
@@ -34,7 +33,7 @@ export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
   maximumScale: 5,
-  themeColor: '#059669',
+  themeColor: '#047857',
 };
 
 export default function RootLayout({
@@ -44,10 +43,10 @@ export default function RootLayout({
 }>): React.JSX.Element {
   return (
     <html lang="vi" className={beVietnamPro.variable}>
-      <body className="min-h-screen font-sans antialiased">
+      <body className="min-h-screen bg-[#F8F9FA] font-sans text-zinc-900 antialiased">
         <AppProviders>
-          <SiteShell>{children}</SiteShell>
-          <Toaster position="top-center" richColors closeButton />
+          {children}
+          <Toaster position="bottom-right" richColors closeButton />
           {process.env.VERCEL === '1' ? <Analytics /> : null}
         </AppProviders>
       </body>

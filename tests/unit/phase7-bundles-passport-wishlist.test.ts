@@ -88,6 +88,13 @@ describe('Phase 7 DoD — 5-Item Room Clearing Bundle Auto-Update, Metro Haversi
         database: testDb,
         now,
       });
+      await transitionAppointmentState({
+        actorUserId: DEMO_USERS.minhHust.id,
+        appointmentId: appt.data.appointmentId,
+        transition: 'COMPLETE_PASSED',
+        database: testDb,
+        now,
+      });
 
       // DoD Phase 7: Combo 5 món tự cập nhật 4/5 món còn lại khi 1 món chuyển PASSED
       const updatedBundle = await getBundleDetailBySlug(

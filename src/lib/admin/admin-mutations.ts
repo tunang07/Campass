@@ -1,0 +1,816 @@
+import 'server-only';
+
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { ensureDatabaseReady } from '@/db/ensure-ready';
+import { db, extractQueryRows, type AppDatabase } from '@/db';
+import {
+  hanoiLandmarks,
+  listingBundles,
+  listings,
+  reports,
+  users,
+} from '@/db/schema';
+import { writeAdminAuditLog } from '@/lib/admin/audit';
+import { invalidateListingCaches } from '@/lib/cache';
+import {
+  isDalAuthorizationError,
+  requireRole,
+  type AuthenticatedDalUser,
+  type DalAuthContextOptions,
+  type UserRole,
+} from '@/lib/dal/auth';
+import {
+  buildDeliverabilityTestEmailHtml,
+  sendTransactionalEmail,
+} from '@/lib/email';
+import { captureServerException } from '@/lib/telemetry';
+import { deleteImageKitFiles } from '@/services/imagekit.service';
+import { dispatchUpcomingAppointmentReminders } from '@/services/reminder.service';
+import { actionErr, actionOk, type ActionResult } from '@/types/actions';
+
+/**
+ * LÕI NGHIỆP VỤ ADMIN (Lớp 3 Defense-in-Depth) — KHÔNG gắn `'use server'`.
+ *
+ * Tách khỏi `src/actions/admin.actions.ts` để các hàm nhận `options` (database / overrideIdentity)
+ * KHÔNG bao giờ bị phơi ra thành endpoint gọi được từ trình duyệt.
+ * Mỗi hàm tự: (1) xác thực RBAC từ DB tươi, (2) validate Zod, (3) áp ma trận chống leo thang quyền,
+ * (4) ghi audit log phía server.
+ */
+
+type AdminTx = Parameters<Parameters<AppDatabase['transaction']>[0]>[0];
+
+const STAFF_ROLES = ['ADMIN', 'MODERATOR'] as const;
+const ADMIN_ONLY = ['ADMIN'] as const;
+
+type StaffActor = AuthenticatedDalUser & { role: 'ADMIN' | 'MODERATOR' };
+
+type AuthOutcome<TRole extends UserRole> =
+  | { ok: true; actor: AuthenticatedDalUser & { role: TRole }; database: AppDatabase }
+  | { ok: false; result: ActionResult<never> };
+
+async function authorize<TRole extends UserRole>(
+  roles: readonly TRole[],
+  options?: DalAuthContextOptions
+): Promise<AuthOutcome<TRole>> {
+  try {
+    const actor = await requireRole(roles, options);
+    const database = options?.database ?? db;
+    if (database === db) {
+      await ensureDatabaseReady();
+    }
+    return { ok: true, actor, database };
+  } catch (error) {
+    if (isDalAuthorizationError(error)) {
+      return {
+        ok: false,
+        result: actionErr(
+          error.code === 'UNAUTHENTICATED' ? 'UNAUTHORIZED' : 'FORBIDDEN',
+          error.message
+        ),
+      };
+    }
+    throw error;
+  }
+}
+
+function deniedByMatrix(
+  actor: StaffActor,
+  targetId: string,
+  message: string
+): ActionResult<never> {
+  writeAdminAuditLog({
+    action: 'ACCESS_DENIED',
+    actorId: actor.id,
+    actorRole: actor.role,
+    targetType: 'USER',
+    targetId,
+    reason: message,
+  });
+  return actionErr('FORBIDDEN', message);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Last-Admin Guard                                                           */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Khóa (`FOR UPDATE`) toàn bộ hàng ADMIN đang hoạt động rồi kiểm tra `targetId` có phải ADMIN cuối cùng.
+ * Chạy BÊN TRONG transaction để chặn race "2 ADMIN cùng hạ quyền / khóa nhau".
+ */
+export async function isLastActiveAdminInTx(
+  tx: AdminTx,
+  targetId: string
+): Promise<boolean> {
+  const activeAdmins = await tx
+    .select({ id: users.id })
+    .from(users)
+    .where(
+      and(
+        eq(users.role, 'ADMIN'),
+        eq(users.isBanned, false),
+        isNull(users.deletedAt)
+      )
+    )
+    .for('update');
+
+  return (
+    activeAdmins.length <= 1 && activeAdmins.some((row) => row.id === targetId)
+  );
+}
+
+export const LAST_ADMIN_MESSAGE =
+  'Không thể khóa hoặc hạ quyền tài khoản ADMIN đang hoạt động cuối cùng của hệ thống.';
+
+/* -------------------------------------------------------------------------- */
+/* Listing moderation                                                         */
+/* -------------------------------------------------------------------------- */
+
+const moderateListingSchema = z
+  .object({
+    listingId: z.string().uuid(),
+    decision: z.enum(['APPROVE_RESTORE', 'REMOVE_VIOLATION', 'HIDE_LISTING']),
+    reason: z.string().trim().max(300).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (
+      value.decision !== 'APPROVE_RESTORE' &&
+      (value.reason ?? '').trim().length < 5
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['reason'],
+        message: 'Cần nhập lý do (tối thiểu 5 ký tự) khi gỡ hoặc ẩn tin.',
+      });
+    }
+  });
+
+export type ModerateListingInput = z.input<typeof moderateListingSchema>;
+
+export async function moderateListingAsStaff(
+  rawInput: ModerateListingInput,
+  options?: DalAuthContextOptions
+): Promise<ActionResult<{ listingId: string; newStatus: string; slug: string }>> {
+  const auth = await authorize(STAFF_ROLES, options);
+  if (!auth.ok) return auth.result;
+  const { actor, database } = auth;
+
+  const parsed = moderateListingSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return actionErr(
+      'VALIDATION_ERROR',
+      parsed.error.issues[0]?.message ?? 'Yêu cầu kiểm duyệt không hợp lệ.'
+    );
+  }
+  const input = parsed.data;
+
+  const itemRows = await database
+    .select({
+      id: listings.id,
+      slug: listings.slug,
+      status: listings.status,
+      images: listings.images,
+    })
+    .from(listings)
+    .where(eq(listings.id, input.listingId))
+    .limit(1);
+
+  const item = itemRows[0];
+  if (!item) {
+    return actionErr('VALIDATION_ERROR', 'Tin đăng không tồn tại.');
+  }
+  if (item.status === 'REMOVED') {
+    return actionErr(
+      'CONFLICT',
+      'Tin đã bị gỡ vĩnh viễn (ảnh gốc đã xóa) nên không thể thao tác thêm.'
+    );
+  }
+
+  const now = new Date();
+
+  if (input.decision === 'APPROVE_RESTORE') {
+    const wasFlagged =
+      item.status === 'PENDING_REVIEW' || item.status === 'HIDDEN_REPORTED';
+    const newStatus = wasFlagged ? 'ACTIVE' : item.status;
+
+    await database.transaction(async (tx) => {
+      if (wasFlagged) {
+        await tx
+          .update(listings)
+          .set({ status: 'ACTIVE', updatedAt: now })
+          .where(eq(listings.id, item.id));
+      }
+      await tx
+        .update(reports)
+        .set({ status: 'DISMISSED', resolvedBy: actor.id, resolvedAt: now })
+        .where(and(eq(reports.listingId, item.id), eq(reports.status, 'OPEN')));
+    });
+
+    invalidateListingCaches(item.slug);
+    writeAdminAuditLog({
+      action: 'LISTING_APPROVE_RESTORE',
+      actorId: actor.id,
+      actorRole: actor.role,
+      targetType: 'LISTING',
+      targetId: item.id,
+      reason: input.reason,
+      meta: { previousStatus: item.status, newStatus },
+    });
+    return actionOk({ listingId: item.id, newStatus, slug: item.slug });
+  }
+
+  if (input.decision === 'HIDE_LISTING') {
+    if (item.status !== 'ACTIVE' && item.status !== 'PENDING_REVIEW') {
+      return actionErr(
+        'CONFLICT',
+        'Chỉ có thể ẩn tin đang ACTIVE hoặc PENDING_REVIEW (tin đang giữ chỗ / đã pass cần xử lý ở Lịch hẹn).'
+      );
+    }
+    await database
+      .update(listings)
+      .set({ status: 'HIDDEN_REPORTED', updatedAt: now })
+      .where(eq(listings.id, item.id));
+
+    invalidateListingCaches(item.slug);
+    writeAdminAuditLog({
+      action: 'LISTING_HIDE',
+      actorId: actor.id,
+      actorRole: actor.role,
+      targetType: 'LISTING',
+      targetId: item.id,
+      reason: input.reason,
+      meta: { previousStatus: item.status },
+    });
+    return actionOk({
+      listingId: item.id,
+      newStatus: 'HIDDEN_REPORTED',
+      slug: item.slug,
+    });
+  }
+
+  // REMOVE_VIOLATION: gỡ bài + xóa sạch ảnh gốc ImageKit + đóng mọi báo cáo mở
+  const fileIds = item.images.map((img) => img.fileId).filter(Boolean);
+
+  await database.transaction(async (tx) => {
+    await tx
+      .update(listings)
+      .set({ status: 'REMOVED', images: [], deletedAt: now, updatedAt: now })
+      .where(eq(listings.id, item.id));
+    await tx
+      .update(reports)
+      .set({ status: 'RESOLVED_REMOVED', resolvedBy: actor.id, resolvedAt: now })
+      .where(and(eq(reports.listingId, item.id), eq(reports.status, 'OPEN')));
+  });
+
+  await deleteImageKitFiles(fileIds);
+  invalidateListingCaches(item.slug);
+  writeAdminAuditLog({
+    action: 'LISTING_REMOVE_VIOLATION',
+    actorId: actor.id,
+    actorRole: actor.role,
+    targetType: 'LISTING',
+    targetId: item.id,
+    reason: input.reason,
+    meta: { previousStatus: item.status, purgedImages: fileIds.length },
+  });
+  return actionOk({ listingId: item.id, newStatus: 'REMOVED', slug: item.slug });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Bundle moderation                                                          */
+/* -------------------------------------------------------------------------- */
+
+const moderateBundleSchema = z.object({
+  bundleId: z.string().uuid(),
+  nextStatus: z.enum(['ACTIVE', 'CLOSED']),
+});
+
+export async function setBundleStatusAsStaff(
+  rawInput: z.input<typeof moderateBundleSchema>,
+  options?: DalAuthContextOptions
+): Promise<
+  ActionResult<{ bundleId: string; slug: string; status: 'ACTIVE' | 'CLOSED' }>
+> {
+  const auth = await authorize(STAFF_ROLES, options);
+  if (!auth.ok) return auth.result;
+  const { actor, database } = auth;
+
+  const parsed = moderateBundleSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return actionErr('VALIDATION_ERROR', 'Yêu cầu cập nhật Combo không hợp lệ.');
+  }
+
+  const updated = await database
+    .update(listingBundles)
+    .set({ status: parsed.data.nextStatus, updatedAt: new Date() })
+    .where(eq(listingBundles.id, parsed.data.bundleId))
+    .returning({ id: listingBundles.id, slug: listingBundles.slug });
+
+  const row = updated[0];
+  if (!row) {
+    return actionErr('VALIDATION_ERROR', 'Combo không tồn tại.');
+  }
+
+  invalidateListingCaches();
+  writeAdminAuditLog({
+    action: 'BUNDLE_SET_STATUS',
+    actorId: actor.id,
+    actorRole: actor.role,
+    targetType: 'BUNDLE',
+    targetId: row.id,
+    meta: { nextStatus: parsed.data.nextStatus },
+  });
+  return actionOk({
+    bundleId: row.id,
+    slug: row.slug,
+    status: parsed.data.nextStatus,
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Warn / Ban / Role                                                          */
+/* -------------------------------------------------------------------------- */
+
+interface LockedParties {
+  actorRow: { id: string; role: UserRole; isBanned: boolean };
+  targetRow: {
+    id: string;
+    role: UserRole;
+    isBanned: boolean;
+    trustScore: number;
+  };
+}
+
+/**
+ * Khóa cả hàng ACTOR lẫn TARGET (theo thứ tự `id` để tránh deadlock) và đọc lại trạng thái tươi
+ * bên trong transaction — chặn race "actor vừa bị giáng quyền / bị khóa" giữa lúc xác thực và lúc ghi.
+ */
+async function lockActorAndTarget(
+  tx: AdminTx,
+  actorId: string,
+  targetId: string
+): Promise<LockedParties | null> {
+  const rows = await tx
+    .select({
+      id: users.id,
+      role: users.role,
+      isBanned: users.isBanned,
+      trustScore: users.trustScore,
+      deletedAt: users.deletedAt,
+    })
+    .from(users)
+    .where(inArray(users.id, [actorId, targetId]))
+    .orderBy(users.id)
+    .for('update');
+
+  const actorRow = rows.find((row) => row.id === actorId);
+  const targetRow = rows.find((row) => row.id === targetId);
+  if (!actorRow || !targetRow || actorRow.deletedAt || targetRow.deletedAt) {
+    return null;
+  }
+  return {
+    actorRow: {
+      id: actorRow.id,
+      role: actorRow.role,
+      isBanned: actorRow.isBanned,
+    },
+    targetRow: {
+      id: targetRow.id,
+      role: targetRow.role,
+      isBanned: targetRow.isBanned,
+      trustScore: targetRow.trustScore,
+    },
+  };
+}
+
+const warnUserSchema = z.object({
+  targetUserId: z.string().uuid(),
+  penaltyPoints: z.number().int().min(5).max(50).default(15),
+  reason: z.string().trim().min(5, 'Lý do cảnh cáo tối thiểu 5 ký tự.').max(300),
+  listingId: z.string().uuid().optional(),
+});
+
+export async function warnUserAsStaff(
+  rawInput: z.input<typeof warnUserSchema>,
+  options?: DalAuthContextOptions
+): Promise<
+  ActionResult<{
+    userId: string;
+    previousTrustScore: number;
+    newTrustScore: number;
+  }>
+> {
+  const auth = await authorize(STAFF_ROLES, options);
+  if (!auth.ok) return auth.result;
+  const { actor, database } = auth;
+
+  const parsed = warnUserSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return actionErr(
+      'VALIDATION_ERROR',
+      parsed.error.issues[0]?.message ?? 'Yêu cầu cảnh cáo không hợp lệ.'
+    );
+  }
+  const input = parsed.data;
+
+  if (input.targetUserId === actor.id) {
+    return deniedByMatrix(actor, input.targetUserId, 'Bạn không thể tự cảnh cáo chính mình.');
+  }
+
+  const outcome = await database.transaction(
+    async (
+      tx
+    ): Promise<
+      | { kind: 'ok'; previous: number; next: number }
+      | { kind: 'error'; result: ActionResult<never> }
+    > => {
+      const locked = await lockActorAndTarget(tx, actor.id, input.targetUserId);
+      if (!locked) {
+        return {
+          kind: 'error',
+          result: actionErr('VALIDATION_ERROR', 'Thành viên không tồn tại.'),
+        };
+      }
+      if (
+        locked.actorRow.isBanned ||
+        (locked.actorRow.role !== 'ADMIN' && locked.actorRow.role !== 'MODERATOR')
+      ) {
+        return {
+          kind: 'error',
+          result: actionErr('FORBIDDEN', 'Quyền Back-Office của bạn không còn hiệu lực.'),
+        };
+      }
+      if (locked.actorRow.role === 'MODERATOR' && locked.targetRow.role !== 'USER') {
+        return {
+          kind: 'error',
+          result: deniedByMatrix(
+            actor,
+            input.targetUserId,
+            'MODERATOR không được phép cảnh cáo tài khoản ADMIN hoặc MODERATOR khác.'
+          ),
+        };
+      }
+
+      const previous = locked.targetRow.trustScore;
+      const next = Math.max(0, previous - input.penaltyPoints);
+      await tx
+        .update(users)
+        .set({ trustScore: next, updatedAt: new Date() })
+        .where(eq(users.id, input.targetUserId));
+      return { kind: 'ok', previous, next };
+    }
+  );
+
+  if (outcome.kind === 'error') {
+    return outcome.result;
+  }
+
+  writeAdminAuditLog({
+    action: 'USER_WARN',
+    actorId: actor.id,
+    actorRole: actor.role,
+    targetType: 'USER',
+    targetId: input.targetUserId,
+    reason: input.reason,
+    meta: {
+      penaltyPoints: input.penaltyPoints,
+      previousTrustScore: outcome.previous,
+      newTrustScore: outcome.next,
+      ...(input.listingId ? { listingId: input.listingId } : {}),
+    },
+  });
+
+  return actionOk({
+    userId: input.targetUserId,
+    previousTrustScore: outcome.previous,
+    newTrustScore: outcome.next,
+  });
+}
+
+const banUserSchema = z.object({
+  targetUserId: z.string().uuid(),
+  isBanned: z.boolean(),
+  reason: z.string().trim().min(5, 'Lý do tối thiểu 5 ký tự.').max(300),
+});
+
+export async function setUserBanStatusAsStaff(
+  rawInput: z.input<typeof banUserSchema>,
+  options?: DalAuthContextOptions
+): Promise<ActionResult<{ userId: string; isBanned: boolean }>> {
+  const auth = await authorize(STAFF_ROLES, options);
+  if (!auth.ok) return auth.result;
+  const { actor, database } = auth;
+
+  const parsed = banUserSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return actionErr(
+      'VALIDATION_ERROR',
+      parsed.error.issues[0]?.message ?? 'Yêu cầu khóa tài khoản không hợp lệ.'
+    );
+  }
+  const input = parsed.data;
+
+  if (input.targetUserId === actor.id) {
+    return deniedByMatrix(actor, input.targetUserId, 'Bạn không thể tự khóa hoặc tự mở khóa chính mình.');
+  }
+
+  const outcome = await database.transaction(
+    async (
+      tx
+    ): Promise<
+      { kind: 'ok'; targetRole: UserRole } | { kind: 'error'; result: ActionResult<never> }
+    > => {
+      const locked = await lockActorAndTarget(tx, actor.id, input.targetUserId);
+      if (!locked) {
+        return {
+          kind: 'error',
+          result: actionErr('VALIDATION_ERROR', 'Thành viên không tồn tại.'),
+        };
+      }
+      if (
+        locked.actorRow.isBanned ||
+        (locked.actorRow.role !== 'ADMIN' && locked.actorRow.role !== 'MODERATOR')
+      ) {
+        return {
+          kind: 'error',
+          result: actionErr('FORBIDDEN', 'Quyền Back-Office của bạn không còn hiệu lực.'),
+        };
+      }
+      if (locked.actorRow.role === 'MODERATOR' && locked.targetRow.role !== 'USER') {
+        return {
+          kind: 'error',
+          result: deniedByMatrix(
+            actor,
+            input.targetUserId,
+            'MODERATOR không được phép khóa / mở khóa tài khoản ADMIN hoặc MODERATOR khác.'
+          ),
+        };
+      }
+      if (
+        input.isBanned &&
+        locked.targetRow.role === 'ADMIN' &&
+        (await isLastActiveAdminInTx(tx, input.targetUserId))
+      ) {
+        return {
+          kind: 'error',
+          result: actionErr('CONFLICT', LAST_ADMIN_MESSAGE),
+        };
+      }
+
+      await tx
+        .update(users)
+        .set({ isBanned: input.isBanned, updatedAt: new Date() })
+        .where(eq(users.id, input.targetUserId));
+      return { kind: 'ok', targetRole: locked.targetRow.role };
+    }
+  );
+
+  if (outcome.kind === 'error') {
+    return outcome.result;
+  }
+
+  writeAdminAuditLog({
+    action: input.isBanned ? 'USER_BAN' : 'USER_UNBAN',
+    actorId: actor.id,
+    actorRole: actor.role,
+    targetType: 'USER',
+    targetId: input.targetUserId,
+    reason: input.reason,
+    meta: { targetRole: outcome.targetRole },
+  });
+
+  return actionOk({ userId: input.targetUserId, isBanned: input.isBanned });
+}
+
+const changeRoleSchema = z.object({
+  targetUserId: z.string().uuid(),
+  // Chủ đích KHÔNG cho phép thăng cấp lên ADMIN qua giao diện (chống leo thang quyền).
+  newRole: z.enum(['USER', 'MODERATOR']),
+});
+
+export async function changeUserRoleAsAdmin(
+  rawInput: z.input<typeof changeRoleSchema>,
+  options?: DalAuthContextOptions
+): Promise<ActionResult<{ userId: string; role: UserRole }>> {
+  const auth = await authorize(ADMIN_ONLY, options);
+  if (!auth.ok) return auth.result;
+  const { actor, database } = auth;
+
+  const parsed = changeRoleSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return actionErr('VALIDATION_ERROR', 'Vai trò mới không hợp lệ.');
+  }
+  const input = parsed.data;
+
+  if (input.targetUserId === actor.id) {
+    return deniedByMatrix(actor, input.targetUserId, 'ADMIN không thể tự hạ quyền chính mình.');
+  }
+
+  const outcome = await database.transaction(
+    async (
+      tx
+    ): Promise<
+      { kind: 'ok'; previousRole: UserRole } | { kind: 'error'; result: ActionResult<never> }
+    > => {
+      const locked = await lockActorAndTarget(tx, actor.id, input.targetUserId);
+      if (!locked) {
+        return {
+          kind: 'error',
+          result: actionErr('VALIDATION_ERROR', 'Thành viên không tồn tại.'),
+        };
+      }
+      if (locked.actorRow.isBanned || locked.actorRow.role !== 'ADMIN') {
+        return {
+          kind: 'error',
+          result: actionErr('FORBIDDEN', 'Quyền ADMIN của bạn không còn hiệu lực.'),
+        };
+      }
+      if (
+        locked.targetRow.role === 'ADMIN' &&
+        (await isLastActiveAdminInTx(tx, input.targetUserId))
+      ) {
+        return {
+          kind: 'error',
+          result: actionErr('CONFLICT', LAST_ADMIN_MESSAGE),
+        };
+      }
+
+      await tx
+        .update(users)
+        .set({ role: input.newRole, updatedAt: new Date() })
+        .where(eq(users.id, input.targetUserId));
+      return { kind: 'ok', previousRole: locked.targetRow.role };
+    }
+  );
+
+  if (outcome.kind === 'error') {
+    return outcome.result;
+  }
+
+  writeAdminAuditLog({
+    action: 'USER_ROLE_CHANGE',
+    actorId: actor.id,
+    actorRole: actor.role,
+    targetType: 'USER',
+    targetId: input.targetUserId,
+    meta: { previousRole: outcome.previousRole, newRole: input.newRole },
+  });
+
+  return actionOk({ userId: input.targetUserId, role: input.newRole });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Safe spots, email test, maintenance (ADMIN only)                           */
+/* -------------------------------------------------------------------------- */
+
+const toggleSafeSpotSchema = z.object({
+  landmarkId: z.number().int().positive(),
+  isMinorSafeSpot: z.boolean(),
+});
+
+export async function toggleSafeSpotAsAdmin(
+  rawInput: z.input<typeof toggleSafeSpotSchema>,
+  options?: DalAuthContextOptions
+): Promise<ActionResult<{ landmarkId: number; isMinorSafeSpot: boolean }>> {
+  const auth = await authorize(ADMIN_ONLY, options);
+  if (!auth.ok) return auth.result;
+  const { actor, database } = auth;
+
+  const parsed = toggleSafeSpotSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return actionErr('VALIDATION_ERROR', 'Yêu cầu cập nhật điểm hẹn không hợp lệ.');
+  }
+
+  const updated = await database
+    .update(hanoiLandmarks)
+    .set({ isMinorSafeSpot: parsed.data.isMinorSafeSpot })
+    .where(eq(hanoiLandmarks.id, parsed.data.landmarkId))
+    .returning({ id: hanoiLandmarks.id });
+
+  if (!updated[0]) {
+    return actionErr('VALIDATION_ERROR', 'Điểm hẹn không tồn tại.');
+  }
+
+  writeAdminAuditLog({
+    action: 'SAFE_SPOT_TOGGLE',
+    actorId: actor.id,
+    actorRole: actor.role,
+    targetType: 'LANDMARK',
+    targetId: String(parsed.data.landmarkId),
+    meta: { isMinorSafeSpot: parsed.data.isMinorSafeSpot },
+  });
+
+  return actionOk({
+    landmarkId: parsed.data.landmarkId,
+    isMinorSafeSpot: parsed.data.isMinorSafeSpot,
+  });
+}
+
+export interface AdminTestEmailResult {
+  targetEmail: string;
+  mode: 'console' | 'brevo_live' | 'resend_live';
+  attempts: number;
+  durationMs: number;
+  messageId?: string;
+}
+
+export async function sendDeliverabilityTestEmailAsAdmin(
+  targetEmailRaw: string,
+  options?: DalAuthContextOptions
+): Promise<ActionResult<AdminTestEmailResult>> {
+  const auth = await authorize(ADMIN_ONLY, options);
+  if (!auth.ok) return auth.result;
+  const { actor, database } = auth;
+
+  const emailParsed = z.string().trim().toLowerCase().email().max(254).safeParse(targetEmailRaw);
+  if (!emailParsed.success) {
+    return actionErr('VALIDATION_ERROR', 'Địa chỉ email đích không hợp lệ.');
+  }
+  const targetEmail = emailParsed.data;
+
+  try {
+    const res = await sendTransactionalEmail(
+      {
+        to: targetEmail,
+        tag: 'ADMIN_DELIVERABILITY_TEST',
+        subject: `[CamPass v4.1 Diagnostic] Kiểm tra SPF/DKIM/DMARC tới ${targetEmail}`,
+        html: buildDeliverabilityTestEmailHtml({
+          targetEmail,
+          testedBy: `${actor.fullName} (@${actor.username})`,
+          timestampIso: new Date().toISOString(),
+        }),
+      },
+      { database }
+    );
+
+    if (!res.delivered) {
+      return actionErr(
+        'RATE_LIMITED',
+        'Hạn ngạch gửi thư hôm nay đã đạt giới hạn hoặc bị bỏ qua.'
+      );
+    }
+
+    writeAdminAuditLog({
+      action: 'EMAIL_TEST_SENT',
+      actorId: actor.id,
+      actorRole: actor.role,
+      targetType: 'SYSTEM',
+      targetId: 'email-deliverability',
+      meta: {
+        targetDomain: targetEmail.split('@')[1] ?? 'unknown',
+        mode: res.mode,
+      },
+    });
+
+    return actionOk({
+      targetEmail,
+      mode: res.mode,
+      attempts: res.attempts,
+      durationMs: res.durationMs,
+      messageId: res.messageId,
+    });
+  } catch (error) {
+    captureServerException(error, { action: 'sendDeliverabilityTestEmailAsAdmin' });
+    return actionErr('INTERNAL_ERROR', 'Không thể gửi email kiểm thử lúc này.');
+  }
+}
+
+export async function runMaintenanceAsAdmin(
+  options?: DalAuthContextOptions
+): Promise<
+  ActionResult<{
+    expiredPendingCount: number;
+    expiredUnconfirmedCount: number;
+    emailsDispatched: number;
+  }>
+> {
+  const auth = await authorize(ADMIN_ONLY, options);
+  if (!auth.ok) return auth.result;
+  const { actor, database } = auth;
+
+  const expiryRows = extractQueryRows<{
+    res: { expired_pending_count: number; expired_unconfirmed_count: number };
+  }>(
+    await database.execute(
+      sql`SELECT public.campass_expire_stale_appointments() AS res`
+    )
+  );
+  await database.execute(sql`SELECT public.campass_nightly_cleanup()`);
+  const reminderRes = await dispatchUpcomingAppointmentReminders(database);
+
+  writeAdminAuditLog({
+    action: 'MAINTENANCE_RUN',
+    actorId: actor.id,
+    actorRole: actor.role,
+    targetType: 'SYSTEM',
+    targetId: 'maintenance',
+  });
+
+  return actionOk({
+    expiredPendingCount: Number(expiryRows[0]?.res?.expired_pending_count ?? 0),
+    expiredUnconfirmedCount: Number(
+      expiryRows[0]?.res?.expired_unconfirmed_count ?? 0
+    ),
+    emailsDispatched: reminderRes.emailsDispatched,
+  });
+}

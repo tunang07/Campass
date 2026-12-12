@@ -11,11 +11,25 @@ export type TelemetryEventName =
   | 'listing.auto_hidden'
   | 'appointment.created'
   | 'appointment.confirmed'
+  | 'appointment.one_side_confirmed'
   | 'appointment.completed'
   | 'appointment.cancelled'
   | 'appointment.no_show_flagged'
+  | 'appointment.phone_revealed'
+  | 'appointment.early_access_blocked'
   | 'camcoin.ledger_recorded'
-  | 'moderation.blocked';
+  | 'favorites.guest_synced'
+  | 'listing.photo_analyzed'
+  | 'moderation.blocked'
+  | 'admin.listing_moderated'
+  | 'admin.user_warned'
+  | 'admin.user_ban_toggled'
+  | 'admin.user_role_changed'
+  | 'admin.safe_spot_toggled'
+  | 'admin.bundle_moderated'
+  | 'admin.email_test_sent'
+  | 'admin.maintenance_run'
+  | 'admin.access_denied';
 
 export function recordTelemetryEvent(
   eventName: TelemetryEventName,
