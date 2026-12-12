@@ -22,9 +22,9 @@ import {
   Link2,
   MapPin,
   PackageOpen,
-  RefreshCw,
   Send,
   ShieldCheck,
+  WifiOff,
 } from 'lucide-react';
 import { transitionAppointmentAction } from '@/actions/appointment.actions';
 import {
@@ -37,6 +37,7 @@ import {
   type SafeSpotChoice,
 } from '@/components/appointments/MeetupProposalSheet';
 import { RevealPhonePanel } from '@/components/appointments/RevealPhonePanel';
+import { markConversationAsRead } from '@/lib/chat-read-state';
 import { getOptimizedImageKitUrl } from '@/lib/imagekit-url';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { cn, formatReferencePriceVnd } from '@/lib/utils';
@@ -51,6 +52,7 @@ export interface ChatMessageDto {
   content: string;
   metadata?: PublicChatMessageMetadata | null;
   createdAt: string;
+  optimistic?: boolean;
 }
 
 /**
@@ -73,10 +75,12 @@ export interface ChatActiveAppointmentDto {
 }
 
 const QUICK_REPLIES = [
-  'Món này còn không bạn?',
-  'Bạn có tiện gặp ở cổng trường không?',
-  'Mình muốn hẹn xem trực tiếp hôm nay',
+  'Món này còn không?',
+  'Gặp ở cổng trường nhé?',
+  'Hẹn xem đồ hôm nay được không?',
 ] as const;
+
+const SEND_COOLDOWN_MS = 500;
 
 const SUSPICIOUS_LINK_PREVIEW_REGEX =
   /https?:\/\/(?:bit\.ly|tinyurl\.com|t\.me|cutt\.ly|rb\.gy|is\.gd|\d{1,3}(?:\.\d{1,3}){3}|[a-z0-9-]+\.(?:xyz|top|click|loan|work))\b/i;
@@ -110,7 +114,8 @@ function sanitizeRealtimeMetadata(
 export function RealtimeChatRoom({
   conversationId,
   currentUserId,
-  counterpartyName,
+  counterpartyFullName,
+  counterpartyHandle,
   viewerIsBuyer,
   listing,
   initialMessages,
@@ -123,7 +128,8 @@ export function RealtimeChatRoom({
 }: {
   conversationId: string;
   currentUserId: string;
-  counterpartyName: string;
+  counterpartyFullName: string;
+  counterpartyHandle: string;
   viewerIsBuyer: boolean;
   listing: {
     id: string;
@@ -149,20 +155,23 @@ export function RealtimeChatRoom({
     useState<ChatActiveAppointmentDto | null>(initialAppointment);
   const [draft, setDraft] = useState(initialDraft);
   const [meetupSheetOpen, setMeetupSheetOpen] = useState(false);
+  const [isSending, setIsSending] = useState(false);
+  const [connectionIssue, setConnectionIssue] = useState(false);
   const [isPending, startTransition] = useTransition();
   const parentRef = useRef<HTMLDivElement | null>(null);
+  const sendLockUntilRef = useRef<number>(0);
 
   const rowVirtualizer = useVirtualizer({
     count: messagesList.length,
     getScrollElement: () => parentRef.current,
-    estimateSize: () => 96,
+    estimateSize: () => 92,
     overscan: 8,
   });
 
   const appendUniqueMessages = useCallback((incoming: ChatMessageDto[]) => {
     if (incoming.length === 0) return;
     setMessagesList((prev) => {
-      const seen = new Set(prev.map((m) => m.id));
+      const seen = new Set(prev.filter((m) => !m.optimistic).map((m) => m.id));
       const merged = [...prev];
       for (const msg of incoming) {
         if (!seen.has(msg.id)) {
@@ -175,18 +184,36 @@ export function RealtimeChatRoom({
   }, []);
 
   const syncMissedMessages = useCallback(async () => {
-    const res = await syncConversationMessagesAction({
-      conversationId,
-    });
-    if (res.ok) {
-      appendUniqueMessages(res.data);
+    try {
+      const res = await syncConversationMessagesAction({
+        conversationId,
+      });
+      if (res.ok) {
+        setConnectionIssue(false);
+        appendUniqueMessages(res.data);
+      } else {
+        setConnectionIssue(true);
+      }
+    } catch {
+      setConnectionIssue(true);
     }
   }, [conversationId, appendUniqueMessages]);
 
   useEffect(() => {
     setMessagesList(initialMessages);
     setAppointment(initialAppointment);
+    setConnectionIssue(false);
   }, [conversationId, initialMessages, initialAppointment]);
+
+  // Ngay khi mở hội thoại hoặc có tin nhắn mới -> đánh dấu đã đọc để tắt chấm đỏ trên Header tức thì
+  useEffect(() => {
+    const latest = messagesList[messagesList.length - 1];
+    const latestMs = latest ? Date.parse(latest.createdAt) : Date.now();
+    markConversationAsRead(
+      conversationId,
+      Math.max(Date.now(), Number.isNaN(latestMs) ? 0 : latestMs)
+    );
+  }, [conversationId, messagesList]);
 
   useEffect(() => {
     if (initialDraft) {
@@ -240,7 +267,13 @@ export function RealtimeChatRoom({
           }
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          setConnectionIssue(true);
+        } else if (status === 'SUBSCRIBED') {
+          setConnectionIssue(false);
+        }
+      });
 
     return () => {
       void supabase.removeChannel(channel);
@@ -250,13 +283,16 @@ export function RealtimeChatRoom({
   useEffect(() => {
     const handleResume = () => {
       if (document.visibilityState === 'visible') {
+        setConnectionIssue(false);
         void syncMissedMessages();
       }
     };
+    const handleOffline = () => setConnectionIssue(true);
 
     document.addEventListener('visibilitychange', handleResume);
     window.addEventListener('focus', handleResume);
     window.addEventListener('online', handleResume);
+    window.addEventListener('offline', handleOffline);
 
     const pollTimer = window.setInterval(() => {
       if (document.visibilityState === 'visible' && !supabaseRealtimeEnabled) {
@@ -268,6 +304,7 @@ export function RealtimeChatRoom({
       document.removeEventListener('visibilitychange', handleResume);
       window.removeEventListener('focus', handleResume);
       window.removeEventListener('online', handleResume);
+      window.removeEventListener('offline', handleOffline);
       window.clearInterval(pollTimer);
     };
   }, [syncMissedMessages, supabaseRealtimeEnabled]);
@@ -282,11 +319,33 @@ export function RealtimeChatRoom({
     return null;
   }, [draft]);
 
-  const sendTextMessage = (textToSend: string) => {
+  const sendTextMessage = async (textToSend: string) => {
     const text = textToSend.trim();
     if (!text) return;
 
-    startTransition(async () => {
+    const now = Date.now();
+    if (isSending || now < sendLockUntilRef.current) {
+      return;
+    }
+    sendLockUntilRef.current = now + SEND_COOLDOWN_MS;
+    setIsSending(true);
+
+    // Optimistic UI: hiển thị ngay bong bóng tin nhắn ở trạng thái "Đang gửi..."
+    const tempId = `opt-${now}-${Math.random().toString(36).slice(2, 7)}`;
+    const optimisticMsg: ChatMessageDto = {
+      id: tempId,
+      senderId: currentUserId,
+      messageType: 'TEXT',
+      content: text,
+      metadata: null,
+      createdAt: new Date(now).toISOString(),
+      optimistic: true,
+    };
+
+    setDraft('');
+    setMessagesList((prev) => [...prev, optimisticMsg]);
+
+    try {
       const res = await sendChatMessageAction({
         conversationId,
         content: text,
@@ -294,27 +353,52 @@ export function RealtimeChatRoom({
       });
 
       if (!res.ok) {
+        setMessagesList((prev) => prev.filter((m) => m.id !== tempId));
+        setDraft((curr) => (curr.trim().length === 0 ? text : curr));
         toast.error(res.message);
         return;
       }
 
-      setDraft('');
-      appendUniqueMessages([
-        {
-          id: res.data.id,
-          senderId: currentUserId,
-          messageType: res.data.messageType,
-          content: res.data.content,
-          metadata: res.data.metadata,
-          createdAt: res.data.createdAt,
-        },
-      ]);
-    });
+      setConnectionIssue(false);
+      setMessagesList((prev) => {
+        const alreadyInserted = prev.some(
+          (m) => !m.optimistic && m.id === res.data.id
+        );
+        if (alreadyInserted) {
+          return prev.filter((m) => m.id !== tempId);
+        }
+        return prev.map((m) =>
+          m.id === tempId
+            ? {
+                id: res.data.id,
+                senderId: currentUserId,
+                messageType: res.data.messageType,
+                content: res.data.content,
+                metadata: res.data.metadata,
+                createdAt: res.data.createdAt,
+              }
+            : m
+        );
+      });
+      markConversationAsRead(conversationId, Date.now());
+    } catch {
+      setMessagesList((prev) => prev.filter((m) => m.id !== tempId));
+      setDraft((curr) => (curr.trim().length === 0 ? text : curr));
+      setConnectionIssue(true);
+      toast.error('Mất kết nối tạm thời. Vui lòng thử gửi lại.');
+    } finally {
+      const remainingLock = Math.max(0, sendLockUntilRef.current - Date.now());
+      if (remainingLock > 0) {
+        window.setTimeout(() => setIsSending(false), remainingLock);
+      } else {
+        setIsSending(false);
+      }
+    }
   };
 
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
-    sendTextMessage(draft);
+    void sendTextMessage(draft);
   };
 
   const handleAppointmentTransition = (
@@ -333,14 +417,14 @@ export function RealtimeChatRoom({
 
       if (transition === 'ACCEPT_RESERVE') {
         toast.success(
-          'Đã chốt lịch hẹn! Bấm "Xem SĐT liên hệ" khi cần gọi đối phương.'
+          'Đã chốt lịch hẹn. Bấm "Xem SĐT liên hệ" khi cần gọi đối phương.'
         );
       } else if (res.data.awaitingCounterpartyConfirmation) {
         toast.info(
-          'Bạn đã xác nhận! Chờ đối phương bấm xác nhận chéo để hoàn tất.'
+          'Bạn đã xác nhận. Chờ đối phương xác nhận chéo để hoàn tất.'
         );
       } else {
-        toast.success('Tuyệt vời! Hai bên đã xác nhận pass xong thành công.');
+        toast.success('Hai bên đã xác nhận hoàn tất trao đổi.');
       }
 
       setAppointment((prev) =>
@@ -366,6 +450,10 @@ export function RealtimeChatRoom({
   const coverUrl = listing.coverImageUrl
     ? getOptimizedImageKitUrl(listing.coverImageUrl, 'thumb')
     : null;
+  const compactPrice =
+    listing.isGiveaway || listing.priceVnd <= 0
+      ? '0đ • Tặng'
+      : formatReferencePriceVnd(listing.priceVnd, false);
 
   const iConfirmedOneTap =
     appointment !== null &&
@@ -379,23 +467,26 @@ export function RealtimeChatRoom({
       ? Boolean(appointment.sellerConfirmedAtIso)
       : Boolean(appointment.buyerConfirmedAtIso));
 
+  const showQuickReplies =
+    messagesList.length < 3 && draft.trim().length === 0;
+
   return (
     <>
-      <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-white lg:rounded-xl lg:border lg:border-zinc-200">
-        {/* 1. Sticky Product Context Bar (với nút Back rõ ràng trên < lg) */}
-        <div className="flex shrink-0 items-center justify-between gap-2.5 border-b border-zinc-200 bg-white px-3 py-2.5 sm:px-4">
+      <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-white md:rounded-xl md:border md:border-slate-200">
+        {/* 1. Header phòng chat gọn 52px trên mobile (khi ẩn Header toàn trang) — không có nút ↻ thủ công */}
+        <div className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 md:h-auto md:px-4 md:py-2.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <Link
               href="/messages"
               aria-label="Quay lại danh sách tin nhắn"
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100 lg:hidden"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 md:hidden"
             >
-              <ArrowLeft className="h-4 w-4" />
+              <ArrowLeft className="h-4.5 w-4.5" />
             </Link>
 
             <Link
               href={`/items/${listing.slug}`}
-              className="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-[#F4F4F5]"
+              className="hidden h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-slate-100 md:block"
             >
               {coverUrl ? (
                 <img
@@ -404,17 +495,22 @@ export function RealtimeChatRoom({
                   className="h-full w-full object-cover"
                 />
               ) : (
-                <div className="flex h-full w-full items-center justify-center text-zinc-400">
+                <div className="flex h-full w-full items-center justify-center text-slate-400">
                   <PackageOpen className="h-5 w-5" />
                 </div>
               )}
             </Link>
 
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <p className="truncate text-sm font-bold text-zinc-900">
-                  {counterpartyName}
+              <div className="flex items-center gap-1.5">
+                <p className="truncate text-sm font-semibold text-slate-900">
+                  {counterpartyFullName}
                 </p>
+                {counterpartyHandle ? (
+                  <span className="hidden truncate text-xs text-slate-500 sm:inline">
+                    {counterpartyHandle}
+                  </span>
+                ) : null}
                 <Badge
                   variant={
                     listing.status === 'RESERVED'
@@ -423,6 +519,7 @@ export function RealtimeChatRoom({
                         ? 'neutral'
                         : 'default'
                   }
+                  className="hidden sm:inline-flex"
                 >
                   {listing.status === 'RESERVED'
                     ? 'Đã giữ chỗ'
@@ -433,27 +530,17 @@ export function RealtimeChatRoom({
               </div>
               <Link
                 href={`/items/${listing.slug}`}
-                className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-zinc-600 hover:text-[#047857]"
+                className="flex items-center gap-1.5 truncate text-xs text-slate-600 hover:text-[#047857]"
               >
                 <span className="truncate font-medium">{listing.title}</span>
-                <span className="shrink-0 font-bold text-[#047857] tabular-nums">
-                  • {formatReferencePriceVnd(listing.priceVnd, listing.isGiveaway)}
+                <span className="shrink-0 font-semibold text-[#047857] tabular-nums">
+                  • {compactPrice}
                 </span>
               </Link>
             </div>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="h-9 w-9"
-              onClick={() => void syncMissedMessages()}
-              aria-label="Đồng bộ tin nhắn mới"
-            >
-              <RefreshCw className="h-4 w-4" />
-            </Button>
             {!appointment && listing.status === 'ACTIVE' && viewerIsBuyer ? (
               sellerSpot ? (
                 <Button
@@ -462,13 +549,13 @@ export function RealtimeChatRoom({
                   onClick={() => setMeetupSheetOpen(true)}
                 >
                   <CalendarCheck className="h-4 w-4" />
-                  <span className="hidden sm:inline">Đặt lịch hẹn</span>
+                  <span>Đặt lịch hẹn</span>
                 </Button>
               ) : (
                 <Button asChild size="sm">
                   <Link href={`/appointments?newListing=${listing.id}`}>
                     <CalendarCheck className="h-4 w-4" />
-                    <span className="hidden sm:inline">Đặt lịch hẹn</span>
+                    <span>Đặt lịch hẹn</span>
                   </Link>
                 </Button>
               )
@@ -476,13 +563,30 @@ export function RealtimeChatRoom({
           </div>
         </div>
 
-        {/* 2. Sticky Interactive Appointment Banner (Click-to-Reveal Phone + 2-sided confirmation) */}
+        {/* Thanh trạng thái kết nối — chỉ hiển thị khi thực sự mất mạng hoặc lỗi đồng bộ */}
+        {connectionIssue ? (
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <WifiOff className="h-3.5 w-3.5 shrink-0" />
+              Đang kết nối lại...
+            </span>
+            <button
+              type="button"
+              onClick={() => void syncMissedMessages()}
+              className="font-semibold text-[#047857] hover:underline cursor-pointer"
+            >
+              Thử lại
+            </button>
+          </div>
+        ) : null}
+
+        {/* 2. Sticky Interactive Appointment Banner */}
         {appointment &&
         (appointment.status === 'PENDING_ACCEPT' ||
           appointment.status === 'CONFIRMED_RESERVED') ? (
           <div
             className={cn(
-              'shrink-0 border-b px-3.5 py-3 text-xs',
+              'shrink-0 border-b px-3.5 py-2.5 text-xs',
               appointment.status === 'CONFIRMED_RESERVED'
                 ? 'border-emerald-200 bg-[#ECFDF5]/90'
                 : 'border-amber-200 bg-amber-50/70'
@@ -504,12 +608,12 @@ export function RealtimeChatRoom({
                   </Badge>
                   <Link
                     href={`/appointments/${appointment.id}`}
-                    className="font-mono text-[11px] font-bold text-zinc-700 hover:underline"
+                    className="font-mono text-[11px] font-semibold text-slate-700 hover:underline"
                   >
                     #{appointment.appointmentCode}
                   </Link>
                 </div>
-                <p className="flex items-center gap-1 font-semibold text-zinc-900">
+                <p className="flex items-center gap-1 font-medium text-slate-900">
                   <MapPin className="h-3.5 w-3.5 shrink-0 text-[#047857]" />
                   <span>
                     {appointment.landmarkName} •{' '}
@@ -565,7 +669,6 @@ export function RealtimeChatRoom({
                   )
                 ) : (
                   <>
-                    {/* Chốt chặn #4: Click-to-Reveal Phone Server Action */}
                     <RevealPhonePanel
                       appointmentId={appointment.id}
                       status={appointment.status}
@@ -573,7 +676,6 @@ export function RealtimeChatRoom({
                       compact
                     />
 
-                    {/* Chốt chặn #3: Phân tầng xác nhận hoàn tất */}
                     {appointment.requiresPinForCompletion ? (
                       <Button
                         asChild
@@ -603,11 +705,11 @@ export function RealtimeChatRoom({
                             'COMPLETE_PASSED'
                           )
                         }
-                        className="border border-emerald-300 bg-white font-bold"
+                        className="border border-emerald-300 bg-white font-semibold"
                       >
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         {counterpartyConfirmedOneTap
-                          ? 'Xác nhận chéo & Hoàn tất'
+                          ? 'Xác nhận chéo để hoàn tất'
                           : 'Xác nhận đã pass (2 phía)'}
                       </Button>
                     )}
@@ -618,7 +720,7 @@ export function RealtimeChatRoom({
           </div>
         ) : null}
 
-        {/* 3. Virtualized Chat Stream (min-h-0 flex-1 cho bàn phím ảo di động) */}
+        {/* 3. Virtualized Chat Stream */}
         <div
           ref={parentRef}
           className="min-h-0 flex-1 overflow-y-auto bg-[#F8F9FA] px-3.5 py-4"
@@ -628,12 +730,12 @@ export function RealtimeChatRoom({
               <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-[#ECFDF5] text-[#047857]">
                 <ShieldCheck className="h-6 w-6" />
               </span>
-              <p className="text-sm font-bold text-zinc-900">
-                Bắt đầu trao đổi trực tiếp &amp; an toàn
+              <p className="text-sm font-semibold text-slate-900">
+                Bắt đầu trao đổi trực tiếp và an toàn
               </p>
-              <p className="text-xs leading-relaxed text-zinc-500">
-                Chọn 1 câu mở lời nhanh bên dưới hoặc hỏi thêm về hiện trạng món đồ trước khi chốt
-                lịch hẹn tại điểm công cộng.
+              <p className="text-xs leading-relaxed text-slate-600">
+                Chọn một câu gợi ý bên dưới hoặc hỏi thêm về tình trạng món đồ trước khi hẹn gặp tại
+                điểm công cộng.
               </p>
             </div>
           ) : (
@@ -672,26 +774,26 @@ export function RealtimeChatRoom({
                       {isMeetupCard && cardApptId ? (
                         <div className="w-full max-w-[340px] space-y-2.5 rounded-xl border border-emerald-200 bg-white p-3.5 text-xs shadow-2xs">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1.5 font-bold text-[#047857]">
+                            <span className="inline-flex items-center gap-1.5 font-semibold text-[#047857]">
                               <CalendarCheck className="h-4 w-4" />
-                              Thẻ Lịch Hẹn Xem Đồ
+                              Thẻ lịch hẹn xem đồ
                             </span>
                             {msg.metadata?.appointmentCode ? (
-                              <span className="font-mono text-[11px] font-bold text-zinc-500">
+                              <span className="font-mono text-[11px] font-semibold text-slate-500">
                                 #{msg.metadata.appointmentCode}
                               </span>
                             ) : null}
                           </div>
 
-                          <p className="leading-relaxed text-zinc-800">
+                          <p className="leading-relaxed text-slate-800">
                             {msg.content}
                           </p>
 
                           {msg.metadata?.meetupScheduledAtIso ||
                           msg.metadata?.landmarkName ? (
-                            <div className="space-y-1 rounded-lg bg-zinc-50 p-2.5 text-[11px] text-zinc-600">
+                            <div className="space-y-1 rounded-lg bg-slate-50 p-2.5 text-[11px] text-slate-600">
                               {msg.metadata.landmarkName ? (
-                                <p className="flex items-center gap-1 font-semibold text-zinc-900">
+                                <p className="flex items-center gap-1 font-semibold text-slate-900">
                                   <MapPin className="h-3 w-3 text-[#047857]" />
                                   {msg.metadata.landmarkName}
                                 </p>
@@ -750,21 +852,25 @@ export function RealtimeChatRoom({
                             </Button>
                           </div>
 
-                          <p className="text-[10px] text-zinc-400 tabular-nums">
-                            {new Date(msg.createdAt).toLocaleTimeString('vi-VN', {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                              timeZone: 'Asia/Ho_Chi_Minh',
-                            })}
+                          <p className="text-[10px] text-slate-500 tabular-nums">
+                            {new Date(msg.createdAt).toLocaleTimeString(
+                              'vi-VN',
+                              {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                                timeZone: 'Asia/Ho_Chi_Minh',
+                              }
+                            )}
                           </p>
                         </div>
                       ) : (
                         <div
                           className={cn(
-                            'max-w-[84%] rounded-2xl px-3.5 py-2.5 text-sm',
+                            'max-w-[84%] rounded-2xl px-3.5 py-2.5 text-sm transition-opacity',
                             isMine
                               ? 'rounded-br-md bg-[#047857] text-white'
-                              : 'rounded-bl-md border border-zinc-200 bg-white text-zinc-900'
+                              : 'rounded-bl-md border border-slate-200 bg-white text-slate-900',
+                            msg.optimistic && 'opacity-70'
                           )}
                         >
                           <p className="whitespace-pre-wrap break-words leading-relaxed">
@@ -773,14 +879,19 @@ export function RealtimeChatRoom({
                           <p
                             className={cn(
                               'mt-1 text-[10px] tabular-nums',
-                              isMine ? 'text-emerald-100' : 'text-zinc-400'
+                              isMine ? 'text-emerald-100' : 'text-slate-500'
                             )}
                           >
-                            {new Date(msg.createdAt).toLocaleTimeString('vi-VN', {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                              timeZone: 'Asia/Ho_Chi_Minh',
-                            })}
+                            {msg.optimistic
+                              ? 'Đang gửi...'
+                              : new Date(msg.createdAt).toLocaleTimeString(
+                                  'vi-VN',
+                                  {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                    timeZone: 'Asia/Ho_Chi_Minh',
+                                  }
+                                )}
                           </p>
                         </div>
                       )}
@@ -792,17 +903,17 @@ export function RealtimeChatRoom({
           )}
         </div>
 
-        {/* 4. Quick-Reply Chips + Composer (safe-area-inset-bottom cho bàn phím ảo iOS/Android) */}
-        <div className="shrink-0 border-t border-zinc-200 bg-white px-3 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
-          {messagesList.length < 3 ? (
-            <div className="no-scrollbar mb-2 flex items-center gap-1.5 overflow-x-auto pb-1">
+        {/* 4. Quick-Reply Chips (tự ẩn khi người dùng gõ) + Composer */}
+        <div className="shrink-0 border-t border-slate-200 bg-white px-3 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
+          {showQuickReplies ? (
+            <div className="no-scrollbar fade-edge-right mb-2 flex items-center gap-2 overflow-x-auto pb-1 pr-6">
               {QUICK_REPLIES.map((chip) => (
                 <button
                   key={chip}
                   type="button"
-                  disabled={isPending}
-                  onClick={() => sendTextMessage(chip)}
-                  className="inline-flex min-h-8 shrink-0 items-center rounded-full border border-emerald-200 bg-[#ECFDF5]/70 px-3 text-xs font-semibold text-[#047857] transition-colors hover:bg-[#ECFDF5] cursor-pointer"
+                  disabled={isSending}
+                  onClick={() => void sendTextMessage(chip)}
+                  className="inline-flex min-h-8 shrink-0 items-center whitespace-nowrap rounded-full border border-emerald-200 bg-[#ECFDF5]/80 px-3 text-xs font-medium text-[#047857] transition-colors hover:bg-[#ECFDF5] cursor-pointer"
                 >
                   {chip}
                 </button>
@@ -811,17 +922,17 @@ export function RealtimeChatRoom({
           ) : null}
 
           {linkInspection === 'suspicious' ? (
-            <div className="mb-2 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-950">
+            <div className="mb-2 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-950">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700" />
               <span>
-                Link rút gọn hoặc tên miền lạ có thể bị chặn để chống lừa đảo đặt cọc. Bạn có thể
-                gửi link Google Maps hoặc Shopee/Tiki trực tiếp!
+                Link rút gọn hoặc tên miền lạ có thể bị chặn để tránh lừa đảo đặt cọc. Bạn có thể
+                gửi link Google Maps hoặc Shopee/Tiki trực tiếp.
               </span>
             </div>
           ) : linkInspection === 'safe_ref' ? (
-            <div className="mb-2 flex items-center gap-2 rounded-xl bg-[#ECFDF5] px-3 py-1.5 text-[11px] font-medium text-[#047857]">
+            <div className="mb-2 flex items-center gap-2 rounded-xl bg-[#ECFDF5] px-3 py-1.5 text-xs font-medium text-[#047857]">
               <Link2 className="h-3.5 w-3.5 shrink-0" />
-              <span>Link Google Maps / Shopee / Tiki an toàn — được phép chia sẻ.</span>
+              <span>Link Google Maps / Shopee / Tiki an toàn.</span>
             </div>
           ) : null}
 
@@ -831,11 +942,11 @@ export function RealtimeChatRoom({
               onChange={(e) => setDraft(e.target.value)}
               placeholder="Nhập tin nhắn hỏi tình trạng đồ hoặc giờ hẹn..."
               maxLength={1000}
-              className="rounded-full bg-[#F8F9FA] focus-visible:bg-white"
+              className="rounded-full bg-slate-50 focus-visible:bg-white"
             />
             <Button
               type="submit"
-              disabled={isPending || draft.trim().length === 0}
+              disabled={isSending || draft.trim().length === 0}
               className="shrink-0 rounded-full px-4"
             >
               <Send className="h-4 w-4" />

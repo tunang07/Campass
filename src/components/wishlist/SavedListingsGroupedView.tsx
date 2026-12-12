@@ -11,8 +11,16 @@ import {
   Users,
 } from 'lucide-react';
 import { ListingCard } from '@/components/listings/ListingCard';
-import { HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
-import { cn, formatReferencePriceVnd, getInitials } from '@/lib/utils';
+import {
+  formatLandmarkCardShortName,
+  HANOI_DISTRICT_LABELS,
+} from '@/lib/constants/locations';
+import {
+  cn,
+  formatReferencePriceVnd,
+  formatUsernameHandle,
+  getInitials,
+} from '@/lib/utils';
 import { groupSavedListingsBySeller } from '@/lib/wishlist/group-by-seller';
 import type { ListingCardDto } from '@/services/search.service';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
@@ -114,8 +122,8 @@ export function SavedListingsGroupedView({
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Link
-                        href={`/u/${group.sellerUsername}`}
-                        className="truncate text-sm font-bold text-zinc-900 hover:text-[#047857] hover:underline"
+                        href={`/u/${group.sellerUsername.toLowerCase()}`}
+                        className="truncate text-sm font-bold text-slate-900 hover:text-[#047857] hover:underline"
                       >
                         {group.sellerFullName}
                       </Link>
@@ -129,13 +137,15 @@ export function SavedListingsGroupedView({
                         {group.totalItemsCount} món đã lưu
                       </Badge>
                     </div>
-                    <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-500">
-                      <span>@{group.sellerUsername}</span>
+                    <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600">
+                      <span>{formatUsernameHandle(group.sellerUsername)}</span>
                       <span>•</span>
                       <span className="inline-flex items-center gap-1">
-                        <MapPin className="h-3 w-3 text-zinc-400" />
-                        {group.primaryLandmarkShortName} (
-                        {HANOI_DISTRICT_LABELS[group.hanoiDistrict]})
+                        <MapPin className="h-3 w-3 text-slate-400" />
+                        {formatLandmarkCardShortName(
+                          group.primaryLandmarkShortName
+                        )}{' '}
+                        ({HANOI_DISTRICT_LABELS[group.hanoiDistrict]})
                       </span>
                       {group.activeItemsCount > 0 ? (
                         <>
@@ -155,7 +165,7 @@ export function SavedListingsGroupedView({
 
                 <div className="flex flex-wrap items-center gap-2">
                   <Button asChild size="sm" variant="outline">
-                    <Link href={`/u/${group.sellerUsername}`}>
+                    <Link href={`/u/${group.sellerUsername.toLowerCase()}`}>
                       <User className="h-3.5 w-3.5" />
                       Hồ sơ
                     </Link>

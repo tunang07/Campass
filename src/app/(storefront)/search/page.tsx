@@ -11,11 +11,12 @@ import {
 import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { db } from '@/db';
 import { categories, listings } from '@/db/schema';
+import { getCategoryLabel } from '@/lib/constants/categories';
 import {
   HANOI_DISTRICTS,
   HANOI_DISTRICT_LABELS,
   type HanoiDistrict,
-} from '@/lib/constants/hanoi';
+} from '@/lib/constants/locations';
 import { searchListings } from '@/services/search.service';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -97,7 +98,7 @@ export default async function SearchPage({
 
   const categoryFacets = allCategories.map((c) => ({
     slug: c.slug,
-    name: c.name,
+    name: getCategoryLabel(c.slug, c.name),
   }));
 
   const nextCursorParams = new URLSearchParams();
@@ -118,14 +119,14 @@ export default async function SearchPage({
     : 'toàn Hà Nội';
 
   return (
-    <div className="mx-auto max-w-7xl space-y-4 px-3.5 py-4 sm:px-6 sm:py-5">
-      <div className="space-y-0.5">
-        <h1 className="text-lg font-semibold tracking-tight text-zinc-900 sm:text-xl">
+    <div className="mx-auto max-w-7xl space-y-5 px-3.5 py-5 sm:px-6 sm:py-6">
+      <div className="scroll-mt-[calc(var(--header-height)+16px)] space-y-0.5">
+        <h1 className="text-lg font-semibold tracking-tight text-slate-900 sm:text-xl">
           {params.q
             ? `Kết quả cho "${params.q}" tại ${scopeLabel}`
             : `Tìm đồ sinh viên tại ${scopeLabel}`}
         </h1>
-        <p className="text-xs text-zinc-500">
+        <p className="text-xs text-slate-600">
           Hỗ trợ gõ không dấu và mã học phần (ví dụ: giai tich 1 bk, casio 580, quat senko).
         </p>
       </div>
@@ -151,7 +152,7 @@ export default async function SearchPage({
           />
         </Suspense>
 
-        <div className="min-w-0 flex-1 space-y-4">
+        <div className="min-w-0 flex-1 space-y-4 pt-0.5">
           <Suspense fallback={<Skeleton className="h-9 w-full" />}>
             <SearchResultsHeaderBar
               resultCount={result.items.length}

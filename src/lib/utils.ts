@@ -30,6 +30,28 @@ export function formatReferencePriceVnd(
 }
 
 /**
+ * Loại bỏ tiền tố lặp "Tặng 0đ" / "Tặng miễn phí 0đ" ở đầu tiêu đề tin đăng khi hiển thị trên thẻ sản phẩm.
+ */
+export function stripGiveawayTitlePrefix(rawTitle: string): string {
+  const cleaned = rawTitle
+    .trim()
+    .replace(
+      /^(?:\[?\s*tặng(?:\s+miễn\s+phí)?\s*0\s*đ\s*\]?|\[\s*0\s*đ\s*\]|0\s*đ)\s*[:–—•-]?\s*/i,
+      ''
+    )
+    .trim();
+  if (!cleaned) return rawTitle.trim();
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+/**
+ * Chuẩn hóa hiển thị @username luôn viết thường trên toàn ứng dụng.
+ */
+export function formatUsernameHandle(username: string): string {
+  return `@${username.trim().replace(/^@+/, '').toLowerCase()}`;
+}
+
+/**
  * Hiển thị mốc thời gian đăng gọn nhẹ chuẩn tiếng Việt (VD: "Vừa xong", "15p trước", "2g trước", "3 ngày trước").
  */
 export function formatRelativeTimeVi(input: Date | string): string {

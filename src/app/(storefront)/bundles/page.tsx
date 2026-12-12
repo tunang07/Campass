@@ -10,9 +10,12 @@ import { listActiveBundles } from '@/actions/bundle.actions';
 import { MoveOutCountdown } from '@/components/bundles/MoveOutCountdown';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { db } from '@/db';
-import { HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
+import {
+  formatLandmarkCardShortName,
+  HANOI_DISTRICT_LABELS,
+} from '@/lib/constants/locations';
 import { getOptimizedImageKitUrl } from '@/lib/imagekit-url';
-import { formatReferencePriceVnd } from '@/lib/utils';
+import { formatReferencePriceVnd, formatUsernameHandle } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 
@@ -58,10 +61,6 @@ export default async function BundlesIndexPage(): Promise<React.JSX.Element> {
         <div className="grid gap-4 md:grid-cols-2">
           {bundles.map((b) => {
             const passed = Math.max(0, b.totalItemsCount - b.remainingActiveCount);
-            const pct =
-              b.totalItemsCount > 0
-                ? Math.round((passed / b.totalItemsCount) * 100)
-                : 0;
             const slots = Array.from({ length: 4 }).map(
               (_, i) => b.previewImages[i] ?? null
             );
@@ -113,10 +112,11 @@ export default async function BundlesIndexPage(): Promise<React.JSX.Element> {
                         Tổng tham khảo món còn lại:{' '}
                         {formatReferencePriceVnd(b.remainingReferencePriceVnd)}
                       </p>
-                      <p className="flex items-center gap-1 truncate text-xs text-zinc-500">
-                        <MapPin className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                      <p className="flex items-center gap-1 truncate text-xs text-slate-600">
+                        <MapPin className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                         <span className="truncate">
-                          {b.landmarkShortName} • {HANOI_DISTRICT_LABELS[b.hanoiDistrict]}
+                          {formatLandmarkCardShortName(b.landmarkShortName)} •{' '}
+                          {HANOI_DISTRICT_LABELS[b.hanoiDistrict]}
                         </span>
                       </p>
                     </div>
@@ -129,25 +129,22 @@ export default async function BundlesIndexPage(): Promise<React.JSX.Element> {
                   ) : null}
                 </div>
 
-                <div className="space-y-2 border-t border-zinc-100 pt-3">
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-100">
-                    <div
-                      className="h-full rounded-full bg-[#047857]"
-                      style={{ width: `${Math.max(pct, 10)}%` }}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="inline-flex items-center gap-1 font-medium text-zinc-700">
-                      @{b.sellerUsername}
-                      {b.sellerIsEduVerified ? (
-                        <BadgeCheck className="h-3.5 w-3.5 text-[#047857]" />
-                      ) : null}
-                    </span>
-                    <span className="inline-flex items-center gap-1 font-medium text-[#047857]">
-                      Xem danh sách món
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </span>
-                  </div>
+                <div className="flex items-center justify-between border-t border-slate-100 pt-3 text-xs">
+                  <span className="inline-flex items-center gap-1 font-medium text-slate-700">
+                    {formatUsernameHandle(b.sellerUsername)}
+                    {b.sellerIsEduVerified ? (
+                      <BadgeCheck className="h-3.5 w-3.5 text-[#047857]" />
+                    ) : null}
+                    {passed > 0 ? (
+                      <span className="ml-1 font-normal text-slate-500 tabular-nums">
+                        • Đã pass {passed}/{b.totalItemsCount} món
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-medium text-[#047857]">
+                    Xem danh sách món
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </span>
                 </div>
               </Link>
             );

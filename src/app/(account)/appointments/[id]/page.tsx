@@ -14,7 +14,11 @@ import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { db } from '@/db';
 import { reviews } from '@/db/schema';
 import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
-import { formatReferencePriceVnd } from '@/lib/utils';
+import {
+  formatReferencePriceVnd,
+  formatUsernameHandle,
+  stripGiveawayTitlePrefix,
+} from '@/lib/utils';
 import { getAppointmentDetailForParticipant } from '@/services/appointment.service';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -93,7 +97,19 @@ export default async function AppointmentDetailPage({
                     : 'warning'
               }
             >
-              {appointment.status}
+              {appointment.status === 'PENDING_ACCEPT'
+                ? 'Chờ xác nhận'
+                : appointment.status === 'CONFIRMED_RESERVED'
+                  ? 'Đã chốt hẹn'
+                  : appointment.status === 'COMPLETED_PASSED'
+                    ? 'Đã pass xong'
+                    : appointment.status === 'CANCELLED_EARLY'
+                      ? 'Đã hủy sớm'
+                      : appointment.status === 'NO_SHOW_FLAGGED'
+                        ? 'Báo không đến'
+                        : appointment.status === 'MET_NO_DEAL'
+                          ? 'Đã xem, chưa chốt'
+                          : 'Hết hạn'}
             </Badge>
           </div>
           <CardTitle className="mt-1">
@@ -101,7 +117,7 @@ export default async function AppointmentDetailPage({
               href={`/items/${listing.slug}`}
               className="hover:text-[#047857] hover:underline"
             >
-              {listing.title}
+              {stripGiveawayTitlePrefix(listing.title)}
             </Link>
           </CardTitle>
           <p className="text-sm font-bold text-[#047857] tabular-nums">
@@ -140,22 +156,22 @@ export default async function AppointmentDetailPage({
 
           {/* Hai bên tham gia */}
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="rounded-xl border border-zinc-200 p-3.5 text-xs">
-              <p className="text-zinc-500">Người đăng tin (Seller)</p>
+            <div className="rounded-xl border border-slate-200 p-3.5 text-xs">
+              <p className="text-slate-600">Người đăng tin</p>
               <Link
-                href={`/u/${seller.username}`}
-                className="mt-0.5 block text-sm font-bold text-zinc-900 hover:underline"
+                href={`/u/${seller.username.toLowerCase()}`}
+                className="mt-0.5 block text-sm font-semibold text-slate-900 hover:underline"
               >
-                {seller.fullName} (@{seller.username})
+                {seller.fullName} ({formatUsernameHandle(seller.username)})
               </Link>
             </div>
-            <div className="rounded-xl border border-zinc-200 p-3.5 text-xs">
-              <p className="text-zinc-500">Người hẹn xem (Buyer)</p>
+            <div className="rounded-xl border border-slate-200 p-3.5 text-xs">
+              <p className="text-slate-600">Người hẹn xem</p>
               <Link
-                href={`/u/${buyer.username}`}
-                className="mt-0.5 block text-sm font-bold text-zinc-900 hover:underline"
+                href={`/u/${buyer.username.toLowerCase()}`}
+                className="mt-0.5 block text-sm font-semibold text-slate-900 hover:underline"
               >
-                {buyer.fullName} (@{buyer.username})
+                {buyer.fullName} ({formatUsernameHandle(buyer.username)})
               </Link>
             </div>
           </div>

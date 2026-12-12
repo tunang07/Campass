@@ -1,9 +1,10 @@
 import React, { Suspense } from 'react';
-import { eq, or, sql } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { db } from '@/db';
-import { conversations, favorites } from '@/db/schema';
+import { favorites } from '@/db/schema';
 import { getOptionalUser } from '@/lib/dal/auth';
+import { getUnreadChatCandidatesForUser } from '@/lib/dal/unread-chat';
 import { SavedItemsProvider } from '@/components/shared/SavedItemsContext';
 import { WebViewGuardBanner } from '@/components/shared/WebViewGuardBanner';
 import {
@@ -24,20 +25,12 @@ async function loadStorefrontChromeState(): Promise<{
     }
 
     await ensureDatabaseReady();
-    const [favRows, convRows] = await Promise.all([
+    const [favRows, unreadChatCandidates] = await Promise.all([
       db
         .select({ listingId: favorites.listingId })
         .from(favorites)
         .where(eq(favorites.userId, user.id)),
-      db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(conversations)
-        .where(
-          or(
-            eq(conversations.buyerId, user.id),
-            eq(conversations.sellerId, user.id)
-          )
-        ),
+      getUnreadChatCandidatesForUser(user.id, db),
     ]);
 
     return {
@@ -50,7 +43,7 @@ async function loadStorefrontChromeState(): Promise<{
         isEduVerified: user.isEduVerified,
         role: user.role,
         hanoiDistrict: user.hanoiDistrict,
-        conversationsCount: Number(convRows[0]?.count ?? 0),
+        unreadChatCandidates,
       },
     };
   } catch {
@@ -78,7 +71,7 @@ export default async function StorefrontLayout({
 
         <Suspense
           fallback={
-            <div className="h-[60px] border-b border-zinc-200 bg-white lg:h-[99px]" />
+            <div className="h-[var(--header-height)] border-b border-slate-200 bg-white lg:h-[calc(var(--header-height)+var(--subnav-height))]" />
           }
         >
           <StorefrontHeader viewer={viewer} showCategoryBar />

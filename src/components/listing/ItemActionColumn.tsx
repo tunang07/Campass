@@ -13,7 +13,12 @@ import {
   TrainFront,
 } from 'lucide-react';
 import type { EarlyAccessEvaluation } from '@/lib/early-access-guard';
-import { formatReferencePriceVnd, getInitials } from '@/lib/utils';
+import {
+  formatReferencePriceVnd,
+  formatUsernameHandle,
+  getInitials,
+  stripGiveawayTitlePrefix,
+} from '@/lib/utils';
 import {
   MeetupProposalSheet,
   type SafeSpotChoice,
@@ -73,16 +78,16 @@ export function ItemActionColumn({
 
   const formattedPrice =
     item.isGiveaway || item.priceVnd <= 0
-      ? 'Tặng miễn phí'
+      ? '0đ • Tặng'
       : formatReferencePriceVnd(item.priceVnd, false);
+  const displayTitle = stripGiveawayTitlePrefix(item.title);
 
   return (
     <>
-      <div className="space-y-5 rounded-xl border border-zinc-200 bg-white p-5 lg:sticky lg:top-[116px]">
+      <div className="space-y-5 rounded-xl border border-slate-200 bg-white p-5 lg:sticky lg:top-[calc(var(--header-height)+24px)]">
         {/* Hàng trạng thái + Lưu tin */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5">
-            {item.isGiveaway ? <Badge variant="giveaway">Tặng 0đ</Badge> : null}
             {item.status === 'RESERVED' ? (
               <Badge variant="warning">Đang có lịch hẹn</Badge>
             ) : item.status === 'PASSED' ? (
@@ -100,24 +105,24 @@ export function ItemActionColumn({
 
         {/* Tiêu đề & Giá tham khảo */}
         <div className="space-y-2">
-          <h1 className="text-xl font-bold leading-[1.3] tracking-tight text-zinc-900">
-            {item.title}
+          <h1 className="text-xl font-bold leading-[1.3] tracking-tight text-slate-900">
+            {displayTitle}
           </h1>
 
-          <div className="flex items-baseline gap-2.5">
-            <span
-              className={`text-2xl font-bold tracking-tight tabular-nums ${
-                item.isGiveaway || item.priceVnd <= 0
-                  ? 'text-[#047857]'
-                  : 'text-zinc-900'
-              }`}
-            >
-              {formattedPrice}
-            </span>
+          <div className="flex flex-wrap items-baseline gap-2.5 tabular-nums">
+            {item.isGiveaway || item.priceVnd <= 0 ? (
+              <span className="inline-flex items-center rounded-md bg-emerald-50 px-2.5 py-1 text-lg font-semibold text-emerald-700">
+                0đ • Tặng
+              </span>
+            ) : (
+              <span className="text-2xl font-bold tracking-tight text-slate-900">
+                {formattedPrice}
+              </span>
+            )}
             {item.originalPriceVnd &&
             item.originalPriceVnd > item.priceVnd &&
             !item.isGiveaway ? (
-              <span className="text-sm text-zinc-400 line-through tabular-nums">
+              <span className="text-sm text-slate-600 line-through tabular-nums">
                 {new Intl.NumberFormat('vi-VN').format(item.originalPriceVnd)}đ
               </span>
             ) : null}
@@ -242,8 +247,8 @@ export function ItemActionColumn({
                     />
                   ) : null}
                 </p>
-                <p className="text-xs text-zinc-500 tabular-nums">
-                  @{seller.username} • Uy tín {seller.trustScore} • Đã pass{' '}
+                <p className="text-xs text-slate-500 tabular-nums">
+                  {formatUsernameHandle(seller.username)} • Uy tín {seller.trustScore} • Đã pass{' '}
                   {seller.completedPasses} món
                 </p>
               </div>

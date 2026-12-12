@@ -81,9 +81,9 @@ export function AccountWorkspaceShell({
       {/* Desktop: Sidebar trái cố định 220px */}
       <aside
         aria-label="Điều hướng tài khoản"
-        className="hidden w-[220px] shrink-0 border-r border-zinc-200 bg-white lg:block"
+        className="hidden w-[220px] shrink-0 border-r border-slate-200 bg-white lg:block"
       >
-        <nav className="sticky top-[60px] flex max-h-[calc(100dvh-60px)] flex-col gap-0.5 overflow-y-auto p-3">
+        <nav className="sticky top-[var(--header-height)] flex max-h-[calc(100dvh-var(--header-height))] flex-col gap-0.5 overflow-y-auto p-3">
           {ACCOUNT_NAV_ITEMS.map((item) => {
             const active = isAccountNavItemActive(pathname, item);
             const Icon = item.icon;
@@ -112,10 +112,10 @@ export function AccountWorkspaceShell({
         </nav>
       </aside>
 
-      {/* Mobile / Tablet: thanh tab cuộn ngang */}
+      {/* Mobile / Tablet: thanh điều hướng cuộn ngang duy nhất */}
       <nav
         aria-label="Điều hướng tài khoản"
-        className="no-scrollbar sticky top-[60px] z-20 flex gap-1 overflow-x-auto border-b border-zinc-200 bg-white px-3 lg:hidden"
+        className="no-scrollbar sticky top-[var(--header-height)] z-20 flex gap-1 overflow-x-auto border-b border-slate-200 bg-white px-3 lg:hidden"
       >
         {ACCOUNT_NAV_ITEMS.map((item) => {
           const active = isAccountNavItemActive(pathname, item);

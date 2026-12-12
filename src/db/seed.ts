@@ -48,6 +48,12 @@ const DEMO_PORTRAIT_BOOK_IMAGES = {
     width: 600,
     height: 800,
   },
+  deCuongVatLy: {
+    url: '/images/demo/de-cuong-vat-ly-ph1110.jpg',
+    fileId: 'seed_demo_vat_ly_ph1110',
+    width: 600,
+    height: 800,
+  },
 } as const satisfies Record<string, ListingImageItem>;
 
 const DEMO_SQUARE_ITEM_IMAGES = {
@@ -123,6 +129,24 @@ const DEMO_SQUARE_ITEM_IMAGES = {
     width: 720,
     height: 720,
   },
+  giaPhoiInox: {
+    url: '/images/demo/gia-phoi-quan-ao-inox.jpg',
+    fileId: 'seed_demo_gia_phoi_inox',
+    width: 720,
+    height: 720,
+  },
+  giaDoLaptop: {
+    url: '/images/demo/gia-do-laptop-nhom.jpg',
+    fileId: 'seed_demo_gia_do_laptop',
+    width: 720,
+    height: 720,
+  },
+  khayTaiLieu: {
+    url: '/images/demo/khay-dung-tai-lieu-3-ngan.jpg',
+    fileId: 'seed_demo_khay_tai_lieu',
+    width: 720,
+    height: 720,
+  },
 } as const satisfies Record<string, ListingImageItem>;
 
 export const SEED_IMAGE_BY_LISTING_SLUG: Readonly<
@@ -154,14 +178,14 @@ export const SEED_IMAGE_BY_LISTING_SLUG: Readonly<
   'combo-hl-2-ban-hoc-go-thong-gap-gon': DEMO_SQUARE_ITEM_IMAGES.banGapGo,
   'combo-hl-3-ke-sach-4-tang-lap-ghep': DEMO_SQUARE_ITEM_IMAGES.keSachGo,
   'combo-hl-4-am-sieu-toc-sunhouse-1-8l': DEMO_SQUARE_ITEM_IMAGES.amSieuToc,
-  'combo-hl-5-gia-phoi-quan-ao-inox-don': DEMO_SQUARE_ITEM_IMAGES.manChupMocAo,
+  'combo-hl-5-gia-phoi-quan-ao-inox-don': DEMO_SQUARE_ITEM_IMAGES.giaPhoiInox,
 
   // Combo Bách Khoa KTX B7 (5 món)
   'combo-bkx-1-quat-cay-lung-senko-b7': DEMO_SQUARE_ITEM_IMAGES.quatSenko,
   'combo-bkx-2-ban-hoc-gap-gon-go-soi-b7': DEMO_SQUARE_ITEM_IMAGES.banGapGo,
   'combo-bkx-3-den-ban-hoc-chong-can-b7': DEMO_SQUARE_ITEM_IMAGES.denHoc,
   'combo-bkx-4-tang-0d-de-cuong-vat-ly-dai-cuong':
-    DEMO_PORTRAIT_BOOK_IMAGES.giaiTich,
+    DEMO_PORTRAIT_BOOK_IMAGES.deCuongVatLy,
   'combo-bkx-5-noi-com-dien-mini-1-2l-ktx-b7':
     DEMO_SQUARE_ITEM_IMAGES.noiComMini,
 
@@ -169,11 +193,11 @@ export const SEED_IMAGE_BY_LISTING_SLUG: Readonly<
   'combo-cg-1-ghe-xoay-luoi-hoc-bai-cau-giay':
     DEMO_SQUARE_ITEM_IMAGES.gheXoayLuoi,
   'combo-cg-2-gia-do-laptop-nhom-nguyen-khoi':
-    DEMO_SQUARE_ITEM_IMAGES.phimCoChuot,
+    DEMO_SQUARE_ITEM_IMAGES.giaDoLaptop,
   'combo-cg-3-ke-sach-de-ban-go-thong-xuan-thuy':
     DEMO_SQUARE_ITEM_IMAGES.keSachGo,
   'combo-cg-4-tang-0d-khay-dung-tai-lieu-3-ngan':
-    DEMO_PORTRAIT_BOOK_IMAGES.cauTrucDuLieu,
+    DEMO_SQUARE_ITEM_IMAGES.khayTaiLieu,
 };
 
 export const DEMO_USERS = {
@@ -359,7 +383,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
         slug: 'giai-tich-1-mi1111-dai-hoc-bach-khoa-ha-noi',
         sellerId: DEMO_USERS.minhHust.id,
         categorySlug: 'giao-trinh-dai-hoc',
-        title: 'Combo Giáo trình Giải tích 1 & Đại số (MI1111 - MI1141) Bách Khoa mới 95%',
+        title: 'Combo giáo trình Giải tích 1 và Đại số (MI1111 – MI1141) Bách Khoa mới 95%',
         description:
           'Sách chính hãng NXB Bách Khoa không viết bẩn, tặng kèm bộ đề giữa kỳ & cuối kỳ MI1111 của Viện Toán ứng dụng.',
         priceVnd: 45000,
@@ -380,7 +404,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
         slug: 'tang-0d-tai-lieu-lap-trinh-c-va-cau-truc-du-lieu-it3011-hust',
         sellerId: DEMO_USERS.minhHust.id,
         categorySlug: 'giao-trinh-dai-hoc',
-        title: 'Tặng 0đ Giáo trình Cấu trúc Dữ liệu & Giải thuật IT3011 cho K70 Bách Khoa',
+        title: 'Giáo trình Cấu trúc dữ liệu và Giải thuật IT3011 cho K70 Bách Khoa',
         description:
           'Mình đã qua môn điểm A nên tặng lại miễn phí cho các bạn khóa dưới Bách Khoa / Xây Dựng / KTQD.',
         priceVnd: 0,
@@ -400,7 +424,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
         slug: 'den-hoc-chong-can-va-ban-gap-sinh-vien-fpt-hoa-lac',
         sellerId: DEMO_USERS.linhFpt.id,
         categorySlug: 'dien-gia-dung-sinh-vien',
-        title: 'Đèn bàn học chống cận Rạng Đông + Giá đỡ sách tại ĐH FPT Hòa Lạc',
+        title: 'Đèn bàn học chống cận Rạng Đông kèm giá đỡ sách tại ĐH FPT Hòa Lạc',
         description:
           'Mình chuẩn bị đi OJT nội thành nên pass nhanh đèn học ánh sáng vàng ấm bảo vệ mắt, hoạt động hoàn hảo.',
         priceVnd: 90000,
@@ -439,7 +463,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
         slug: 'sach-cambridge-ielts-academic-va-giao-trinh-kinh-te-vi-mo-neu',
         sellerId: DEMO_USERS.adminHanoi.id,
         categorySlug: 'on-thi-thpt-ielts-hsa-tsa',
-        title: 'Trọn bộ Sách Luyện thi IELTS Academic & Giáo trình Kinh tế Vi mô ĐHQGHN',
+        title: 'Trọn bộ sách luyện thi IELTS Academic và giáo trình Kinh tế vi mô ĐHQGHN',
         description:
           'Sách bìa cứng giữ gìn cẩn thận, phù hợp cho sinh viên năm nhất khối Kinh tế - Ngoại thương.',
         priceVnd: 120000,
@@ -460,7 +484,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
         slug: 'quat-cay-senko-3-toc-do-em-mat-ktx-neu',
         sellerId: DEMO_USERS.minhHust.id,
         categorySlug: 'dien-gia-dung-sinh-vien',
-        title: 'Quạt cây lửng Senko 3 tốc độ chạy êm, cánh sạch sẽ (Pass chuyển phòng KTX)',
+        title: 'Quạt cây lửng Senko 3 tốc độ chạy êm, cánh sạch (pass chuyển phòng KTX)',
         description:
           'Quạt dùng hơn 1 năm, gió khỏe, không kêu rít. Test điện thoải mái ngay sảnh tòa A1 KTQD hoặc ngõ Tự Do.',
         priceVnd: 120000,
@@ -494,7 +518,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
         slug: 'tang-0d-man-chup-tu-bung-va-moc-ao-ktx-fpt',
         sellerId: DEMO_USERS.linhFpt.id,
         categorySlug: 'thoi-trang-dong-phuc',
-        title: 'Tặng 0đ Màn chụp tự bung giường đơn KTX + 15 móc phơi quần áo cho K20 Hòa Lạc',
+        title: 'Màn chụp tự bung giường đơn KTX kèm 15 móc phơi quần áo cho K20 Hòa Lạc',
         description:
           'Đồ đã giặt sạch phơi thơm tho, mình chuyển ra trọ ngoài không dùng nữa nên tặng miễn phí cho các bạn năm nhất ở Dom.',
         priceVnd: 0,
@@ -511,7 +535,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
         slug: 'ban-phim-co-akko-blue-switch-va-chuot-logitech-g102',
         sellerId: DEMO_USERS.adminHanoi.id,
         categorySlug: 'phu-kien-cong-nghe',
-        title: 'Combo Bàn phím cơ nhỏ gọn 68 phím + Chuột Logitech G102 Gen 2 đèn RGB',
+        title: 'Combo bàn phím cơ nhỏ gọn 68 phím và chuột Logitech G102 Gen 2',
         description:
           'Mình nâng cấp lên bàn phím không dây nên pass rẻ lại cho bạn học code/thiết kế. Đủ cáp Type-C, nút không double click.',
         priceVnd: 280000,
@@ -528,7 +552,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
         slug: 'giao-trinh-luat-dan-su-hlu-moi-99',
         sellerId: DEMO_USERS.minhHust.id,
         categorySlug: 'giao-trinh-dai-hoc',
-        title: 'Bộ Giáo trình Luật Dân sự Tập 1 & 2 (ĐH Luật Hà Nội) mới 99% có bọc nilon',
+        title: 'Bộ giáo trình Luật Dân sự tập 1 và 2 (ĐH Luật Hà Nội) mới 99% có bọc nilon',
         description:
           'Tái bản mới nhất theo Bộ luật Dân sự 2015, giữ phẳng phiu như vừa mua ở nhà sách trường.',
         priceVnd: 55000,
@@ -548,7 +572,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
         slug: 'tang-0d-ke-gia-sach-go-3-tang-chua-lang',
         sellerId: DEMO_USERS.linhFpt.id,
         categorySlug: 'noi-that-phong-tro',
-        title: 'Tặng 0đ Kệ giá sách gỗ ép 3 tầng để bàn gọn gàng khu Chùa Láng – Ngoại Thương',
+        title: 'Kệ giá sách gỗ 3 tầng để bàn gọn gàng khu Chùa Láng – Ngoại Thương',
         description:
           'Kệ còn dùng ổn, có vết trầy nhẹ mặt sau nhưng đựng được 20-25 quyển giáo trình. Tặng bạn nào qua lấy sớm trong tuần.',
         priceVnd: 0,
@@ -565,7 +589,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
         slug: 'bo-dung-cu-ve-ky-thuat-kien-truc-hau-ptit',
         sellerId: DEMO_USERS.minhHust.id,
         categorySlug: 'dung-cu-hoc-tap-casio',
-        title: 'Bộ ống đựng bản vẽ A1 + Thước chữ T + Bảng vẽ kỹ thuật ĐH Kiến Trúc / PTIT',
+        title: 'Bộ ống đựng bản vẽ A1, thước chữ T và bảng vẽ kỹ thuật ĐH Kiến Trúc / PTIT',
         description:
           'Trọn bộ đồ họa kỳ 1 cho các bạn Kiến trúc hoặc Kỹ thuật. Mua mới gần 300k, pass nhanh 85k lấy vía qua môn.',
         priceVnd: 85000,
@@ -650,6 +674,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
         .onConflictDoUpdate({
           target: listings.slug,
           set: {
+            title: item.title,
             searchText,
             images: itemImages,
           },
@@ -671,7 +696,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
           .insert(listingBundles)
           .values({
             sellerId: DEMO_USERS.linhFpt.id,
-            title: 'Combo Trả Phòng Trọ Khu Tân Xá – ĐH FPT Hòa Lạc (5 Món Đủ Dùng)',
+            title: 'Combo trả phòng trọ khu Tân Xá – ĐH FPT Hòa Lạc (5 món đủ dùng)',
             slug: bundleSlug,
             description:
               'Cuối tuần mình chuyển vào nội thành thực tập OJT nên pass nhanh trọn bộ 5 món đồ phòng trọ giữ rất sạch tại Tân Xá – Hòa Lạc.',
@@ -679,10 +704,15 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
             landmarkId: fptLm.id,
             moveOutDeadline: deadline,
             bundleDiscountNote:
-              'Ưu đãi sinh viên khóa dưới: Lấy từ 3 món trở lên giảm ngay 50.000đ và tặng thêm ổ cắm điện 4 lỗ!',
+              'Ưu đãi sinh viên khóa dưới: lấy từ 3 món trở lên giảm ngay 50.000đ và tặng thêm ổ cắm điện 4 lỗ.',
             status: 'ACTIVE',
           })
-          .onConflictDoNothing()
+          .onConflictDoUpdate({
+            target: listingBundles.slug,
+            set: {
+              title: 'Combo trả phòng trọ khu Tân Xá – ĐH FPT Hòa Lạc (5 món đủ dùng)',
+            },
+          })
           .returning({ id: listingBundles.id });
 
         let bundleId = insertedBundle[0]?.id;
@@ -766,6 +796,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
                 .onConflictDoUpdate({
                   target: listings.slug,
                   set: {
+                    title: bi.title,
                     bundleId,
                     searchText: biSearchText,
                     images: biImages,
@@ -787,7 +818,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
             ? {
                 sellerId: DEMO_USERS.minhHust.id,
                 slug: 'combo-don-phong-ktx-b7-bach-khoa-5-mon',
-                title: 'Dọn phòng KTX B7 Bách Khoa trước khi về quê — Pass nhanh 5 món đủ dùng',
+                title: 'Dọn phòng KTX B7 Bách Khoa trước khi về quê — pass nhanh 5 món đủ dùng',
                 description:
                   'Mình tốt nghiệp về quê cuối tuần này nên thanh lý gọn 5 món đồ phòng trọ giữ siêu sạch ngay khu Bách – Kinh – Xây. Qua xem test điện thoải mái.',
                 hanoiDistrict: 'HAI_BA_TRUNG' as const,
@@ -824,7 +855,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
                   },
                   {
                     slug: 'combo-bkx-4-tang-0d-de-cuong-vat-ly-dai-cuong',
-                    title: 'Tặng 0đ Trọn bộ Đề cương Vật lý Đại cương PH1110',
+                    title: 'Trọn bộ đề cương Vật lý đại cương PH1110',
                     priceVnd: 0,
                     isGiveaway: true,
                     status: 'ACTIVE' as const,
@@ -845,7 +876,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
             ? {
                 sellerId: DEMO_USERS.adminHanoi.id,
                 slug: 'combo-don-tro-ngo-175-xuan-thuy-cau-giay-4-mon',
-                title: 'Combo Dọn Trọ Ngõ 175 Xuân Thủy – ĐHQGHN Cầu Giấy (4 Món Sinh Viên)',
+                title: 'Combo dọn trọ ngõ 175 Xuân Thủy – ĐHQGHN Cầu Giấy (4 món sinh viên)',
                 description:
                   'Mình chuyển trọ sang gần công ty nên pass gọn 4 món đồ học tập & phòng trọ siêu mới ngay cạnh Ga Metro ĐHQGHN.',
                 hanoiDistrict: 'CAU_GIAY' as const,
@@ -865,7 +896,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
                   },
                   {
                     slug: 'combo-cg-2-gia-do-laptop-nhom-nguyen-khoi',
-                    title: 'Giá đỡ Laptop nhôm tản nhiệt 6 nấc gập gọn',
+                    title: 'Giá đỡ laptop nhôm tản nhiệt 6 nấc gập gọn',
                     priceVnd: 65000,
                     isGiveaway: false,
                     status: 'ACTIVE' as const,
@@ -881,7 +912,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
                   },
                   {
                     slug: 'combo-cg-4-tang-0d-khay-dung-tai-lieu-3-ngan',
-                    title: 'Tặng 0đ Khay đựng giáo trình để bàn 3 ngăn',
+                    title: 'Khay đựng giáo trình để bàn 3 ngăn',
                     priceVnd: 0,
                     isGiveaway: true,
                     status: 'ACTIVE' as const,
@@ -907,7 +938,12 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
               bundleDiscountNote: eb.discountNote,
               status: 'ACTIVE',
             })
-            .onConflictDoNothing()
+            .onConflictDoUpdate({
+              target: listingBundles.slug,
+              set: {
+                title: eb.title,
+              },
+            })
             .returning({ id: listingBundles.id });
 
           let ebId = insertedEb[0]?.id;
@@ -959,6 +995,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
                 .onConflictDoUpdate({
                   target: listings.slug,
                   set: {
+                    title: bi.title,
                     bundleId: ebId,
                     searchText: biSearchText,
                     images: biImages,

@@ -4,10 +4,10 @@ import { Lock, Globe2, UserX, IdCard, KeyRound, Mail } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { DOMAIN_TOPOLOGY } from '@/lib/domain';
+import { DOMAIN_TOPOLOGY, PUBLIC_SUPPORT_EMAIL } from '@/lib/domain';
 
 export const metadata: Metadata = {
-  title: 'Chính Sách Bảo Vệ Dữ Liệu Cá Nhân (Luật BVDLCN 2025)',
+  title: 'Chính sách bảo mật dữ liệu cá nhân',
   description:
     'Minh bạch dữ liệu thu thập, chính sách không thu ảnh CCCD/thẻ sinh viên, danh sách 6 đối tác hạ tầng và quyền xóa vĩnh viễn tài khoản.',
 };
@@ -58,8 +58,8 @@ export default function PrivacyPage(): React.JSX.Element {
         <Badge variant="edu">
           Tuân thủ Luật BVDLCN 2025 (PDPL) &amp; NĐ 147/2024
         </Badge>
-        <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
-          Chính Sách Bảo Vệ Dữ Liệu Cá Nhân &amp; Quyền Riêng Tư
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+          Chính sách bảo mật dữ liệu cá nhân và quyền riêng tư
         </h1>
         <p className="text-sm leading-relaxed text-slate-600">
           CamPass áp dụng nguyên tắc thu thập tối thiểu dữ liệu cần thiết để kết nối lịch hẹn học
@@ -111,7 +111,7 @@ export default function PrivacyPage(): React.JSX.Element {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <Globe2 className="h-5 w-5 text-sky-600" />
-            3. Minh bạch 6 Đối tác Hạ tầng Xử lý Dữ liệu Xuyên biên giới
+            3. Minh bạch 6 đối tác hạ tầng xử lý dữ liệu xuyên biên giới
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-sm text-slate-700">
@@ -147,7 +147,7 @@ export default function PrivacyPage(): React.JSX.Element {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base text-rose-900">
             <UserX className="h-5 w-5 text-rose-600" />
-            4. Quyền Xóa Vĩnh Viễn Tài Khoản (Right to Erasure) &amp; Liên hệ DPO
+            4. Quyền xóa vĩnh viễn tài khoản và liên hệ hỗ trợ bảo mật
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-sm leading-relaxed text-slate-700">
@@ -169,11 +169,11 @@ export default function PrivacyPage(): React.JSX.Element {
               </Link>
             </Button>
             <a
-              href={`mailto:${DOMAIN_TOPOLOGY.supportEmail}?subject=PDPL%20Data%20Request%20-%20CamPass`}
+              href={`mailto:${PUBLIC_SUPPORT_EMAIL}?subject=Yeu%20cau%20bao%20ve%20du%20lieu%20-%20CamPass`}
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 hover:underline"
             >
               <Mail className="h-4 w-4" />
-              Gửi yêu cầu bảo vệ dữ liệu: {DOMAIN_TOPOLOGY.supportEmail}
+              Gửi yêu cầu bảo vệ dữ liệu: {PUBLIC_SUPPORT_EMAIL}
             </a>
           </div>
         </CardContent>

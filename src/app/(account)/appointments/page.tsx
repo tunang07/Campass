@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { asc, eq } from 'drizzle-orm';
 import { redirect } from 'next/navigation';
-import { CalendarCheck, ExternalLink, MapPin } from 'lucide-react';
+import { Calendar, CalendarCheck, ExternalLink, MapPin } from 'lucide-react';
 import {
   CreateAppointmentCard,
   type SuggestedSpotOption,
@@ -18,6 +18,7 @@ import { formatReferencePriceVnd } from '@/lib/utils';
 import { listAppointmentsForUser } from '@/services/appointment.service';
 import { recommendMidpointSafeSpots } from '@/services/metro-midpoint.service';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 
 export default async function AppointmentsPage({
@@ -115,9 +116,9 @@ export default async function AppointmentsPage({
   return (
     <div className="mx-auto max-w-4xl space-y-6 px-4 py-6 sm:px-6">
       <div className="space-y-1">
-        <h1 className="flex items-center gap-2 text-2xl font-extrabold text-slate-900">
-          <CalendarCheck className="h-6 w-6 text-emerald-600" />
-          Quản Lý Lịch Hẹn Xem Đồ Trực Tiếp
+        <h1 className="flex items-center gap-2 text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
+          <CalendarCheck className="h-6 w-6 text-[#047857]" />
+          Quản lý lịch hẹn xem đồ trực tiếp
         </h1>
         <p className="text-xs text-slate-600">
           Số điện thoại liên hệ của đối phương chỉ mở xem sau khi hai bên đã chốt lịch hẹn.
@@ -139,20 +140,27 @@ export default async function AppointmentsPage({
       ) : null}
 
       <div className="space-y-3">
-        <h2 className="text-base font-bold text-slate-900">
-          Danh sách Lịch hẹn của bạn ({myAppointments.length})
+        <h2 className="text-base font-semibold text-slate-900 tabular-nums">
+          Danh sách lịch hẹn của bạn ({myAppointments.length})
         </h2>
 
         {myAppointments.length === 0 ? (
-          <Card>
-            <CardContent className="p-8 text-center text-sm text-slate-500">
-              Bạn chưa có lịch hẹn nào. Hãy chọn món đồ cần xem ở{' '}
-              <Link href="/search" className="font-bold text-emerald-700 underline">
-                trang Tìm kiếm
-              </Link>{' '}
-              để đặt lịch hẹn xem đồ!
-            </CardContent>
-          </Card>
+          <div className="flex flex-col items-center justify-center gap-3.5 rounded-xl border border-slate-200 bg-white px-6 py-12 text-center">
+            <span className="flex h-16 w-16 items-center justify-center rounded-full bg-slate-100 text-slate-500">
+              <Calendar className="h-10 w-10" strokeWidth={1.6} />
+            </span>
+            <div className="max-w-sm space-y-1">
+              <p className="text-base font-semibold text-slate-900">
+                Bạn chưa có lịch hẹn xem đồ nào
+              </p>
+              <p className="text-xs leading-relaxed text-slate-600">
+                Số điện thoại của hai bên chỉ hiển thị sau khi lịch hẹn được chốt.
+              </p>
+            </div>
+            <Button asChild size="default" className="mt-1">
+              <Link href="/search">Tìm đồ quanh trường</Link>
+            </Button>
+          </div>
         ) : (
           myAppointments.map((appt) => (
             <Card key={appt.id} className="transition-colors hover:border-emerald-300">
@@ -206,7 +214,7 @@ export default async function AppointmentsPage({
                         timeStyle: 'short',
                       })}
                     </span>
-                    <span className="font-bold text-emerald-700">
+                    <span className="font-semibold text-[#047857] tabular-nums">
                       • {formatReferencePriceVnd(appt.agreedReferencePriceVnd)}
                     </span>
                   </div>
@@ -214,9 +222,9 @@ export default async function AppointmentsPage({
 
                 <Link
                   href={`/appointments/${appt.id}`}
-                  className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
+                  className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
                 >
-                  <span>Mở chi tiết &amp; Xác nhận</span>
+                  <span>Mở chi tiết và xác nhận</span>
                   <ExternalLink className="h-3.5 w-3.5" />
                 </Link>
               </CardContent>

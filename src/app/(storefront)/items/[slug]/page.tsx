@@ -12,8 +12,16 @@ import { hanoiLandmarks } from '@/db/schema';
 import { evaluateDynamicAgeTier } from '@/lib/age-guard';
 import { getOptionalUser } from '@/lib/dal/auth';
 import { evaluateGiveawayEarlyAccess } from '@/lib/early-access-guard';
-import { HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
-import { formatReferencePriceVnd } from '@/lib/utils';
+import { getCategoryLabel } from '@/lib/constants/categories';
+import {
+  formatLandmarkCardShortName,
+  HANOI_DISTRICT_LABELS,
+} from '@/lib/constants/locations';
+import {
+  formatReferencePriceVnd,
+  formatUsernameHandle,
+  stripGiveawayTitlePrefix,
+} from '@/lib/utils';
 import { recommendMidpointSafeSpots } from '@/services/metro-midpoint.service';
 import {
   getListingDetailBySlug,
@@ -49,15 +57,16 @@ export async function generateMetadata({
     return { title: 'Không tìm thấy tin đăng' };
   }
 
+  const cleanTitle = stripGiveawayTitlePrefix(item.title);
   const priceText = formatReferencePriceVnd(item.priceVnd, item.isGiveaway);
   const districtText = HANOI_DISTRICT_LABELS[item.hanoiDistrict];
 
   return {
-    title: `${item.title} — ${priceText} (${districtText})`,
+    title: `${cleanTitle} — ${priceText} (${districtText})`,
     description: `${item.description.slice(0, 140)} • Điểm hẹn: ${item.landmarkName}.`,
     openGraph: {
-      title: `${item.title} • ${priceText}`,
-      description: `Hẹn xem trực tiếp tại ${item.landmarkShortName} (${districtText}) — @${item.sellerUsername}`,
+      title: `${cleanTitle} • ${priceText}`,
+      description: `Hẹn xem trực tiếp tại ${formatLandmarkCardShortName(item.landmarkShortName)} (${districtText}) — ${formatUsernameHandle(item.sellerUsername)}`,
       type: 'article',
     },
   };
@@ -150,15 +159,21 @@ export default async function ListingDetailPage({
     isMinorSafeSpot: item.landmarkIsMinorSafe,
   };
 
+  const shortCategoryName = getCategoryLabel(
+    item.categorySlug,
+    item.categoryName
+  );
+  const shortLandmarkName = formatLandmarkCardShortName(item.landmarkShortName);
+
   const specRows: Array<{ label: string; value: string }> = [
     {
       label: 'Tình trạng',
       value: CONDITION_LABELS[item.condition] ?? item.condition,
     },
-    { label: 'Danh mục', value: item.categoryName },
+    { label: 'Danh mục', value: shortCategoryName },
     {
       label: 'Khu vực',
-      value: `${item.landmarkShortName}, ${HANOI_DISTRICT_LABELS[item.hanoiDistrict]}`,
+      value: `${shortLandmarkName}, ${HANOI_DISTRICT_LABELS[item.hanoiDistrict]}`,
     },
     { label: 'Đăng lúc', value: formatDateTimeVi(item.createdAt) },
   ];
@@ -199,9 +214,9 @@ export default async function ListingDetailPage({
         <span>/</span>
         <Link
           href={`/search?category=${item.categorySlug}`}
-          className="hover:text-zinc-900 hover:underline"
+          className="hover:text-slate-900 hover:underline"
         >
-          {item.categoryName}
+          {shortCategoryName}
         </Link>
       </nav>
 
@@ -210,10 +225,10 @@ export default async function ListingDetailPage({
         <div className="space-y-5 lg:col-span-7">
           <ListingGallery
             images={item.images}
-            title={item.title}
-            categoryName={item.categoryName}
+            title={stripGiveawayTitlePrefix(item.title)}
+            categoryName={shortCategoryName}
             categorySlug={item.categorySlug}
-            landmarkShortName={item.landmarkShortName}
+            landmarkShortName={shortLandmarkName}
           />
 
           {/* Bảng thông số 2 cột phẳng */}
@@ -288,7 +303,7 @@ export default async function ListingDetailPage({
               Tin đăng khác của {item.sellerFullName}
             </h2>
             <Link
-              href={`/u/${item.sellerUsername}`}
+              href={`/u/${item.sellerUsername.toLowerCase()}`}
               className="text-xs font-medium text-[#047857] hover:underline"
             >
               Xem trang cá nhân →

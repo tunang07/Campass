@@ -10,11 +10,13 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
+import { getCategoryLabel } from '@/lib/constants/categories';
 import {
   HANOI_DISTRICTS,
   HANOI_DISTRICT_LABELS,
+  PRIORITY_HANOI_DISTRICTS,
   type HanoiDistrict,
-} from '@/lib/constants/hanoi';
+} from '@/lib/constants/locations';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 
@@ -50,16 +52,6 @@ const searchParsers = {
   sort: parseAsString.withDefault('newest'),
   cursor: parseAsString.withDefault(''),
 };
-
-const PRIORITY_DISTRICTS: HanoiDistrict[] = [
-  'HAI_BA_TRUNG',
-  'CAU_GIAY',
-  'DONG_DA',
-  'THACH_THAT',
-  'HA_DONG',
-  'THANH_XUAN',
-  'GIA_LAM',
-];
 
 const CONDITION_OPTIONS = [
   { value: 'LIKE_NEW', label: 'Như mới (95%+)' },
@@ -150,10 +142,10 @@ export function FacetedSearchSidebar({
         ) : null}
       </div>
 
-      {/* 1. Khu vực / Quận Hà Nội */}
+      {/* 1. Khu vực Hà Nội (1 nguồn duy nhất, đồng bộ với Header Dropdown & Active Chip — không lặp <select>) */}
       <div className="space-y-2">
-        <p className="text-xs font-semibold text-zinc-900">Khu vực Hà Nội</p>
-        <div className="space-y-1">
+        <p className="text-xs font-semibold text-slate-900">Khu vực Hà Nội</p>
+        <div className="space-y-0.5">
           <button
             type="button"
             onClick={() => patch({ district: '' })}
@@ -161,80 +153,79 @@ export function FacetedSearchSidebar({
               'flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
               !state.district
                 ? 'bg-[#ECFDF5] font-semibold text-[#047857]'
-                : 'text-zinc-700 hover:bg-zinc-100'
+                : 'text-slate-700 hover:bg-slate-100'
             )}
           >
             <span>Toàn Hà Nội</span>
           </button>
-          {PRIORITY_DISTRICTS.map((dist) => {
-            const selected = state.district === dist;
-            const qty = districtCounts[dist] ?? 0;
-            return (
-              <button
-                key={dist}
-                type="button"
-                onClick={() => patch({ district: selected ? '' : dist })}
-                className={cn(
-                  'flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
-                  selected
-                    ? 'bg-[#ECFDF5] font-semibold text-[#047857]'
-                    : 'text-zinc-700 hover:bg-zinc-100'
-                )}
-              >
-                <span className="truncate">{HANOI_DISTRICT_LABELS[dist]}</span>
-                <span className="ml-2 text-[11px] text-zinc-400 tabular-nums">
-                  {qty}
-                </span>
-              </button>
+          {(() => {
+            const visibleDistricts = Array.from(
+              new Set<HanoiDistrict>([
+                ...PRIORITY_HANOI_DISTRICTS,
+                ...HANOI_DISTRICTS.filter(
+                  (d) => (districtCounts[d] ?? 0) > 0 || state.district === d
+                ),
+              ])
             );
-          })}
+            return visibleDistricts.map((dist) => {
+              const selected = state.district === dist;
+              const qty = districtCounts[dist] ?? 0;
+              return (
+                <button
+                  key={dist}
+                  type="button"
+                  onClick={() => patch({ district: selected ? '' : dist })}
+                  className={cn(
+                    'flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
+                    selected
+                      ? 'bg-[#ECFDF5] font-semibold text-[#047857]'
+                      : 'text-slate-700 hover:bg-slate-100',
+                    !selected && qty === 0 && 'opacity-50'
+                  )}
+                >
+                  <span className="truncate">{HANOI_DISTRICT_LABELS[dist]}</span>
+                  <span className="ml-2 shrink-0 text-[11px] text-slate-500 tabular-nums">
+                    {qty}
+                  </span>
+                </button>
+              );
+            });
+          })()}
         </div>
-        <select
-          aria-label="Chọn quận huyện khác tại Hà Nội"
-          value={state.district}
-          onChange={(e) => patch({ district: e.target.value })}
-          className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs text-zinc-700 focus:border-[#047857] focus:outline-none"
-        >
-          <option value="">Tất cả quận / huyện...</option>
-          {HANOI_DISTRICTS.map((dist) => (
-            <option key={dist} value={dist}>
-              {HANOI_DISTRICT_LABELS[dist]}
-            </option>
-          ))}
-        </select>
       </div>
 
-      {/* 2. Danh mục */}
-      <div className="space-y-2 border-t border-zinc-200 pt-4">
-        <p className="text-xs font-semibold text-zinc-900">Danh mục</p>
-        <div className="space-y-1">
+      {/* 2. Danh mục (nhãn ngắn <= 22 ký tự từ SSOT, không cắt cụt ...) */}
+      <div className="space-y-2 border-t border-slate-200 pt-4">
+        <p className="text-xs font-semibold text-slate-900">Danh mục</p>
+        <div className="space-y-0.5">
           <button
             type="button"
             onClick={() => patch({ category: '' })}
             className={cn(
-              'block w-full truncate rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
+              'block w-full rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
               !state.category
                 ? 'bg-[#ECFDF5] font-semibold text-[#047857]'
-                : 'text-zinc-700 hover:bg-zinc-100'
+                : 'text-slate-700 hover:bg-slate-100'
             )}
           >
             Tất cả danh mục
           </button>
           {categories.map((cat) => {
             const selected = state.category === cat.slug;
+            const shortLabel = getCategoryLabel(cat.slug, cat.name);
             return (
               <button
                 key={cat.slug}
                 type="button"
                 onClick={() => patch({ category: selected ? '' : cat.slug })}
                 className={cn(
-                  'block w-full truncate rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
+                  'block w-full rounded-md px-2 py-1.5 text-left text-xs leading-5 transition-colors cursor-pointer',
                   selected
                     ? 'bg-[#ECFDF5] font-semibold text-[#047857]'
-                    : 'text-zinc-700 hover:bg-zinc-100'
+                    : 'text-slate-700 hover:bg-slate-100'
                 )}
               >
-                {cat.name}
+                {shortLabel}
               </button>
             );
           })}
@@ -516,7 +507,10 @@ export function MobileSearchFilterBar({
           )}
         >
           {state.category
-            ? categories.find((c) => c.slug === state.category)?.name ?? 'Danh mục'
+            ? getCategoryLabel(
+                state.category,
+                categories.find((c) => c.slug === state.category)?.name
+              )
             : 'Danh mục'}
         </button>
 
@@ -656,7 +650,7 @@ export function MobileSearchFilterBar({
                   <option value="">Tất cả danh mục</option>
                   {categories.map((cat) => (
                     <option key={cat.slug} value={cat.slug}>
-                      {cat.name}
+                      {getCategoryLabel(cat.slug, cat.name)}
                     </option>
                   ))}
                 </select>
@@ -878,8 +872,10 @@ export function SearchResultsHeaderBar({
     });
   }
   if (state.category) {
-    const catName =
-      categories.find((c) => c.slug === state.category)?.name ?? state.category;
+    const catName = getCategoryLabel(
+      state.category,
+      categories.find((c) => c.slug === state.category)?.name
+    );
     activeTags.push({
       key: 'category',
       label: catName,
@@ -926,21 +922,21 @@ export function SearchResultsHeaderBar({
   }
 
   return (
-    <div className="space-y-2.5">
+    <div className="scroll-mt-[calc(var(--header-height)+16px)] space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-zinc-600 tabular-nums">
-          Hiển thị <strong className="text-zinc-900">{resultCount}</strong> kết
+        <p className="text-xs text-slate-600 tabular-nums">
+          Hiển thị <strong className="text-slate-900">{resultCount}</strong> kết
           quả phù hợp
         </p>
         <div className="hidden items-center gap-2 lg:flex">
-          <label htmlFor="desktop-search-sort" className="text-xs text-zinc-500">
+          <label htmlFor="desktop-search-sort" className="text-xs text-slate-600">
             Sắp xếp:
           </label>
           <select
             id="desktop-search-sort"
             value={state.sort}
             onChange={(e) => void setState({ sort: e.target.value, cursor: '' })}
-            className="h-9 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-800 focus:border-[#047857] focus:outline-none"
+            className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800 focus:border-[#047857] focus:outline-none"
           >
             {SORT_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>

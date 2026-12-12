@@ -71,7 +71,7 @@ export function CreateBundleForm({
     return (
       <Button type="button" variant="urgency" onClick={() => setOpen(true)}>
         <PackagePlus className="h-4 w-4" />
-        Tạo Combo dọn phòng (3–15 món)
+        Tạo combo dọn phòng (3–15 món)
       </Button>
     );
   }
@@ -94,7 +94,7 @@ export function CreateBundleForm({
         return;
       }
 
-      toast.success('Đã tạo link Combo Chuyển Trọ thành công!');
+      toast.success('Đã tạo link combo dọn phòng thành công');
       router.push(`/bundles/${res.data.slug}`);
       router.refresh();
     });
@@ -110,7 +110,7 @@ export function CreateBundleForm({
         <Badge variant="urgency" className="w-fit">
           Gom đồ nhanh trước hạn trả phòng
         </Badge>
-        <CardTitle className="mt-1">Tạo Combo dọn phòng / ra trường</CardTitle>
+        <CardTitle className="mt-1">Tạo combo dọn phòng và ra trường</CardTitle>
         <CardDescription>
           Gom từ 3 đến 15 món đồ đang mở của bạn vào 1 link duy nhất có đồng hồ đếm ngược ngày trả
           phòng để dán lên nhóm Facebook / Zalo trường.
@@ -123,20 +123,20 @@ export function CreateBundleForm({
               Bạn hiện có {myActiveListings.length}/3 món đang mở để gom vào Combo.
             </p>
             <p className="leading-relaxed">
-              Hãy đăng thêm ít nhất {3 - myActiveListings.length} món đồ nữa (mỗi món chỉ mất chưa
-              đến 45 giây), sau đó quay lại chọn 1 chạm để tạo trang Combo dọn phòng!
+              Hãy đăng thêm ít nhất {3 - myActiveListings.length} món đồ nữa, sau đó quay lại chọn
+              để tạo trang combo dọn phòng.
             </p>
             <Button asChild size="sm">
               <Link href="/sell">
                 <PlusCircle className="h-4 w-4" />
-                Đăng thêm món đồ ngay (&lt; 45s)
+                Đăng thêm món đồ ngay
               </Link>
             </Button>
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-5">
             <div className="space-y-1.5">
-              <Label htmlFor="bd-title">Tiêu đề Combo Chuyển Trọ</Label>
+              <Label htmlFor="bd-title">Tiêu đề combo dọn phòng</Label>
               <Input
                 id="bd-title"
                 required
@@ -268,7 +268,7 @@ export function CreateBundleForm({
                 disabled={isPending || selectedIds.length < 3}
               >
                 <PackagePlus className="h-4 w-4" />
-                Xuất bản link Combo Chuyển Trọ
+                Xuất bản link combo dọn phòng
               </Button>
               {!defaultOpen ? (
                 <Button

@@ -22,7 +22,13 @@ import {
 import { toggleBundleItemPassedAction } from '@/actions/bundle.actions';
 import type { ListingImageItem } from '@/db/schema';
 import { getOptimizedImageKitUrl } from '@/lib/imagekit-url';
-import { cn, formatReferencePriceVnd, getInitials } from '@/lib/utils';
+import {
+  cn,
+  formatReferencePriceVnd,
+  formatUsernameHandle,
+  getInitials,
+  stripGiveawayTitlePrefix,
+} from '@/lib/utils';
 import { MoveOutCountdown } from '@/components/bundles/MoveOutCountdown';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
@@ -265,7 +271,7 @@ export function BundleDetailInteractive({
             >
               <motion.div
                 initial={false}
-                animate={{ width: `${Math.max(progressPercent, passedCount > 0 ? 8 : 3)}%` }}
+                animate={{ width: `${passedCount > 0 ? Math.max(progressPercent, 8) : 0}%` }}
                 transition={{ type: 'spring', stiffness: 260, damping: 28 }}
                 className="h-full rounded-full bg-gradient-to-r from-[#059669] to-[#10B981]"
               />
@@ -275,7 +281,7 @@ export function BundleDetailInteractive({
           {/* Thông tin Chủ phòng + Thanh hành động 1 chạm */}
           <div className="flex flex-col justify-between gap-4 border-t border-slate-100 pt-4 sm:flex-row sm:items-center">
             <Link
-              href={`/u/${seller.username}`}
+              href={`/u/${seller.username.toLowerCase()}`}
               className="group flex items-center gap-3"
             >
               <Avatar className="h-11 w-11">
@@ -296,8 +302,8 @@ export function BundleDetailInteractive({
                     </Badge>
                   ) : null}
                 </div>
-                <p className="text-xs text-slate-500">
-                  @{seller.username} • Uy tín {seller.trustScore} • Đã pass{' '}
+                <p className="text-xs text-slate-600 tabular-nums">
+                  {formatUsernameHandle(seller.username)} • Uy tín {seller.trustScore} • Đã pass{' '}
                   {seller.completedPasses} món
                 </p>
               </div>
@@ -481,21 +487,21 @@ export function BundleDetailInteractive({
                               : 'text-slate-900 hover:text-[#047857]'
                           )}
                         >
-                          {item.title}
+                          {stripGiveawayTitlePrefix(item.title)}
                         </Link>
 
                         <p
                           className={cn(
                             'text-[15px] font-bold tabular-nums',
                             isCrossedOut
-                              ? 'text-slate-400 line-through'
+                              ? 'text-slate-500 line-through'
                               : item.isGiveaway
                                 ? 'text-[#059669]'
                                 : 'text-slate-900'
                           )}
                         >
                           {item.isGiveaway
-                            ? 'Tặng miễn phí 0đ'
+                            ? '0đ • Tặng'
                             : formatReferencePriceVnd(item.priceVnd)}
                         </p>
                       </div>

@@ -11,8 +11,11 @@ import {
 import { getTrustPassportByUsername } from '@/actions/review.actions';
 import { MoveOutCountdown } from '@/components/bundles/MoveOutCountdown';
 import { ListingCard } from '@/components/listings/ListingCard';
-import { HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
-import { getInitials } from '@/lib/utils';
+import {
+  formatLandmarkCardShortName,
+  HANOI_DISTRICT_LABELS,
+} from '@/lib/constants/locations';
+import { formatUsernameHandle, getInitials } from '@/lib/utils';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -29,7 +32,7 @@ export async function generateMetadata({
   }
 
   return {
-    title: `${passport.fullName} (@${passport.username}) — Hồ sơ uy tín`,
+    title: `${passport.fullName} (${formatUsernameHandle(passport.username)}) — Hồ sơ uy tín`,
     description: `Đã pass ${passport.completedPassesCount} món • Đánh giá ${passport.averageRating}/5.0 tại ${HANOI_DISTRICT_LABELS[passport.hanoiDistrict]}.`,
   };
 }
@@ -82,13 +85,15 @@ export default async function SellerProfilePage({
                 ) : null}
               </div>
 
-              <p className="text-xs text-zinc-500">@{passport.username}</p>
+              <p className="text-xs text-slate-500">
+                {formatUsernameHandle(passport.username)}
+              </p>
 
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-xs text-zinc-600">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-xs text-slate-600">
                 <span className="inline-flex items-center gap-1">
-                  <MapPin className="h-3.5 w-3.5 text-zinc-400" />
+                  <MapPin className="h-3.5 w-3.5 text-slate-400" />
                   {passport.landmarkShortName
-                    ? `${passport.landmarkShortName} • `
+                    ? `${formatLandmarkCardShortName(passport.landmarkShortName)} • `
                     : ''}
                   {HANOI_DISTRICT_LABELS[passport.hanoiDistrict]}
                 </span>
@@ -213,10 +218,10 @@ export default async function SellerProfilePage({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <Link
-                      href={`/u/${rev.reviewerUsername}`}
-                      className="font-semibold text-zinc-900 hover:text-[#047857] hover:underline"
+                      href={`/u/${rev.reviewerUsername.toLowerCase()}`}
+                      className="font-semibold text-slate-900 hover:text-[#047857] hover:underline"
                     >
-                      {rev.reviewerFullName} (@{rev.reviewerUsername})
+                      {rev.reviewerFullName} ({formatUsernameHandle(rev.reviewerUsername)})
                     </Link>
                     <div className="flex items-center gap-2">
                       <span className="font-semibold text-amber-500">

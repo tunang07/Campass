@@ -24,8 +24,8 @@ import {
   meetupAppointments,
 } from '@/db/schema';
 import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
-import { HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
-import { getInitials } from '@/lib/utils';
+import { HANOI_DISTRICT_LABELS } from '@/lib/constants/locations';
+import { formatUsernameHandle, getInitials } from '@/lib/utils';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -107,10 +107,10 @@ export default async function DashboardHubPage(): Promise<React.JSX.Element> {
                   </Badge>
                 ) : null}
               </div>
-              <p className="mt-0.5 flex items-center gap-1 text-xs text-zinc-500">
-                <span>@{profile.username}</span>
+              <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-600">
+                <span>{formatUsernameHandle(profile.username)}</span>
                 <span>•</span>
-                <MapPin className="h-3 w-3 text-zinc-400" />
+                <MapPin className="h-3 w-3 text-slate-400" />
                 <span>{HANOI_DISTRICT_LABELS[profile.hanoiDistrict]}</span>
               </p>
             </div>
@@ -118,8 +118,8 @@ export default async function DashboardHubPage(): Promise<React.JSX.Element> {
 
           <div className="flex flex-wrap gap-2">
             <Button asChild variant="outline" size="sm">
-              <Link href={`/u/${profile.username}`}>
-                <User className="h-4 w-4 text-zinc-600" />
+              <Link href={`/u/${profile.username.toLowerCase()}`}>
+                <User className="h-4 w-4 text-slate-600" />
                 Hồ sơ công khai
               </Link>
             </Button>
@@ -159,7 +159,7 @@ export default async function DashboardHubPage(): Promise<React.JSX.Element> {
               <PackageOpen className="h-5 w-5" />
             </span>
             <div>
-              <p className="text-sm font-semibold text-zinc-900">Quản lý tin đăng</p>
+              <p className="text-sm font-semibold text-slate-900">Tin đăng của tôi</p>
               <p className="text-xs text-zinc-500 tabular-nums">
                 {activeListingsCount} tin đang hiển thị
               </p>
@@ -231,8 +231,8 @@ export default async function DashboardHubPage(): Promise<React.JSX.Element> {
               <Bookmark className="h-5 w-5" />
             </span>
             <div>
-              <p className="text-sm font-semibold text-zinc-900">
-                Săn giáo trình theo kỳ
+              <p className="text-sm font-semibold text-slate-900">
+                Săn giáo trình
               </p>
               <p className="text-xs text-zinc-500">
                 Theo dõi mã học phần và tài liệu cần tìm
@@ -251,8 +251,8 @@ export default async function DashboardHubPage(): Promise<React.JSX.Element> {
               <Coins className="h-5 w-5" />
             </span>
             <div>
-              <p className="text-sm font-semibold text-zinc-900">
-                Ví điểm uy tín CamCoin
+              <p className="text-sm font-semibold text-slate-900">
+                Ví CamCoin
               </p>
               <p className="text-xs text-zinc-500 tabular-nums">
                 {profile.camcoinBalance} khả dụng • Đẩy tin 24h &amp; lịch sử điểm
@@ -271,8 +271,8 @@ export default async function DashboardHubPage(): Promise<React.JSX.Element> {
               <Settings className="h-5 w-5" />
             </span>
             <div>
-              <p className="text-sm font-semibold text-zinc-900">
-                Hồ sơ, SĐT &amp; Bảo mật
+              <p className="text-sm font-semibold text-slate-900">
+                Hồ sơ &amp; Bảo mật
               </p>
               <p className="text-xs text-zinc-500">
                 Cập nhật khu vực, thông tin liên hệ và quyền xóa tài khoản

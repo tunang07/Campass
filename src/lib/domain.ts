@@ -15,8 +15,14 @@ export const DOMAIN_TOPOLOGY = {
   transactionalSenderEmail: 'noreply@doantunanghy.dpdns.org',
   transactionalSenderName: 'CamPass Cong Dong Sinh Vien Ha Noi',
   supportEmail: 'support@doantunanghy.dpdns.org',
+  /** Email hỗ trợ thương hiệu hiển thị trên mặt tiền UI (Footer, trang lỗi, chính sách) */
+  brandSupportEmail: 'hotro@campass.vn',
   timezone: 'Asia/Ho_Chi_Minh',
 } as const;
+
+export const PUBLIC_SUPPORT_EMAIL: string =
+  process.env.NEXT_PUBLIC_BRAND_SUPPORT_EMAIL?.trim() ||
+  DOMAIN_TOPOLOGY.brandSupportEmail;
 
 export function isTrustedCamPassOrigin(originUrl: string): boolean {
   try {

@@ -130,9 +130,9 @@ export function WishlistManager({
       <>
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <BookMarked className="h-5 w-5 text-emerald-600" />
-            Wishlist Săn Giáo Trình & Đồ Trọ Tự Động
+          <CardTitle className="flex items-center gap-2 text-base font-semibold">
+            <BookMarked className="h-5 w-5 text-[#047857]" />
+            Báo tin săn giáo trình và đồ trọ tự động
           </CardTitle>
           <CardDescription>
             Nhận email thông báo tự động ngay khi có sinh viên tại Hà Nội đăng đúng mã học phần
@@ -203,7 +203,7 @@ export function WishlistManager({
             <div className="sm:col-span-12">
               <Button type="submit" disabled={isPending}>
                 <BellPlus className="h-4 w-4" />
-                Đăng ký Nhận Báo Tin Tự Động
+                Đăng ký nhận báo tin tự động
               </Button>
             </div>
           </form>
@@ -211,8 +211,8 @@ export function WishlistManager({
       </Card>
 
       <div className="space-y-2.5">
-        <h2 className="text-sm font-bold text-slate-900">
-          Wishlist đang bật ({items.length})
+        <h2 className="text-sm font-semibold text-slate-900 tabular-nums">
+          Theo dõi đang bật ({items.length})
         </h2>
         {items.map((w) => (
           <Card key={w.id}>

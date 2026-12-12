@@ -82,10 +82,12 @@ export function LoginForm({
             toast.error(res.message);
             return;
           }
-          toast.success('Đã tạo phiên đăng nhập');
-          router.push(
-            res.data.redirectTo === '/onboarding' ? '/onboarding' : nextPath
-          );
+          if (res.data.redirectTo === '/onboarding') {
+            router.push('/onboarding');
+          } else {
+            toast.success('Đăng nhập thành công');
+            router.push(nextPath);
+          }
           router.refresh();
         });
         return;
@@ -219,7 +221,7 @@ export function LoginForm({
               Đăng nhập CamPass
             </h1>
             <p className="text-xs leading-relaxed text-slate-600">
-              Mất chưa tới 12 giây để nhắn tin, đặt lịch hẹn xem đồ và tạo Combo chuyển trọ.
+              Đăng nhập để nhắn tin, đặt lịch hẹn xem đồ và tạo combo dọn phòng.
             </p>
           </div>
 
@@ -265,7 +267,7 @@ export function LoginForm({
 
           <form onSubmit={handleSupabaseEmailAuth} className="space-y-3.5">
             <div className="space-y-1.5">
-              <Label htmlFor="login-email">Địa chỉ Email</Label>
+              <Label htmlFor="login-email">Địa chỉ email</Label>
               <Input
                 id="login-email"
                 type="email"
@@ -298,8 +300,8 @@ export function LoginForm({
               {supabaseConfigured
                 ? isSignUp
                   ? 'Tạo tài khoản mới'
-                  : 'Tiếp tục bằng Email'
-                : 'Tiếp tục bằng Email'}
+                  : 'Tiếp tục bằng email'
+                : 'Tiếp tục bằng email'}
             </Button>
 
             {supabaseConfigured ? (

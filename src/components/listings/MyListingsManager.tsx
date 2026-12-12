@@ -5,7 +5,6 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import {
-  ArrowLeft,
   Clock,
   Coins,
   ExternalLink,
@@ -98,7 +97,7 @@ export function MyListingsManager({
         return;
       }
       toast.success(
-        `Đã gỡ tin đăng và dọn sạch ${res.data.removedImages} file ảnh gốc trên ImageKit`
+        `Đã gỡ tin đăng và xóa ${res.data.removedImages} ảnh đi kèm`
       );
       router.refresh();
     });
@@ -134,28 +133,20 @@ export function MyListingsManager({
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-zinc-900">
-            Quản lý tin đăng ({items.length})
+          <h1 className="text-xl font-bold tracking-tight text-slate-900 tabular-nums">
+            Tin đăng của tôi ({items.length})
           </h1>
-          <p className="text-xs text-zinc-500">
-            Theo dõi trạng thái tin, đẩy tin 24h bằng CamCoin (cooldown 24h) hoặc gỡ tin khi xong.
+          <p className="text-xs text-slate-600">
+            Theo dõi trạng thái tin, đẩy tin ưu tiên 24 giờ bằng CamCoin hoặc gỡ tin khi hoàn tất.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Button asChild variant="outline" size="sm">
-            <Link href="/dashboard">
-              <ArrowLeft className="h-4 w-4" />
-              Tổng quan
-            </Link>
-          </Button>
-          <Button asChild size="sm">
-            <Link href="/sell">
-              <PlusCircle className="h-4 w-4" />
-              Đăng tin mới
-            </Link>
-          </Button>
-        </div>
+        <Button asChild size="sm">
+          <Link href="/sell">
+            <PlusCircle className="h-4 w-4" />
+            Đăng tin mới
+          </Link>
+        </Button>
       </div>
 
       {/* Thanh Ví CamCoin nối trực tiếp Sổ cái Bất biến */}
@@ -225,7 +216,7 @@ export function MyListingsManager({
             </p>
             {items.length === 0 ? (
               <Button asChild size="sm">
-                <Link href="/sell">Đăng món đồ đầu tiên trong 15 giây</Link>
+                <Link href="/sell">Đăng món đồ đầu tiên</Link>
               </Button>
             ) : null}
           </CardContent>
@@ -326,7 +317,7 @@ export function MyListingsManager({
                           className="text-emerald-700"
                         >
                           <Clock className="h-3.5 w-3.5" />
-                          Đang cooldown 24h
+                          Đang đẩy tin (24 giờ)
                         </Button>
                       ) : (
                         <Button

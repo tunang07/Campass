@@ -26,10 +26,14 @@ import { evaluateDynamicAgeTier } from '@/lib/age-guard';
 import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
 import { getEnv } from '@/lib/env';
 import { getOptimizedImageKitUrl } from '@/lib/imagekit-url';
-import { cn, formatReferencePriceVnd } from '@/lib/utils';
+import {
+  cn,
+  formatReferencePriceVnd,
+  formatUsernameHandle,
+  stripGiveawayTitlePrefix,
+} from '@/lib/utils';
 import { ONE_TAP_HANDOVER_MAX_PRICE_VND } from '@/services/appointment.service';
 import { recommendMidpointSafeSpots } from '@/services/metro-midpoint.service';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 
 function sanitizeMetadataForProps(
@@ -52,6 +56,30 @@ function sanitizeMetadataForProps(
   if (typeof raw.stakeCamCoinRequested === 'boolean')
     out.stakeCamCoinRequested = raw.stakeCamCoinRequested;
   return Object.keys(out).length > 0 ? out : null;
+}
+
+function formatConversationTimeVi(date: Date): string {
+  const nowMs = Date.now();
+  const diffSec = Math.max(0, Math.floor((nowMs - date.getTime()) / 1000));
+  if (diffSec < 60) return 'Vừa xong';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}p`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) {
+    return new Intl.DateTimeFormat('vi-VN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      timeZone: 'Asia/Ho_Chi_Minh',
+    }).format(date);
+  }
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays < 7) return `${diffDays} ngày`;
+  return new Intl.DateTimeFormat('vi-VN', {
+    day: '2-digit',
+    month: '2-digit',
+    timeZone: 'Asia/Ho_Chi_Minh',
+  }).format(date);
 }
 
 export default async function MessagesPage({
@@ -122,10 +150,58 @@ export default async function MessagesPage({
     )
     .orderBy(desc(conversations.lastMessageAt));
 
+  // Tải tên đối phương và tin nhắn gần nhất cho toàn bộ danh sách hội thoại cột trái
+  const convIds = myConvs.map((c) => c.id);
+  const counterpartyIds = Array.from(
+    new Set(
+      myConvs.map((c) => (c.buyerId === profile.id ? c.sellerId : c.buyerId))
+    )
+  );
+
+  const [counterpartyRows, allConvLatestMsgs] =
+    convIds.length > 0
+      ? await Promise.all([
+          db
+            .select({
+              id: users.id,
+              fullName: users.fullName,
+              username: users.username,
+            })
+            .from(users)
+            .where(inArray(users.id, counterpartyIds)),
+          db
+            .select({
+              conversationId: messages.conversationId,
+              senderId: messages.senderId,
+              content: messages.content,
+              createdAt: messages.createdAt,
+            })
+            .from(messages)
+            .where(inArray(messages.conversationId, convIds))
+            .orderBy(desc(messages.createdAt)),
+        ])
+      : [[], []];
+
+  const counterpartyById = new Map(counterpartyRows.map((u) => [u.id, u]));
+  const latestMessageByConvId = new Map<
+    string,
+    { senderId: string; content: string; createdAt: Date }
+  >();
+  for (const m of allConvLatestMsgs) {
+    if (!latestMessageByConvId.has(m.conversationId)) {
+      latestMessageByConvId.set(m.conversationId, {
+        senderId: m.senderId,
+        content: m.content,
+        createdAt: m.createdAt,
+      });
+    }
+  }
+
   const selectedConv =
     myConvs.find((c) => c.id === activeConversationId) ?? myConvs[0] ?? null;
 
-  let counterpartyName = 'Thành viên CamPass';
+  let counterpartyFullName = 'Thành viên CamPass';
+  let counterpartyHandle = '';
   let initialMessages: ChatMessageDto[] = [];
   let activeAppointment: ChatActiveAppointmentDto | null = null;
   let sellerSpot: SafeSpotChoice | null = null;
@@ -192,7 +268,8 @@ export default async function MessagesPage({
 
     const cp = cpRows[0];
     if (cp) {
-      counterpartyName = `${cp.fullName} (@${cp.username})`;
+      counterpartyFullName = cp.fullName;
+      counterpartyHandle = formatUsernameHandle(cp.username);
       if (evaluateDynamicAgeTier(cp.dateOfBirth) === 'MINOR_16_17') {
         involvesMinor1617 = true;
       }
@@ -209,7 +286,10 @@ export default async function MessagesPage({
         safeSpotHint: listingLm.safeSpotHint,
         isMinorSafeSpot: listingLm.isMinorSafeSpot,
       };
-      if (profile.primaryLandmarkId && profile.primaryLandmarkId !== listingLm.id) {
+      if (
+        profile.primaryLandmarkId &&
+        profile.primaryLandmarkId !== listingLm.id
+      ) {
         const buyerLm = allLandmarks.find(
           (lm) => lm.id === profile.primaryLandmarkId
         );
@@ -294,7 +374,12 @@ export default async function MessagesPage({
   return (
     <div
       data-shell="messages-workspace"
-      className="flex h-[calc(100dvh-60px)] w-full flex-col overflow-hidden bg-white lg:bg-[#F8F9FA]"
+      className={cn(
+        'flex w-full flex-col overflow-hidden bg-white md:h-[calc(100dvh-var(--header-height))] md:bg-[#F8F9FA]',
+        showChatOnMobile
+          ? 'h-dvh'
+          : 'h-[calc(100dvh-var(--header-height))]'
+      )}
     >
       {earlyAccessBlockedMessage ? (
         <div className="mx-auto w-full max-w-6xl px-3.5 pt-3 sm:px-6">
@@ -302,8 +387,8 @@ export default async function MessagesPage({
             <div className="flex items-start gap-2.5">
               <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
               <div className="space-y-0.5">
-                <p className="font-bold">
-                  Cổng ưu tiên 15 phút tin tặng 0đ (Chống gom đồ bán lại)
+                <p className="font-semibold">
+                  Ưu tiên 15 phút đầu cho sinh viên .edu.vn
                 </p>
                 <p className="leading-relaxed">{earlyAccessBlockedMessage}</p>
               </div>
@@ -318,87 +403,108 @@ export default async function MessagesPage({
         </div>
       ) : null}
 
-      <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 lg:gap-4 lg:px-6 lg:py-4">
-        {/* Cột trái: Danh sách hội thoại (ẩn trên < lg khi đã mở phòng chat) */}
+      <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 md:gap-4 md:px-6 md:py-4">
+        {/* Cột trái: Danh sách hội thoại với đầy đủ 4 tín hiệu thực tế */}
         <aside
           className={cn(
-            'min-h-0 flex-col border-zinc-200 bg-white lg:flex lg:w-[340px] lg:shrink-0 lg:rounded-xl lg:border',
+            'min-h-0 flex-col border-slate-200 bg-white md:flex md:w-[320px] md:shrink-0 md:rounded-xl md:border lg:w-[340px]',
             showChatOnMobile ? 'hidden' : 'flex w-full flex-1'
           )}
         >
-          <div className="flex shrink-0 items-center justify-between border-b border-zinc-200 px-4 py-3">
-            <h1 className="flex items-center gap-2 text-base font-bold tracking-tight text-zinc-900">
+          <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-4 py-3">
+            <h1 className="flex items-center gap-2 text-base font-semibold tracking-tight text-slate-900 tabular-nums">
               <MessageSquare className="h-4.5 w-4.5 text-[#047857]" />
               Tin nhắn ({myConvs.length})
             </h1>
             <Link
               href="/appointments"
-              className="text-xs font-semibold text-[#047857] hover:underline"
+              className="text-xs font-medium text-[#047857] hover:underline"
             >
               Lịch hẹn →
             </Link>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))]">
+          <div className="min-h-0 flex-1 overflow-y-auto p-2.5 pb-[calc(1rem+env(safe-area-inset-bottom,0px))]">
             {myConvs.length === 0 ? (
-              <div className="space-y-3 rounded-xl border border-zinc-200 bg-[#F8F9FA] p-6 text-center">
-                <p className="text-sm font-bold text-zinc-900">
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-6 text-center">
+                <p className="text-sm font-semibold text-slate-900">
                   Bạn chưa có cuộc trò chuyện nào
                 </p>
-                <p className="text-xs leading-relaxed text-zinc-600">
-                  Chọn một món đồ quanh trường để nhắn hỏi hiện trạng và hẹn gặp trực tiếp 0đ trung
-                  gian.
+                <p className="text-xs leading-relaxed text-slate-600">
+                  Chọn một món đồ quanh trường để nhắn hỏi hiện trạng và hẹn gặp trực tiếp.
                 </p>
                 <Button asChild size="sm">
                   <Link href="/">Khám phá bảng tin Hà Nội</Link>
                 </Button>
               </div>
             ) : (
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 {myConvs.map((conv) => {
                   const active = conv.id === selectedConv?.id;
                   const thumb = conv.listingImages[0]?.url
                     ? getOptimizedImageKitUrl(conv.listingImages[0].url, 'thumb')
                     : null;
+                  const cpId =
+                    conv.buyerId === profile.id ? conv.sellerId : conv.buyerId;
+                  const cpUser = counterpartyById.get(cpId);
+                  const latestMsg = latestMessageByConvId.get(conv.id);
+                  const timeLabel = formatConversationTimeVi(
+                    latestMsg?.createdAt ?? conv.lastMessageAt
+                  );
+                  const cleanTitle = stripGiveawayTitlePrefix(conv.listingTitle);
+                  const compactPrice =
+                    conv.listingGiveaway || conv.listingPrice <= 0
+                      ? '0đ • Tặng'
+                      : formatReferencePriceVnd(conv.listingPrice, false);
+                  const previewLine = latestMsg
+                    ? `${latestMsg.senderId === profile.id ? 'Bạn: ' : ''}${latestMsg.content}`
+                    : 'Chưa có tin nhắn';
+
                   return (
                     <Link
                       key={conv.id}
                       href={`/messages?c=${conv.id}`}
                       className={cn(
-                        'flex items-center gap-3 rounded-xl border p-3 transition-colors',
+                        'flex items-center gap-3 rounded-xl border p-2.5 transition-colors',
                         active
                           ? 'border-[#047857] bg-[#ECFDF5]/70'
-                          : 'border-zinc-200 bg-white hover:border-zinc-300 hover:bg-zinc-50'
+                          : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
                       )}
                     >
-                      <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-[#F4F4F5]">
+                      <div className="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-slate-100">
                         {thumb ? (
                           <img
                             src={thumb}
-                            alt={conv.listingTitle}
+                            alt={cleanTitle}
                             className="h-full w-full object-cover"
                           />
                         ) : (
-                          <div className="flex h-full w-full items-center justify-center text-zinc-400">
+                          <div className="flex h-full w-full items-center justify-center text-slate-400">
                             <PackageOpen className="h-5 w-5" />
                           </div>
                         )}
                       </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="line-clamp-1 text-sm font-semibold text-zinc-900">
-                          {conv.listingTitle}
-                        </p>
-                        <div className="mt-1 flex items-center justify-between gap-2 text-[11px]">
-                          <span className="font-bold text-[#047857] tabular-nums">
-                            {formatReferencePriceVnd(
-                              conv.listingPrice,
-                              conv.listingGiveaway
-                            )}
+
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        {/* Hàng 1: Tên đối phương + Mốc thời gian tin nhắn cuối */}
+                        <div className="flex items-baseline justify-between gap-2">
+                          <p className="truncate text-sm font-semibold text-slate-900">
+                            {cpUser?.fullName ?? 'Thành viên CamPass'}
+                          </p>
+                          <span className="shrink-0 text-xs text-slate-500 tabular-nums">
+                            {timeLabel}
                           </span>
-                          <Badge variant="neutral" className="px-2 py-0 text-[10px]">
-                            {conv.buyerId === profile.id ? 'Đi xem' : 'Người pass'}
-                          </Badge>
                         </div>
+
+                        {/* Hàng 2: Tên món đồ + giá rút gọn */}
+                        <p className="truncate text-xs font-medium text-emerald-700 tabular-nums">
+                          {cleanTitle} • {compactPrice}
+                        </p>
+
+                        {/* Hàng 3: Preview 1 dòng tin nhắn gần nhất */}
+                        <p className="truncate text-xs text-slate-500">
+                          {previewLine}
+                        </p>
                       </div>
                     </Link>
                   );
@@ -408,23 +514,24 @@ export default async function MessagesPage({
           </div>
         </aside>
 
-        {/* Cột phải: Phòng chat Realtime Virtualized (ẩn trên < lg khi đang xem danh sách) */}
+        {/* Cột phải: Phòng chat Realtime */}
         <section
           className={cn(
             'min-h-0 flex-1 flex-col',
-            showChatOnMobile ? 'flex' : 'hidden lg:flex'
+            showChatOnMobile ? 'flex' : 'hidden md:flex'
           )}
         >
           {selectedConv ? (
             <RealtimeChatRoom
               conversationId={selectedConv.id}
               currentUserId={profile.id}
-              counterpartyName={counterpartyName}
+              counterpartyFullName={counterpartyFullName}
+              counterpartyHandle={counterpartyHandle}
               viewerIsBuyer={selectedConv.buyerId === profile.id}
               listing={{
                 id: selectedConv.listingId,
                 slug: selectedConv.listingSlug,
-                title: selectedConv.listingTitle,
+                title: stripGiveawayTitlePrefix(selectedConv.listingTitle),
                 priceVnd: selectedConv.listingPrice,
                 isGiveaway: selectedConv.listingGiveaway,
                 status: selectedConv.listingStatus,
@@ -439,8 +546,8 @@ export default async function MessagesPage({
               initialDraft={params.draft ?? ''}
             />
           ) : (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white p-10 text-center text-sm text-zinc-500">
-              <MessageSquare className="h-8 w-8 text-zinc-300" />
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
+              <MessageSquare className="h-8 w-8 text-slate-300" />
               <p>Chọn một cuộc trò chuyện để nhắn tin trực tiếp.</p>
             </div>
           )}

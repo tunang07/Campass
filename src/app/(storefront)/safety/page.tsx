@@ -4,10 +4,10 @@ import { ShieldCheck, TrainFront, Clock, AlertOctagon, MapPin, Mail } from 'luci
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { DOMAIN_TOPOLOGY } from '@/lib/domain';
+import { PUBLIC_SUPPORT_EMAIL } from '@/lib/domain';
 
 export const metadata: Metadata = {
-  title: 'Cẩm Nang Hẹn Gặp An Toàn Học Đường Hà Nội',
+  title: 'Hướng dẫn gặp mặt an toàn tại Hà Nội',
   description:
     'Hướng dẫn chọn điểm hẹn công cộng an toàn quanh các trường ĐH/THPT, Ga Metro 2A Cát Linh – Hà Đông, Metro 3 Nhổn – Cầu Giấy và quy tắc phòng chống lừa đảo cọc tiền.',
 };
@@ -16,9 +16,9 @@ export default function SafetyPage(): React.JSX.Element {
   return (
     <div className="mx-auto max-w-4xl space-y-6 px-4 py-8 sm:px-6">
       <div className="space-y-2">
-        <Badge variant="metro">An toàn Học đường Hà Nội • CamPass v4.1</Badge>
-        <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
-          Cẩm Nang Hẹn Gặp Xem Đồ An Toàn Tại TP. Hà Nội
+        <Badge variant="metro">An toàn học đường Hà Nội</Badge>
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+          Hướng dẫn gặp mặt xem đồ an toàn tại Hà Nội
         </h1>
         <p className="text-sm leading-relaxed text-slate-600">
           CamPass là <strong>Bảng tin Cộng đồng Sinh viên Phi lợi nhuận</strong> — hai bên tự kiểm
@@ -31,15 +31,15 @@ export default function SafetyPage(): React.JSX.Element {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base text-amber-950">
             <AlertOctagon className="h-5 w-5 text-amber-600" />
-            Quy tắc Số 1: Tuyệt đối KHÔNG Chuyển khoản Đặt cọc Tiền mặt Trước
+            Quy tắc số 1: tuyệt đối không chuyển khoản đặt cọc tiền mặt trước
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-2 text-sm leading-relaxed text-slate-800">
           <p>
             • Tuyệt đối từ chối mọi yêu cầu chuyển khoản &ldquo;cọc giữ đồ&rdquo; qua ngân hàng hoặc
             đường link thanh toán lạ. Trên CamPass, việc giữ lịch hẹn hoàn toàn{' '}
-            <strong>0 VNĐ</strong> nhờ cơ chế khóa trạng thái <code>RESERVED</code> tự động (hoặc
-            dùng điểm cộng đồng <code>CamCoin</code> phi tiền tệ).
+            <strong>0 VNĐ</strong> nhờ cơ chế khóa giữ chỗ tự động (hoặc dùng điểm uy tín cộng
+            đồng CamCoin).
           </p>
           <p>
             • Chỉ trao đổi trực tiếp sau khi bạn đã gặp mặt và kiểm tra kỹ tình trạng món đồ.
@@ -72,19 +72,18 @@ export default function SafetyPage(): React.JSX.Element {
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <Clock className="h-5 w-5 text-emerald-600" />
-              Bảo vệ Bắt buộc Cho Học sinh THPT (16–17 Tuổi)
+              Bảo vệ bắt buộc cho học sinh THPT (16–17 tuổi)
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-2 text-sm leading-relaxed text-slate-700">
             <p>
-              Khi bất kỳ bên nào thuộc nhóm <code>MINOR_16_17</code> (tính động theo giờ Việt Nam),
-              hệ thống tự động áp dụng quy chuẩn bảo vệ:
+              Khi bất kỳ bên nào thuộc nhóm 16–17 tuổi, hệ thống tự động áp dụng quy chuẩn bảo vệ:
             </p>
             <ul className="list-disc space-y-1 pl-5">
               <li>Chỉ cho phép đặt lịch hẹn ban ngày từ <strong>07:00 đến 19:00</strong>.</li>
               <li>
-                Chỉ cho phép địa điểm thuộc danh sách <strong>Safe Public Spot</strong> (
-                <code>is_minor_safe_spot = true</code>).
+                Chỉ cho phép địa điểm thuộc danh sách <strong>điểm công cộng an toàn</strong> có
+                bảo vệ hoặc camera.
               </li>
               <li>Khuyến nghị đi cùng bạn bè hoặc người thân khi đi xem và nhận đồ.</li>
             </ul>
@@ -110,15 +109,15 @@ export default function SafetyPage(): React.JSX.Element {
             <Button asChild variant="default" size="sm">
               <Link href="/search">
                 <MapPin className="h-4 w-4" />
-                Khám phá Tin đăng An toàn Quanh Trường
+                Khám phá tin đăng quanh trường
               </Link>
             </Button>
             <a
-              href={`mailto:${DOMAIN_TOPOLOGY.supportEmail}?subject=Bao%20cao%20an%20toan%20CamPass`}
+              href={`mailto:${PUBLIC_SUPPORT_EMAIL}?subject=Bao%20cao%20an%20toan%20CamPass`}
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 hover:underline"
             >
               <Mail className="h-4 w-4" />
-              Hỗ trợ &amp; Báo cáo: {DOMAIN_TOPOLOGY.supportEmail}
+              Hỗ trợ và báo cáo: {PUBLIC_SUPPORT_EMAIL}
             </a>
           </div>
         </CardContent>

@@ -3,23 +3,21 @@ import Link from 'next/link';
 import { Scale, ShieldAlert, Users, Ban, Coins, Mail, Flag } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { DOMAIN_TOPOLOGY } from '@/lib/domain';
+import { PUBLIC_SUPPORT_EMAIL } from '@/lib/domain';
 
 export const metadata: Metadata = {
-  title: 'Điều Khoản Cộng Đồng Phi Thương Mại',
+  title: 'Điều khoản sử dụng cộng đồng',
   description:
-    'Quy chế vận hành Bảng tin Cộng đồng Sinh viên Phi lợi nhuận CamPass v4.1 tại Hà Nội theo Luật TMĐT 2025, NĐ 85/2021, NĐ 98/2020, BLDS 2015 và Luật BVDLCN 2025.',
+    'Quy chế vận hành bảng tin cộng đồng sinh viên phi lợi nhuận CamPass tại Hà Nội.',
 };
 
 export default function TermsPage(): React.JSX.Element {
   return (
     <div className="mx-auto max-w-4xl space-y-6 px-4 py-8 sm:px-6">
       <div className="space-y-2">
-        <Badge variant="default">
-          Phiên bản v4.1 • {DOMAIN_TOPOLOGY.productionHost}
-        </Badge>
-        <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
-          Điều Khoản Sử Dụng & Quy Chế Bảng Tin Cộng Đồng Phi Lợi Nhuận
+        <Badge variant="default">Cộng đồng sinh viên Hà Nội</Badge>
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+          Điều khoản sử dụng và quy chế cộng đồng phi lợi nhuận
         </h1>
         <p className="text-sm leading-relaxed text-slate-600">
           CamPass là{' '}
@@ -144,10 +142,10 @@ export default function TermsPage(): React.JSX.Element {
             Mọi phản ánh vi phạm bản quyền, tin đăng hàng cấm hoặc yêu cầu hỗ trợ pháp lý xin gửi về
             hộp thư điều phối chính thức (được định tuyến qua Cloudflare Email Routing):{' '}
             <a
-              href={`mailto:${DOMAIN_TOPOLOGY.supportEmail}`}
+              href={`mailto:${PUBLIC_SUPPORT_EMAIL}`}
               className="font-semibold text-emerald-700 underline underline-offset-2"
             >
-              {DOMAIN_TOPOLOGY.supportEmail}
+              {PUBLIC_SUPPORT_EMAIL}
             </a>
             .
           </p>

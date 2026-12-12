@@ -6,8 +6,15 @@ import { toast } from 'sonner';
 import { BadgeCheck, MessageCircle, Search, ShoppingBasket } from 'lucide-react';
 import { huntSemesterTextbooksAction } from '@/actions/wishlist.actions';
 import type { SemesterHuntResult } from '@/lib/wishlist/semester-book-hunter';
-import { HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
-import { formatReferencePriceVnd } from '@/lib/utils';
+import {
+  formatLandmarkCardShortName,
+  HANOI_DISTRICT_LABELS,
+} from '@/lib/constants/locations';
+import {
+  formatReferencePriceVnd,
+  formatUsernameHandle,
+  stripGiveawayTitlePrefix,
+} from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/input';
@@ -89,8 +96,8 @@ export function SemesterTextbookHunter(): React.JSX.Element {
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Link
-                      href={`/u/${group.sellerUsername}`}
-                      className="text-sm font-semibold text-zinc-900 hover:underline"
+                      href={`/u/${group.sellerUsername.toLowerCase()}`}
+                      className="text-sm font-semibold text-slate-900 hover:underline"
                     >
                       {group.sellerFullName}
                     </Link>
@@ -104,8 +111,9 @@ export function SemesterTextbookHunter(): React.JSX.Element {
                       Khớp {group.matchedCount}/{group.totalTerms} môn
                     </Badge>
                   </div>
-                  <p className="text-xs text-zinc-500">
-                    @{group.sellerUsername} • {group.landmarkShortName} •{' '}
+                  <p className="text-xs text-slate-600">
+                    {formatUsernameHandle(group.sellerUsername)} •{' '}
+                    {formatLandmarkCardShortName(group.landmarkShortName)} •{' '}
                     {HANOI_DISTRICT_LABELS[group.hanoiDistrict]}
                   </p>
                   <p className="text-xs text-zinc-600">
@@ -135,9 +143,9 @@ export function SemesterTextbookHunter(): React.JSX.Element {
                     <div className="min-w-0">
                       <Link
                         href={`/items/${item.slug}`}
-                        className="line-clamp-1 font-medium text-zinc-900 hover:underline"
+                        className="line-clamp-1 font-medium text-slate-900 hover:underline"
                       >
-                        {item.title}
+                        {stripGiveawayTitlePrefix(item.title)}
                       </Link>
                       <p className="text-[11px] text-zinc-500">
                         Khớp: {item.matchedTerms.join(', ')}
@@ -155,7 +163,7 @@ export function SemesterTextbookHunter(): React.JSX.Element {
           {result.groups.length === 0 ? (
             <div className="flex items-center gap-2 rounded-xl border border-dashed border-zinc-300 bg-white p-6 text-sm text-zinc-600">
               <ShoppingBasket className="h-5 w-5 text-zinc-400" />
-              Chưa có tin ACTIVE nào khớp danh sách này.
+              Chưa có tin đang mở nào khớp danh sách này.
             </div>
           ) : null}
         </div>

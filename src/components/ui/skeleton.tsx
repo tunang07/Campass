@@ -7,23 +7,35 @@ export function Skeleton({
 }: React.HTMLAttributes<HTMLDivElement>): React.JSX.Element {
   return (
     <div
-      className={cn('animate-pulse rounded-lg bg-zinc-200/70', className)}
+      className={cn('animate-pulse rounded-lg bg-slate-200/75', className)}
       {...props}
     />
   );
 }
 
+/**
+ * Skeleton khớp hình học 1:1 với ListingCard (aspect-square + min-h-[40px] title + price + meta)
+ * nhằm loại bỏ hoàn toàn hiện tượng nhảy khung hình (CLS).
+ */
 export function ListingCardSkeleton(): React.JSX.Element {
   return (
-    <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white">
+    <div
+      aria-hidden="true"
+      className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white"
+    >
       <Skeleton className="aspect-square w-full rounded-none" />
-      <div className="space-y-2 p-2.5 sm:p-3">
-        <div className="space-y-1.5">
-          <Skeleton className="h-3.5 w-full rounded" />
-          <Skeleton className="h-3.5 w-3/4 rounded" />
+      <div className="flex flex-1 flex-col justify-between gap-2 p-2.5 sm:p-3">
+        <div className="min-h-[40px] space-y-1.5">
+          <Skeleton className="h-4 w-full rounded" />
+          <Skeleton className="h-4 w-3/4 rounded" />
         </div>
-        <Skeleton className="h-5 w-24 rounded" />
-        <Skeleton className="h-3 w-32 rounded" />
+        <div className="space-y-1.5">
+          <Skeleton className="h-6 w-24 rounded-md" />
+          <div className="flex items-center justify-between gap-2">
+            <Skeleton className="h-3.5 w-28 rounded" />
+            <Skeleton className="h-3.5 w-3.5 rounded-full" />
+          </div>
+        </div>
       </div>
     </div>
   );

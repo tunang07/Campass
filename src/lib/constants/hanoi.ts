@@ -1,52 +1,11 @@
-export const HANOI_DISTRICTS = [
-  // 12 Quận nội thành Hà Nội
-  'CAU_GIAY',
-  'DONG_DA',
-  'HAI_BA_TRUNG',
-  'THANH_XUAN',
-  'NAM_TU_LIEM',
-  'BAC_TU_LIEM',
-  'BA_DINH',
-  'HOAN_KIEM',
-  'HOANG_MAI',
-  'TAY_HO',
-  'LONG_BIEN',
-  'HA_DONG',
-  // Tổ hợp ĐH Hòa Lạc & các huyện/thị xã có cụm trường lớn
-  'THACH_THAT',
-  'GIA_LAM',
-  'DONG_ANH',
-  'THANH_TRI',
-  'HOAI_DUC',
-  'SOC_SON',
-  'CHUONG_MY',
-  'SON_TAY',
-] as const;
+import { CAMPASS_CATEGORIES } from '@/lib/constants/categories';
+import {
+  HANOI_DISTRICTS,
+  HANOI_DISTRICT_LABELS,
+  type HanoiDistrict,
+} from '@/lib/constants/locations';
 
-export type HanoiDistrict = (typeof HANOI_DISTRICTS)[number];
-
-export const HANOI_DISTRICT_LABELS: Record<HanoiDistrict, string> = {
-  CAU_GIAY: 'Quận Cầu Giấy',
-  DONG_DA: 'Quận Đống Đa',
-  HAI_BA_TRUNG: 'Quận Hai Bà Trưng',
-  THANH_XUAN: 'Quận Thanh Xuân',
-  NAM_TU_LIEM: 'Quận Nam Từ Liêm',
-  BAC_TU_LIEM: 'Quận Bắc Từ Liêm',
-  BA_DINH: 'Quận Ba Đình',
-  HOAN_KIEM: 'Quận Hoàn Kiếm',
-  HOANG_MAI: 'Quận Hoàng Mai',
-  TAY_HO: 'Quận Tây Hồ',
-  LONG_BIEN: 'Quận Long Biên',
-  HA_DONG: 'Quận Hà Đông',
-  THACH_THAT: 'Hòa Lạc – Thạch Thất',
-  GIA_LAM: 'Gia Lâm (Trâu Quỳ / Ocean Park)',
-  DONG_ANH: 'Đông Anh',
-  THANH_TRI: 'Thanh Trì',
-  HOAI_DUC: 'Hoài Đức',
-  SOC_SON: 'Sóc Sơn',
-  CHUONG_MY: 'Chương Mỹ (Xuân Mai)',
-  SON_TAY: 'Thị xã Sơn Tây',
-};
+export { HANOI_DISTRICTS, HANOI_DISTRICT_LABELS, type HanoiDistrict };
 
 export interface SeedCategoryItem {
   slug: string;
@@ -57,89 +16,16 @@ export interface SeedCategoryItem {
   sortOrder: number;
 }
 
-export const HANOI_CATEGORIES_SEED: SeedCategoryItem[] = [
-  {
-    slug: 'giao-trinh-dai-hoc',
-    name: 'Giáo trình & Tài liệu Đại học',
-    iconName: 'BookOpen',
-    isAcademic: true,
-    requiresAdult18Plus: false,
-    sortOrder: 1,
-  },
-  {
-    slug: 'on-thi-thpt-ielts-hsa-tsa',
-    name: 'Sách Ôn thi THPTQG / HSA / TSA / IELTS',
-    iconName: 'GraduationCap',
-    isAcademic: true,
-    requiresAdult18Plus: false,
-    sortOrder: 2,
-  },
-  {
-    slug: 'dung-cu-hoc-tap-casio',
-    name: 'Máy tính Casio, Đồ vẽ Kỹ thuật & Dụng cụ học',
-    iconName: 'Calculator',
-    isAcademic: true,
-    requiresAdult18Plus: false,
-    sortOrder: 3,
-  },
-  {
-    slug: 'noi-that-phong-tro',
-    name: 'Bàn học, Giá sách, Ghế & Nội thất Phòng trọ',
-    iconName: 'LampDesk',
-    isAcademic: false,
-    requiresAdult18Plus: false,
-    sortOrder: 4,
-  },
-  {
-    slug: 'dien-gia-dung-sinh-vien',
-    name: 'Quạt, Đèn học, Ấm siêu tốc & Gia dụng nhỏ',
-    iconName: 'Fan',
-    isAcademic: false,
-    requiresAdult18Plus: false,
-    sortOrder: 5,
-  },
-  {
-    slug: 'phu-kien-cong-nghe',
-    name: 'Bàn phím, Chuột, Tai nghe & Phụ kiện Công nghệ',
-    iconName: 'Headphones',
-    isAcademic: false,
-    requiresAdult18Plus: false,
-    sortOrder: 6,
-  },
-  {
-    slug: 'xe-dap-di-hoc',
-    name: 'Xe đạp Sinh viên & Phụ kiện thể thao',
-    iconName: 'Bike',
-    isAcademic: false,
-    requiresAdult18Plus: false,
-    sortOrder: 7,
-  },
-  {
-    slug: 'thoi-trang-dong-phuc',
-    name: 'Áo khoác đồng phục, Balo & Đồ ký túc xá',
-    iconName: 'Backpack',
-    isAcademic: false,
-    requiresAdult18Plus: false,
-    sortOrder: 8,
-  },
-  // Danh mục bắt buộc đủ 18 tuổi theo Điều 21 Bộ luật Dân sự 2015
-  {
-    slug: 'phuong-tien-dang-ky-18-plus',
-    name: 'Xe máy > 50cc & Phương tiện đăng ký sở hữu (18+)',
-    iconName: 'ShieldAlert',
-    isAcademic: false,
-    requiresAdult18Plus: true,
-    sortOrder: 9,
-  },
-  {
-    slug: 'thiet-bi-gia-tri-cao-18-plus',
-    name: 'Laptop / Máy ảnh / Tài sản giá trị cao (18+)',
-    iconName: 'Laptop',
-    isAcademic: false,
-    requiresAdult18Plus: true,
-    sortOrder: 10,
-  },
-];
+export const HANOI_CATEGORIES_SEED: SeedCategoryItem[] = CAMPASS_CATEGORIES.map(
+  (cat) => ({
+    slug: cat.slug,
+    name: cat.name,
+    iconName: cat.iconName,
+    isAcademic: cat.isAcademic,
+    requiresAdult18Plus: cat.requiresAdult18Plus,
+    sortOrder: cat.sortOrder,
+  })
+);
 
 export type LandmarkType =
   | 'HIGH_SCHOOL'
@@ -248,7 +134,7 @@ export const HANOI_LANDMARKS_SEED: SeedLandmarkItem[] = [
   {
     slug: 'metro-2a-phung-khoang',
     name: 'Ga Metro Phùng Khoang (Tuyến 2A)',
-    shortName: 'Ga Phùng Khoang',
+    shortName: 'Ga P. Khoang',
     district: 'NAM_TU_LIEM',
     landmarkType: 'METRO_STATION',
     metroLine: 'LINE_2A_CAT_LINH_HA_DONG',
@@ -420,7 +306,7 @@ export const HANOI_LANDMARKS_SEED: SeedLandmarkItem[] = [
   {
     slug: 'dh-bach-khoa-hust',
     name: 'Đại học Bách khoa Hà Nội (HUST)',
-    shortName: 'Bách Khoa HUST',
+    shortName: 'Bách Khoa',
     district: 'HAI_BA_TRUNG',
     landmarkType: 'UNIVERSITY',
     metroLine: null,
@@ -456,7 +342,7 @@ export const HANOI_LANDMARKS_SEED: SeedLandmarkItem[] = [
   {
     slug: 'dhqghn-xuan-thuy-vnu',
     name: 'Đại học Quốc gia Hà Nội – Cụm Xuân Thủy (UET / ULIS)',
-    shortName: 'ĐHQGHN Xuân Thủy',
+    shortName: 'ĐHQG Xuân Thủy',
     district: 'CAU_GIAY',
     landmarkType: 'UNIVERSITY',
     metroLine: null,
@@ -492,7 +378,7 @@ export const HANOI_LANDMARKS_SEED: SeedLandmarkItem[] = [
   {
     slug: 'dh-ngoai-thuong-ftu',
     name: 'Trường Đại học Ngoại thương (FTU)',
-    shortName: 'Ngoại Thương FTU',
+    shortName: 'Ngoại Thương',
     district: 'DONG_DA',
     landmarkType: 'UNIVERSITY',
     metroLine: null,
@@ -576,7 +462,7 @@ export const HANOI_LANDMARKS_SEED: SeedLandmarkItem[] = [
   {
     slug: 'dh-ha-noi-hanu',
     name: 'Trường Đại học Hà Nội (HANU)',
-    shortName: 'ĐH Hà Nội HANU',
+    shortName: 'ĐH Hà Nội',
     district: 'NAM_TU_LIEM',
     landmarkType: 'UNIVERSITY',
     metroLine: null,
@@ -624,7 +510,7 @@ export const HANOI_LANDMARKS_SEED: SeedLandmarkItem[] = [
   {
     slug: 'dh-cong-nghiep-haui',
     name: 'Trường Đại học Công nghiệp Hà Nội (HaUI)',
-    shortName: 'Công Nghiệp HaUI',
+    shortName: 'ĐH Công Nghiệp',
     district: 'BAC_TU_LIEM',
     landmarkType: 'UNIVERSITY',
     metroLine: null,
@@ -648,7 +534,7 @@ export const HANOI_LANDMARKS_SEED: SeedLandmarkItem[] = [
   {
     slug: 'dh-fpt-hoa-lac',
     name: 'Trường Đại học FPT Hà Nội (Khu CNC Hòa Lạc)',
-    shortName: 'ĐH FPT Hòa Lạc',
+    shortName: 'FPT Hòa Lạc',
     district: 'THACH_THAT',
     landmarkType: 'UNIVERSITY',
     metroLine: null,
@@ -660,7 +546,7 @@ export const HANOI_LANDMARKS_SEED: SeedLandmarkItem[] = [
   {
     slug: 'dhqghn-hoa-lac',
     name: 'Khu Đô thị Đại học Quốc gia Hà Nội tại Hòa Lạc',
-    shortName: 'ĐHQGHN Hòa Lạc',
+    shortName: 'ĐHQG Hòa Lạc',
     district: 'THACH_THAT',
     landmarkType: 'UNIVERSITY',
     metroLine: null,
@@ -710,7 +596,7 @@ export const HANOI_LANDMARKS_SEED: SeedLandmarkItem[] = [
   {
     slug: 'thpt-chu-van-an',
     name: 'Trường THPT Chu Văn An (Tây Hồ)',
-    shortName: 'THPT Chu Văn An',
+    shortName: 'Chu Văn An',
     district: 'TAY_HO',
     landmarkType: 'HIGH_SCHOOL',
     metroLine: null,
@@ -722,7 +608,7 @@ export const HANOI_LANDMARKS_SEED: SeedLandmarkItem[] = [
   {
     slug: 'thpt-chuyen-khtn',
     name: 'Trường THPT Chuyên Khoa học Tự nhiên (HSGS)',
-    shortName: 'THPT Chuyên KHTN',
+    shortName: 'Chuyên KHTN',
     district: 'THANH_XUAN',
     landmarkType: 'HIGH_SCHOOL',
     metroLine: null,
@@ -734,7 +620,7 @@ export const HANOI_LANDMARKS_SEED: SeedLandmarkItem[] = [
   {
     slug: 'thpt-chuyen-su-pham',
     name: 'Trường THPT Chuyên Đại học Sư phạm',
-    shortName: 'THPT Chuyên SP',
+    shortName: 'Chuyên SP',
     district: 'CAU_GIAY',
     landmarkType: 'HIGH_SCHOOL',
     metroLine: null,
@@ -770,7 +656,7 @@ export const HANOI_LANDMARKS_SEED: SeedLandmarkItem[] = [
   {
     slug: 'thpt-phan-dinh-phung',
     name: 'Trường THPT Phan Đình Phùng (Ba Đình)',
-    shortName: 'THPT Phan Đình Phùng',
+    shortName: 'THPT PĐ Phùng',
     district: 'BA_DINH',
     landmarkType: 'HIGH_SCHOOL',
     metroLine: null,
@@ -808,7 +694,7 @@ export const HANOI_LANDMARKS_SEED: SeedLandmarkItem[] = [
   {
     slug: 'nha-sach-tien-tho-xuan-thuy',
     name: 'Nhà sách Tiến Thọ – Xuân Thủy / Cầu Giấy',
-    shortName: 'Nhà sách Tiến Thọ',
+    shortName: 'NS Tiến Thọ',
     district: 'CAU_GIAY',
     landmarkType: 'SAFE_PUBLIC_SPOT',
     metroLine: null,
@@ -844,7 +730,7 @@ export const HANOI_LANDMARKS_SEED: SeedLandmarkItem[] = [
   {
     slug: 'duy-tan-office-hub',
     name: 'Cụm Văn phòng Duy Tân – Cầu Giấy',
-    shortName: 'Duy Tân Office Hub',
+    shortName: 'Cụm Duy Tân',
     district: 'CAU_GIAY',
     landmarkType: 'OFFICE_HUB',
     metroLine: null,

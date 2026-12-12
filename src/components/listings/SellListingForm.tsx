@@ -5,15 +5,13 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import {
   AlertTriangle,
-  BadgeCheck,
   Check,
-  Clock,
   Gift,
+  Info,
   Loader2,
   MapPin,
   Send,
   ShieldAlert,
-  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import { createListingAction } from '@/actions/listing.actions';
@@ -21,26 +19,25 @@ import {
   ImageUploader,
   type CompressedPhotoCallbackPayload,
 } from '@/components/upload/ImageUploader';
+import { ListingCard } from '@/components/listings/ListingCard';
 import { CategorySquircleIcon } from '@/components/shared/CategoryIcon';
 import type { ListingImageItem } from '@/db/schema';
 import { MINOR_MAX_LISTING_PRICE_VND, type AgeTier } from '@/lib/age-guard';
-import { getCategoryVisual } from '@/lib/constants/clusters';
+import { getCategoryLabel } from '@/lib/constants/categories';
 import {
   HANOI_DISTRICTS,
   HANOI_DISTRICT_LABELS,
+  formatLandmarkCardShortName,
+  formatLandmarkOptionLabel,
   type HanoiDistrict,
-} from '@/lib/constants/hanoi';
+} from '@/lib/constants/locations';
 import type { PhotoAnalysisSuggestion } from '@/lib/media/analyze-photo';
 import { moderateListingContent } from '@/lib/moderation';
-import { cn, formatReferencePriceVnd } from '@/lib/utils';
+import { cn } from '@/lib/utils';
+import type { ListingCardDto } from '@/services/search.service';
 import { Button } from '@/components/ui/button';
 import { Input, Label, Textarea } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
-
-const BOOK_LIKE_CATEGORIES = new Set([
-  'giao-trinh-dai-hoc',
-  'on-thi-thpt-ielts-hsa-tsa',
-]);
 
 const QUICK_PRICE_CHIPS = [
   { label: '20k', value: 20000 },
@@ -148,6 +145,17 @@ export function SellListingForm({
     districtLandmarks[0] ??
     landmarks[0];
 
+  const isAllCapsLongTitle = useMemo(() => {
+    const trimmed = title.trim();
+    if (trimmed.length <= 20) return false;
+    const lettersOnly = trimmed.replace(/[^A-Za-zÀ-ỹ]/g, '');
+    return (
+      lettersOnly.length > 10 &&
+      lettersOnly === lettersOnly.toUpperCase() &&
+      lettersOnly !== lettersOnly.toLowerCase()
+    );
+  }, [title]);
+
   const moderationPreview = useMemo(() => {
     if (title.trim().length < 3 && description.trim().length < 3) {
       return null;
@@ -182,7 +190,7 @@ export function SellListingForm({
         const errMsg =
           'message' in data && typeof data.message === 'string'
             ? data.message
-            : 'Bạn vẫn có thể nhập nhanh bằng các chip 1 chạm bên dưới.';
+            : 'Bạn có thể chọn nhanh danh mục và mức giá ở bên dưới.';
         setAiStatusNote(errMsg);
         return;
       }
@@ -209,19 +217,19 @@ export function SellListingForm({
           }
         }
         setAiStatusNote(
-          data.message ?? 'Đã điền nhanh từ ảnh — hãy kiểm tra lại trước khi đăng!'
+          data.message ??
+            'Đã điền gợi ý từ ảnh — bạn hãy kiểm tra lại trước khi đăng.'
         );
-        toast.success('Đã gợi ý nhanh thông tin món đồ từ ảnh!');
+        toast.success('Đã điền gợi ý thông tin từ ảnh');
       } else {
-        // Graceful Degradation khi không có Vision API key
         setAiStatusNote(
           data.message ??
-            'Gợi ý AI chưa bật — chọn nhanh danh mục & mức giá 1 chạm ngay bên dưới.'
+            'Bạn hãy chọn nhanh danh mục và mức giá ở các ô bên dưới.'
         );
       }
     } catch {
       setAiStatusNote(
-        'Form đăng tin thủ công vẫn hoạt động tức thì với nén WebP < 300KB & Live Preview.'
+        'Bạn có thể nhập trực tiếp tiêu đề và chọn nhanh danh mục bên dưới.'
       );
     } finally {
       setIsAnalyzingPhoto(false);
@@ -234,7 +242,7 @@ export function SellListingForm({
 
     if (isMinor && numericPrice > MINOR_MAX_LISTING_PRICE_VND) {
       toast.error(
-        'Thành viên 16–17 tuổi chỉ được đăng tin có Giá pass tham khảo tối đa 3.000.000đ.'
+        'Thành viên 16–17 tuổi chỉ được đăng tin có giá tham khảo tối đa 3.000.000đ.'
       );
       return;
     }
@@ -279,130 +287,114 @@ export function SellListingForm({
         );
         router.push('/dashboard/listings');
       } else {
-        toast.success('Đã đăng tin lên bảng tin sinh viên Hà Nội!');
+        toast.success('Đã đăng tin lên bảng tin sinh viên Hà Nội');
         router.push(`/items/${res.data.slug}`);
       }
       router.refresh();
     });
   };
 
-  const previewCoverUrl = images[0]?.url ?? null;
-  const previewNumericPrice = isGiveaway ? 0 : Math.max(0, Number(priceVnd || '0'));
+  const previewNumericPrice = isGiveaway
+    ? 0
+    : Math.max(0, Number(priceVnd || '0'));
   const previewOrigPrice = originalPriceVnd ? Number(originalPriceVnd) : null;
-  const previewIsBook = selectedCategory
-    ? BOOK_LIKE_CATEGORIES.has(selectedCategory.slug)
-    : false;
+
+  const previewListingDto = useMemo<ListingCardDto>(
+    () => ({
+      id: 'preview-listing',
+      slug: 'preview',
+      sellerId: 'preview-seller',
+      bundleId: bundleId || null,
+      title,
+      description,
+      priceVnd: previewNumericPrice,
+      originalPriceVnd: previewOrigPrice,
+      isGiveaway: isGiveaway || previewNumericPrice === 0,
+      isNegotiable: !isGiveaway,
+      condition,
+      status: 'ACTIVE',
+      hanoiDistrict,
+      academicMeta:
+        courseCode || universityShortName || examTag
+          ? {
+              courseCode: courseCode || undefined,
+              universityShortName: universityShortName || undefined,
+              examTag: examTag || undefined,
+            }
+          : null,
+      meetupNote: meetupNote || null,
+      images,
+      isBoosted: false,
+      boostedUntil: null,
+      createdAt: new Date(),
+      postedRelativeLabel: 'Vừa đăng',
+      categoryName: selectedCategory
+        ? getCategoryLabel(selectedCategory.slug, selectedCategory.name)
+        : 'Chưa chọn danh mục',
+      categorySlug: selectedCategory?.slug ?? 'other',
+      requiresAdult18Plus: selectedCategory?.requiresAdult18Plus ?? false,
+      landmarkId: selectedLandmark?.id ?? 0,
+      landmarkName: selectedLandmark?.name ?? HANOI_DISTRICT_LABELS[hanoiDistrict],
+      landmarkShortName:
+        selectedLandmark?.shortName ?? HANOI_DISTRICT_LABELS[hanoiDistrict],
+      landmarkSafeHint: '',
+      landmarkIsMinorSafe: selectedLandmark?.isMinorSafeSpot ?? true,
+      sellerUsername: 'ban',
+      sellerFullName: 'Bạn',
+      sellerIsEduVerified,
+      sellerTrustScore: 100,
+    }),
+    [
+      bundleId,
+      title,
+      description,
+      previewNumericPrice,
+      previewOrigPrice,
+      isGiveaway,
+      condition,
+      hanoiDistrict,
+      courseCode,
+      universityShortName,
+      examTag,
+      meetupNote,
+      images,
+      selectedCategory,
+      selectedLandmark,
+      sellerIsEduVerified,
+    ]
+  );
 
   const livePreviewCard = (
-    <div className="space-y-2.5">
-      <div className="flex items-center justify-between">
-        <p className="text-xs font-bold uppercase tracking-wide text-zinc-500">
-          Xem trước thẻ tin 1:1 (Live)
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs font-semibold text-slate-700">
+          Xem trước thẻ tin (1:1)
         </p>
         <Badge variant="neutral" className="text-[10px]">
-          Cập nhật tức thì
+          Cập nhật trực tiếp
         </Badge>
       </div>
 
-      <article className="surface-card mx-auto flex max-w-[280px] flex-col overflow-hidden rounded-xl lg:max-w-none">
-        <div className="relative aspect-square w-full overflow-hidden bg-[#F4F4F5]">
-          {previewCoverUrl ? (
-            previewIsBook ? (
-              <div className="flex h-full w-full items-center justify-center bg-[#F4F4F5] p-2.5">
-                <img
-                  src={previewCoverUrl}
-                  alt={title || 'Ảnh xem trước'}
-                  className="h-full w-full rounded-[4px] object-contain drop-shadow-sm"
-                />
-              </div>
-            ) : (
-              <img
-                src={previewCoverUrl}
-                alt={title || 'Ảnh xem trước'}
-                className="h-full w-full object-cover"
-              />
-            )
-          ) : (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 p-4 text-center">
-              <span className="rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-600">
-                {courseCode ? `Mã môn ${courseCode}` : 'Khung ảnh 1:1'}
-              </span>
-              <span className="text-[11px] text-zinc-400">
-                {selectedCategory?.name ?? 'Chưa có ảnh'}
-              </span>
-            </div>
-          )}
+      {/* Tái sử dụng đúng component ListingCard của Trang chủ */}
+      <div className="mx-auto w-full max-w-[280px]">
+        <ListingCard item={previewListingDto} isPreview />
+      </div>
 
-          <div className="pointer-events-none absolute left-2 top-2">
-            {isGiveaway || previewNumericPrice === 0 ? (
-              <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-[#ECFDF5]/95 px-2 py-0.5 text-[10px] font-semibold text-[#047857]">
-                <Clock className="h-3 w-3" />
-                Ưu tiên .edu.vn 15p đầu
-              </span>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="flex flex-1 flex-col justify-between gap-2 p-3">
-          <h3 className="line-clamp-2 text-[14px] font-medium leading-[1.35] text-zinc-900">
-            {title.trim() || 'Tiêu đề món đồ sẽ hiển thị tại đây...'}
-          </h3>
-
-          <div className="space-y-1">
-            <div className="flex items-baseline gap-1.5">
-              <span
-                className={cn(
-                  'text-[16px] font-bold tracking-tight tabular-nums',
-                  isGiveaway || previewNumericPrice <= 0
-                    ? 'text-[#047857]'
-                    : 'text-[#111827]'
-                )}
-              >
-                {isGiveaway || previewNumericPrice <= 0
-                  ? 'Tặng 0đ'
-                  : formatReferencePriceVnd(previewNumericPrice, false)}
-              </span>
-              {previewOrigPrice &&
-              previewOrigPrice > previewNumericPrice &&
-              !isGiveaway ? (
-                <span className="text-[11px] text-zinc-400 line-through tabular-nums">
-                  {new Intl.NumberFormat('vi-VN').format(previewOrigPrice)}đ
-                </span>
-              ) : null}
-            </div>
-
-            <div className="flex items-center justify-between gap-1 text-[12px] text-zinc-500">
-              <span className="truncate">
-                {selectedLandmark?.shortName ??
-                  HANOI_DISTRICT_LABELS[hanoiDistrict]}{' '}
-                • Vừa đăng
-              </span>
-              {sellerIsEduVerified ? (
-                <BadgeCheck
-                  aria-label="Đã xác thực .edu.vn"
-                  className="h-3.5 w-3.5 shrink-0 text-[#047857]"
-                />
-              ) : null}
-            </div>
-          </div>
-        </div>
-      </article>
-
-      <div className="rounded-xl border border-zinc-200 bg-white p-3.5 text-[11px] leading-relaxed text-zinc-600">
-        <p className="font-semibold text-zinc-900">
-          Quy chuẩn tin đăng sinh viên Hà Nội
+      <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs leading-relaxed text-slate-600">
+        <p className="font-semibold text-slate-900">
+          Lưu ý khi đăng tin
         </p>
-        <ul className="mt-1.5 space-y-1">
-          <li>• Ảnh tự động nén nhẹ và xóa thông tin vị trí trước khi tải lên.</li>
-          <li>• Tin tặng 0đ ưu tiên sinh viên đã xác thực .edu.vn trong 15 phút đầu.</li>
-          <li>• Tin &le; 150.000đ (18+) cho phép xác nhận hoàn tất từ cả hai phía.</li>
+        <ul className="mt-1.5 space-y-1 text-[11px]">
+          <li>• Ảnh tự động nén nhẹ và xóa vị trí chụp trước khi đăng.</li>
+          <li>• Tin tặng 0đ ưu tiên sinh viên .edu.vn trong 15 phút đầu.</li>
+          <li>• Tin từ 150.000đ trở xuống (18+) cho phép xác nhận hoàn tất từ hai phía.</li>
         </ul>
       </div>
     </div>
   );
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       {/* Header */}
       <div className="space-y-1.5">
         <div className="flex flex-wrap items-center gap-2">
@@ -413,26 +405,26 @@ export function SellListingForm({
             </Badge>
           ) : null}
         </div>
-        <h1 className="text-2xl font-bold tracking-tight text-zinc-900">
-          Pass đồ cũ hoặc Tặng 0đ cho khóa dưới
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+          Pass đồ cũ hoặc tặng 0đ cho khóa dưới
         </h1>
-        <p className="text-xs leading-relaxed text-zinc-600">
-          Mọi mức giá là <strong>Giá pass tham khảo</strong> — hai bên hẹn gặp trực tiếp tại điểm
-          hẹn an toàn.
+        <p className="text-xs leading-relaxed text-slate-600">
+          Mọi mức giá là <strong>giá tham khảo</strong> — hai bên hẹn gặp trực tiếp tại điểm hẹn an
+          toàn.
         </p>
       </div>
 
-      <div className="grid items-start gap-6 lg:grid-cols-12">
-        <form onSubmit={handleSubmit} className="space-y-5 lg:col-span-7">
-          {/* Bước 1: Ảnh thông minh (WebP < 300KB + Xóa EXIF GPS + Gợi ý AI tùy chọn) */}
+      <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[minmax(0,1fr)_300px]">
+        <form onSubmit={handleSubmit} className="min-w-0 space-y-5">
+          {/* Bước 1: Tải ảnh */}
           <section className="surface-card space-y-3 rounded-xl p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#047857] text-xs font-bold text-white">
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#047857] text-xs font-bold text-white">
                   1
                 </span>
-                <h2 className="text-sm font-bold text-zinc-900">
-                  Ảnh thực tế món đồ (Tối đa 5 ảnh)
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Ảnh thực tế món đồ (tối đa 5 ảnh)
                 </h2>
               </div>
 
@@ -449,7 +441,7 @@ export function SellListingForm({
                   ) : (
                     <Sparkles className="h-3.5 w-3.5 text-[#047857]" />
                   )}
-                  Gợi ý nhanh từ ảnh
+                  Gợi ý thông tin từ ảnh
                 </Button>
               ) : null}
             </div>
@@ -463,20 +455,20 @@ export function SellListingForm({
             />
 
             {aiStatusNote ? (
-              <p className="rounded-lg border border-zinc-200 bg-[#F8F9FA] px-3 py-2 text-[11px] text-zinc-600">
+              <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
                 {aiStatusNote}
               </p>
             ) : null}
           </section>
 
-          {/* Bước 2: Thông tin 1 chạm */}
+          {/* Bước 2: Thông tin món đồ */}
           <section className="surface-card space-y-5 rounded-xl p-4 sm:p-5">
             <div className="flex items-center gap-2">
-              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#047857] text-xs font-bold text-white">
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#047857] text-xs font-bold text-white">
                 2
               </span>
-              <h2 className="text-sm font-bold text-zinc-900">
-                Thông tin món đồ &amp; Điểm hẹn an toàn
+              <h2 className="text-sm font-semibold text-slate-900">
+                Thông tin món đồ và điểm hẹn an toàn
               </h2>
             </div>
 
@@ -492,9 +484,18 @@ export function SellListingForm({
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="VD: Giáo trình Giải tích 1 MI1111 Bách Khoa mới 95% hoặc Quạt lửng Senko"
               />
+              {isAllCapsLongTitle ? (
+                <p className="flex items-start gap-1.5 text-xs text-amber-700">
+                  <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Tiêu đề đang viết hoa toàn bộ. Viết chữ thường tự nhiên sẽ giúp người xem dễ đọc
+                    hơn.
+                  </span>
+                </p>
+              ) : null}
             </div>
 
-            {/* Smart Moderation Inline Feedback */}
+            {/* Cảnh báo kiểm duyệt chỉ hiển thị inline khi có vi phạm thực sự */}
             {moderationPreview ? (
               <div
                 role="alert"
@@ -511,33 +512,33 @@ export function SellListingForm({
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
                 )}
                 <div className="space-y-0.5">
-                  <p className="font-bold">
+                  <p className="font-semibold">
                     {moderationPreview.verdict === 'HARD_BLOCK'
                       ? 'Không thể đăng mặt hàng này trên CamPass'
-                      : 'Tin đăng có từ khóa cần Ban điều hành rà soát nhanh'}
+                      : 'Tin đăng cần Ban điều hành kiểm tra nhanh trước khi hiển thị'}
                   </p>
                   <p className="leading-relaxed">{moderationPreview.reason}</p>
                 </div>
               </div>
             ) : null}
 
-            {/* Danh mục chọn bằng lưới Squircle Icon */}
+            {/* Lưới chọn danh mục cân đối 2 cột (5x2 cho 18+, 4x2 cho 16–17) — không có ô mồ côi */}
             <div className="space-y-2">
-              <Label>Chọn danh mục (1 chạm)</Label>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              <Label>Chọn danh mục</Label>
+              <div className="grid grid-cols-2 gap-2.5">
                 {allowedCategories.map((cat) => {
                   const selected = categoryId === cat.id;
-                  const vis = getCategoryVisual(cat.slug, cat.name);
+                  const shortLabel = getCategoryLabel(cat.slug, cat.name);
                   return (
                     <button
                       key={cat.id}
                       type="button"
                       onClick={() => setCategoryId(cat.id)}
                       className={cn(
-                        'flex min-h-14 items-center gap-2.5 rounded-xl border p-2.5 text-left transition-all cursor-pointer',
+                        'flex min-h-13 items-center gap-2.5 rounded-xl border p-2.5 text-left transition-all cursor-pointer',
                         selected
                           ? 'border-[#047857] bg-[#ECFDF5] ring-2 ring-[#047857]/15'
-                          : 'border-zinc-200 bg-white hover:border-zinc-300 hover:bg-zinc-50'
+                          : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
                       )}
                     >
                       <CategorySquircleIcon
@@ -545,8 +546,8 @@ export function SellListingForm({
                         iconName={cat.iconName}
                         size="sm"
                       />
-                      <span className="line-clamp-2 text-xs font-semibold leading-tight text-zinc-800">
-                        {vis.shortName}
+                      <span className="line-clamp-2 text-xs font-semibold leading-tight text-slate-800">
+                        {shortLabel}
                       </span>
                     </button>
                   );
@@ -554,7 +555,7 @@ export function SellListingForm({
               </div>
             </div>
 
-            {/* Toggle lớn Tặng miễn phí 0đ */}
+            {/* Toggle Tặng miễn phí 0đ */}
             <button
               type="button"
               role="switch"
@@ -564,7 +565,7 @@ export function SellListingForm({
                 'flex w-full items-center justify-between gap-3 rounded-xl border p-4 text-left transition-all cursor-pointer',
                 isGiveaway
                   ? 'border-emerald-400 bg-[#ECFDF5]'
-                  : 'border-zinc-200 bg-[#F8F9FA] hover:border-emerald-300'
+                  : 'border-slate-200 bg-slate-50 hover:border-emerald-300'
               )}
             >
               <div className="flex items-center gap-3">
@@ -572,18 +573,18 @@ export function SellListingForm({
                   <Gift className="h-5 w-5" />
                 </span>
                 <div>
-                  <p className="text-sm font-bold text-zinc-900">
+                  <p className="text-sm font-semibold text-slate-900">
                     Tặng miễn phí 0đ cho khóa dưới
                   </p>
-                  <p className="text-xs text-zinc-600">
-                    Khóa giá 0đ &amp; kích hoạt 15 phút ưu tiên sinh viên .edu.vn chống gom đồ
+                  <p className="text-xs text-slate-600">
+                    Đặt giá 0đ và ưu tiên sinh viên .edu.vn trong 15 phút đầu
                   </p>
                 </div>
               </div>
               <span
                 className={cn(
                   'relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors',
-                  isGiveaway ? 'bg-[#047857]' : 'bg-zinc-300'
+                  isGiveaway ? 'bg-[#047857]' : 'bg-slate-300'
                 )}
               >
                 <span
@@ -595,14 +596,14 @@ export function SellListingForm({
               </span>
             </button>
 
-            {/* Giá pass tham khảo + Chip gợi ý nhanh */}
+            {/* Giá tham khảo + Chip gợi ý nhanh */}
             {!isGiveaway ? (
               <div className="space-y-3">
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div className="space-y-1.5">
                     <Label htmlFor="sell-price">
-                      Giá pass tham khảo (VNĐ){' '}
-                      {isMinor ? '(Tối đa 3.000.000đ)' : ''}
+                      Giá tham khảo (VNĐ){' '}
+                      {isMinor ? '(tối đa 3.000.000đ)' : ''}
                     </Label>
                     <Input
                       id="sell-price"
@@ -618,7 +619,7 @@ export function SellListingForm({
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="sell-orig-price">
-                      Giá mua mới ban đầu (Tùy chọn)
+                      Giá mua mới ban đầu (tùy chọn)
                     </Label>
                     <Input
                       id="sell-orig-price"
@@ -634,7 +635,7 @@ export function SellListingForm({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-semibold text-zinc-500">
+                  <span className="text-xs font-medium text-slate-600">
                     Chọn nhanh:
                   </span>
                   {QUICK_PRICE_CHIPS.map((chip) => {
@@ -645,10 +646,10 @@ export function SellListingForm({
                         type="button"
                         onClick={() => setPriceVnd(String(chip.value))}
                         className={cn(
-                          'min-h-9 rounded-full border px-3 text-xs font-bold transition-colors tabular-nums cursor-pointer',
+                          'min-h-9 rounded-full border px-3 text-xs font-semibold transition-colors tabular-nums cursor-pointer',
                           active
                             ? 'border-[#047857] bg-[#ECFDF5] text-[#047857]'
-                            : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                         )}
                       >
                         {chip.label}
@@ -674,7 +675,7 @@ export function SellListingForm({
                         'inline-flex min-h-10 items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-colors cursor-pointer',
                         active
                           ? 'border-[#047857] bg-[#ECFDF5] text-[#047857]'
-                          : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                       )}
                     >
                       {active ? <Check className="h-3.5 w-3.5" /> : null}
@@ -685,9 +686,9 @@ export function SellListingForm({
               </div>
             </div>
 
-            {/* Thẻ Học thuật */}
+            {/* Thông tin học thuật */}
             {selectedCategory?.isAcademic ? (
-              <div className="grid gap-3 rounded-xl border border-zinc-200 bg-[#F8F9FA] p-4 sm:grid-cols-3">
+              <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-3">
                 <div className="space-y-1">
                   <Label htmlFor="sell-course" className="text-xs">
                     Mã học phần (VD: MI1111)
@@ -729,9 +730,9 @@ export function SellListingForm({
                           | 'OTHER'
                       )
                     }
-                    className="flex min-h-11 w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-sm"
+                    className="flex min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
                   >
-                    <option value="">-- Không chọn --</option>
+                    <option value="">Không chọn</option>
                     <option value="THPTQG">Kỳ thi THPTQG</option>
                     <option value="HSA">Đánh giá năng lực HSA</option>
                     <option value="TSA">Đánh giá tư duy TSA</option>
@@ -744,9 +745,9 @@ export function SellListingForm({
 
             {/* Khu vực & Điểm hẹn ưu tiên */}
             <div className="space-y-3">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="sell-district">Quận / Cụm trường Hà Nội</Label>
+              <div className="grid gap-4 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+                <div className="min-w-0 space-y-1.5">
+                  <Label htmlFor="sell-district">Khu vực Hà Nội</Label>
                   <select
                     id="sell-district"
                     value={hanoiDistrict}
@@ -758,7 +759,7 @@ export function SellListingForm({
                       );
                       if (firstLm) setLandmarkId(firstLm.id);
                     }}
-                    className="flex min-h-11 w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-sm"
+                    className="flex min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900"
                   >
                     {HANOI_DISTRICTS.map((dist) => (
                       <option key={dist} value={dist}>
@@ -768,20 +769,20 @@ export function SellListingForm({
                   </select>
                 </div>
 
-                <div className="space-y-1.5">
+                <div className="min-w-0 space-y-1.5">
                   <Label htmlFor="sell-landmark">Điểm hẹn an toàn</Label>
                   <select
                     id="sell-landmark"
                     value={landmarkId}
                     onChange={(e) => setLandmarkId(Number(e.target.value))}
-                    className="flex min-h-11 w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-sm"
+                    className="flex min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900"
                   >
                     {(districtLandmarks.length > 0
                       ? districtLandmarks
                       : landmarks
                     ).map((lm) => (
                       <option key={lm.id} value={lm.id}>
-                        {lm.name}
+                        {formatLandmarkOptionLabel(lm.name, lm.shortName)}
                       </option>
                     ))}
                   </select>
@@ -798,14 +799,14 @@ export function SellListingForm({
                         type="button"
                         onClick={() => setLandmarkId(lm.id)}
                         className={cn(
-                          'inline-flex min-h-9 items-center gap-1 rounded-full border px-3 text-xs font-semibold transition-colors cursor-pointer',
+                          'inline-flex min-h-9 items-center gap-1 rounded-full border px-3 text-xs font-medium transition-colors cursor-pointer',
                           selected
-                            ? 'border-[#047857] bg-[#ECFDF5] text-[#047857]'
-                            : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50'
+                            ? 'border-[#047857] bg-[#ECFDF5] font-semibold text-[#047857]'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                         )}
                       >
-                        <MapPin className="h-3 w-3 text-[#047857]" />
-                        {lm.shortName}
+                        <MapPin className="h-3 w-3 shrink-0 text-[#047857]" />
+                        {formatLandmarkCardShortName(lm.shortName)}
                       </button>
                     );
                   })}
@@ -816,15 +817,15 @@ export function SellListingForm({
             {bundles.length > 0 ? (
               <div className="space-y-1.5">
                 <Label htmlFor="sell-bundle">
-                  Gắn vào Combo Chuyển Trọ của bạn (Tùy chọn)
+                  Gắn vào combo dọn phòng của bạn (tùy chọn)
                 </Label>
                 <select
                   id="sell-bundle"
                   value={bundleId}
                   onChange={(e) => setBundleId(e.target.value)}
-                  className="flex min-h-11 w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-sm"
+                  className="flex min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900"
                 >
-                  <option value="">-- Đăng lẻ (Không thuộc Combo) --</option>
+                  <option value="">Đăng lẻ (không thuộc combo)</option>
                   {bundles.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.title}
@@ -843,12 +844,12 @@ export function SellListingForm({
                 maxLength={2500}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Ghi rõ năm xuất bản, tình trạng gáy sách hoặc phụ kiện đi kèm để bạn mua dễ hẹn gặp..."
+                placeholder="Ghi rõ năm xuất bản, tình trạng gáy sách hoặc phụ kiện đi kèm để người xem dễ hẹn gặp..."
               />
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="sell-note">Khung giờ rảnh hẹn gặp (Tùy chọn)</Label>
+              <Label htmlFor="sell-note">Khung giờ rảnh hẹn gặp (tùy chọn)</Label>
               <Input
                 id="sell-note"
                 maxLength={240}
@@ -858,15 +859,7 @@ export function SellListingForm({
               />
             </div>
 
-            <div className="flex items-center gap-2 rounded-xl bg-[#ECFDF5]/80 p-3 text-xs text-[#065F46]">
-              <ShieldCheck className="h-4 w-4 shrink-0 text-[#047857]" />
-              <span>
-                Bộ lọc thông minh bảo vệ cộng đồng học đường (hỗ trợ chuẩn các từ hợp pháp như
-                AirPods, Tripod, tinh dầu bưởi).
-              </span>
-            </div>
-
-            {/* Live Preview cho Mobile ngay trên nút đăng */}
+            {/* Live Preview trên Mobile ngay trên nút đăng */}
             <div className="lg:hidden">{livePreviewCard}</div>
 
             <Button
@@ -876,13 +869,13 @@ export function SellListingForm({
               disabled={isPending || moderationPreview?.verdict === 'HARD_BLOCK'}
             >
               <Send className="h-4 w-4" />
-              Đăng lên Bảng Tin Cộng Đồng Hà Nội
+              Đăng tin lên cộng đồng Hà Nội
             </Button>
           </section>
         </form>
 
-        {/* Cột phải (Desktop): Sticky Live Preview Thẻ 1:1 */}
-        <aside className="hidden lg:sticky lg:top-[84px] lg:col-span-5 lg:block">
+        {/* Cột phải (Desktop): Sticky Live Preview 300px dùng đúng ListingCard thật */}
+        <aside className="hidden lg:sticky lg:top-[calc(var(--header-height)+24px)] lg:block">
           {livePreviewCard}
         </aside>
       </div>

@@ -2,7 +2,7 @@
 
 import { useEffect } from 'react';
 import * as Sentry from '@sentry/nextjs';
-import { DOMAIN_TOPOLOGY } from '@/lib/domain';
+import { PUBLIC_SUPPORT_EMAIL } from '@/lib/domain';
 
 export default function GlobalError({
   error,
@@ -28,10 +28,10 @@ export default function GlobalError({
             Hệ thống CamPass đã ghi nhận sự cố kỹ thuật ẩn danh để xử lý. Bạn vui lòng thử lại hoặc
             liên hệ{' '}
             <a
-              href={`mailto:${DOMAIN_TOPOLOGY.supportEmail}`}
+              href={`mailto:${PUBLIC_SUPPORT_EMAIL}`}
               className="font-semibold text-emerald-700 underline"
             >
-              {DOMAIN_TOPOLOGY.supportEmail}
+              {PUBLIC_SUPPORT_EMAIL}
             </a>
             .
           </p>

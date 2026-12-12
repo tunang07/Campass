@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useState, useTransition } from 'react';
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { CheckCircle2, GraduationCap, IdCard, MailCheck } from 'lucide-react';
@@ -67,12 +66,6 @@ export function EduVerificationForm({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap gap-2">
-        <Button asChild variant="outline" size="sm">
-          <Link href="/dashboard/profile">← Quay lại Hồ sơ</Link>
-        </Button>
-      </div>
-
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -94,7 +87,7 @@ export function EduVerificationForm({
             <div className="flex items-start gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-950">
               <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
               <div>
-                <p className="font-bold">Tài khoản đã gắn Huy hiệu .edu.vn chính thức</p>
+                <p className="font-semibold">Tài khoản đã gắn huy hiệu .edu.vn chính thức</p>
                 <p className="mt-0.5 text-xs text-emerald-800">
                   Hộp thư trường đã xác thực: <strong>{currentEduEmail}</strong>
                 </p>
@@ -152,7 +145,7 @@ export function EduVerificationForm({
                     />
                   </div>
                   <Button type="submit" variant="secondary" disabled={isPending}>
-                    Xác nhận & Gắn Huy hiệu .edu.vn
+                    Xác nhận và gắn huy hiệu .edu.vn
                   </Button>
                 </form>
               ) : null}

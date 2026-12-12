@@ -15,18 +15,22 @@
 :root {
   color-scheme: light;
 
+  /* Layout Shell Dimensions (SSOT) */
+  --header-height: 64px;
+  --subnav-height: 44px;
+
   /* Storefront & Account Surface Tokens (85% Neutral) */
   --bg-canvas: #f8f9fa;
   --bg-surface: #ffffff;
   --bg-subtle: #f4f4f5;
   --bg-muted: #f1f3f5;
-  --border-subtle: #e5e7eb;
-  --border-strong: #d1d5db;
+  --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
 
-  /* Text Hierarchy (WCAG AA+) */
-  --text-primary: #111827;
-  --text-secondary: #4b5563;
-  --text-muted: #6b7280;
+  /* Text Hierarchy (WCAG AA >= 4.5:1 on white) */
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
 
   /* Single Brand Primary — Deep Forest Teal (3% restraint) */
   --brand-primary: #047857;
@@ -90,6 +94,12 @@
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
+}
+
+/* Soft fade on right edge of horizontal quick-reply rails */
+.fade-edge-right {
+  -webkit-mask-image: linear-gradient(to right, black 90%, transparent 100%);
+  mask-image: linear-gradient(to right, black 90%, transparent 100%);
 }
 
 /* Mobile bottom nav & sticky action bar safe areas */

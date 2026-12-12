@@ -12,6 +12,16 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 
+const CAMCOIN_ACTION_LABELS: Record<string, string> = {
+  WELCOME_GRANT: 'Thưởng chào mừng',
+  EDU_VERIFIED_BONUS: 'Xác thực .edu.vn',
+  GIVEAWAY_COMPLETED_BONUS: 'Tặng đồ 0đ thành công',
+  APPOINTMENT_COMPLETED_BONUS: 'Hoàn tất lịch hẹn',
+  STAKE_LOCK: 'Khóa cọc lịch hẹn',
+  STAKE_REFUND: 'Hoàn trả cọc lịch hẹn',
+  BOOST_LISTING_DEBIT: 'Đẩy tin 24 giờ',
+};
+
 export default async function DashboardCamCoinPage(): Promise<React.JSX.Element> {
   const identity = await getAuthenticatedIdentity();
   if (!identity) {
@@ -27,15 +37,12 @@ export default async function DashboardCamCoinPage(): Promise<React.JSX.Element>
   const statement = await getUserCamCoinStatement(profile.id, db);
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6 px-4 py-8">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Button asChild variant="outline" size="sm">
-          <Link href="/dashboard/profile">← Hồ sơ</Link>
-        </Button>
+    <div className="mx-auto max-w-4xl space-y-6 px-4 py-6 sm:px-6">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         <Button asChild variant="amber" size="sm">
           <Link href="/dashboard/listings">
             <Zap className="h-3.5 w-3.5" />
-            Dùng 20 CamCoin Đẩy tin 24h
+            Dùng 20 CamCoin đẩy tin 24 giờ
           </Link>
         </Button>
       </div>
@@ -58,16 +65,16 @@ export default async function DashboardCamCoinPage(): Promise<React.JSX.Element>
 
           <div className="grid grid-cols-2 gap-3 text-center sm:min-w-[260px]">
             <div className="rounded-2xl bg-white/90 p-3.5 shadow-xs">
-              <p className="text-2xl font-extrabold text-emerald-700">
+              <p className="text-2xl font-extrabold text-emerald-700 tabular-nums">
                 {statement.availableBalance}
               </p>
-              <p className="text-[11px] font-bold text-slate-700">Khả dụng</p>
+              <p className="text-xs font-semibold text-slate-700">Khả dụng</p>
             </div>
             <div className="rounded-2xl bg-white/90 p-3.5 shadow-xs">
-              <p className="text-2xl font-extrabold text-amber-700">
+              <p className="text-2xl font-extrabold text-amber-700 tabular-nums">
                 {statement.stakedBalance}
               </p>
-              <p className="text-[11px] font-bold text-slate-700">Đang khóa cọc</p>
+              <p className="text-xs font-semibold text-slate-700">Đang khóa cọc</p>
             </div>
           </div>
         </div>
@@ -131,15 +138,17 @@ export default async function DashboardCamCoinPage(): Promise<React.JSX.Element>
               >
                 <div className="space-y-0.5">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant="neutral">{entry.actionType}</Badge>
-                    <span className="text-[11px] text-slate-400">
+                    <Badge variant="neutral">
+                      {CAMCOIN_ACTION_LABELS[entry.actionType] ?? entry.actionType}
+                    </Badge>
+                    <span className="text-xs text-slate-500 tabular-nums">
                       {new Date(entry.createdAt).toLocaleString('vi-VN')}
                     </span>
                   </div>
                   <p className="font-semibold text-slate-800">{entry.note}</p>
                 </div>
 
-                <div className="text-right">
+                <div className="text-right tabular-nums">
                   <p
                     className={`text-sm font-extrabold ${
                       entry.deltaAvailable >= 0
@@ -152,7 +161,7 @@ export default async function DashboardCamCoinPage(): Promise<React.JSX.Element>
                       : entry.deltaAvailable}{' '}
                     CC
                   </p>
-                  <p className="text-[11px] text-slate-500">
+                  <p className="text-xs text-slate-600">
                     Số dư sau: {entry.balanceAfter}
                   </p>
                 </div>
