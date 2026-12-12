@@ -302,6 +302,147 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
         metroSlug: 'metro-3-dhqghn',
         meetupNote: 'Cổng chính 144 Xuân Thủy dưới Ga Metro ĐHQGHN.',
       },
+      {
+        slug: 'quat-cay-senko-3-toc-do-em-mat-ktx-neu',
+        sellerId: DEMO_USERS.minhHust.id,
+        categorySlug: 'dien-gia-dung-sinh-vien',
+        title: 'Quạt cây lửng Senko 3 tốc độ chạy êm, cánh sạch sẽ (Pass chuyển phòng KTX)',
+        description:
+          'Quạt dùng hơn 1 năm, gió khỏe, không kêu rít. Test điện thoải mái ngay sảnh tòa A1 KTQD hoặc ngõ Tự Do.',
+        priceVnd: 120000,
+        originalPriceVnd: 320000,
+        isGiveaway: false,
+        condition: 'LIKE_NEW' as const,
+        academicMeta: {},
+        hanoiDistrict: 'HAI_BA_TRUNG' as const,
+        landmarkSlug: 'dh-kinh-te-quoc-dan-neu',
+        metroSlug: null,
+        meetupNote: 'Rảnh buổi tối 18h-21h tại Cổng Trần Đại Nghĩa NEU.',
+      },
+      {
+        slug: 'ban-hoc-gap-gon-chan-thep-60x40-xay-dung',
+        sellerId: DEMO_USERS.minhHust.id,
+        categorySlug: 'noi-that-phong-tro',
+        title: 'Bàn học gấp gọn mặt gỗ vân sồi 60x40cm có khe để iPad & cốc nước',
+        description:
+          'Bàn còn rất chắc chắn, gấp gọn bỏ gầm giường tiện cho phòng trọ nhỏ. Không bong mép.',
+        priceVnd: 75000,
+        originalPriceVnd: 165000,
+        isGiveaway: false,
+        condition: 'LIKE_NEW' as const,
+        academicMeta: {},
+        hanoiDistrict: 'HAI_BA_TRUNG' as const,
+        landmarkSlug: 'dh-xay-dung-huce',
+        metroSlug: null,
+        meetupNote: 'Cổng chính 55 Giải Phóng sau 16h30 các ngày trong tuần.',
+      },
+      {
+        slug: 'tang-0d-man-chup-tu-bung-va-moc-ao-ktx-fpt',
+        sellerId: DEMO_USERS.linhFpt.id,
+        categorySlug: 'thoi-trang-dong-phuc',
+        title: 'Tặng 0đ Màn chụp tự bung giường đơn KTX + 15 móc phơi quần áo cho K20 Hòa Lạc',
+        description:
+          'Đồ đã giặt sạch phơi thơm tho, mình chuyển ra trọ ngoài không dùng nữa nên tặng miễn phí cho các bạn năm nhất ở Dom.',
+        priceVnd: 0,
+        originalPriceVnd: 140000,
+        isGiveaway: true,
+        condition: 'GOOD' as const,
+        academicMeta: {},
+        hanoiDistrict: 'THACH_THAT' as const,
+        landmarkSlug: 'dh-fpt-hoa-lac',
+        metroSlug: null,
+        meetupNote: 'Qua cổng Dom B buổi chiều mình gửi luôn.',
+      },
+      {
+        slug: 'ban-phim-co-akko-blue-switch-va-chuot-logitech-g102',
+        sellerId: DEMO_USERS.adminHanoi.id,
+        categorySlug: 'phu-kien-cong-nghe',
+        title: 'Combo Bàn phím cơ nhỏ gọn 68 phím + Chuột Logitech G102 Gen 2 đèn RGB',
+        description:
+          'Mình nâng cấp lên bàn phím không dây nên pass rẻ lại cho bạn học code/thiết kế. Đủ cáp Type-C, nút không double click.',
+        priceVnd: 280000,
+        originalPriceVnd: 790000,
+        isGiveaway: false,
+        condition: 'LIKE_NEW' as const,
+        academicMeta: {},
+        hanoiDistrict: 'CAU_GIAY' as const,
+        landmarkSlug: 'dh-su-pham-hnue',
+        metroSlug: 'metro-3-dhqghn',
+        meetupNote: 'Mang laptop theo test thoải mái ở Cổng 136 Xuân Thủy.',
+      },
+      {
+        slug: 'giao-trinh-luat-dan-su-hlu-moi-99',
+        sellerId: DEMO_USERS.minhHust.id,
+        categorySlug: 'giao-trinh-dai-hoc',
+        title: 'Bộ Giáo trình Luật Dân sự Tập 1 & 2 (ĐH Luật Hà Nội) mới 99% có bọc nilon',
+        description:
+          'Tái bản mới nhất theo Bộ luật Dân sự 2015, giữ phẳng phiu như vừa mua ở nhà sách trường.',
+        priceVnd: 55000,
+        originalPriceVnd: 145000,
+        isGiveaway: false,
+        condition: 'LIKE_NEW' as const,
+        academicMeta: {
+          courseCode: 'LAW201',
+          universityShortName: 'ĐH Luật HLU',
+        },
+        hanoiDistrict: 'DONG_DA' as const,
+        landmarkSlug: 'dh-luat-ha-noi-hlu',
+        metroSlug: null,
+        meetupNote: 'Sảnh nhà A cổng 87 Nguyễn Chí Thanh hoặc Chùa Láng.',
+      },
+      {
+        slug: 'tang-0d-ke-gia-sach-go-3-tang-chua-lang',
+        sellerId: DEMO_USERS.linhFpt.id,
+        categorySlug: 'noi-that-phong-tro',
+        title: 'Tặng 0đ Kệ giá sách gỗ ép 3 tầng để bàn gọn gàng khu Chùa Láng – Ngoại Thương',
+        description:
+          'Kệ còn dùng ổn, có vết trầy nhẹ mặt sau nhưng đựng được 20-25 quyển giáo trình. Tặng bạn nào qua lấy sớm trong tuần.',
+        priceVnd: 0,
+        originalPriceVnd: 130000,
+        isGiveaway: true,
+        condition: 'FAIR' as const,
+        academicMeta: {},
+        hanoiDistrict: 'DONG_DA' as const,
+        landmarkSlug: 'dh-ngoai-thuong-ftu',
+        metroSlug: null,
+        meetupNote: 'Cổng chính 91 Chùa Láng sau 17h.',
+      },
+      {
+        slug: 'bo-dung-cu-ve-ky-thuat-kien-truc-hau-ptit',
+        sellerId: DEMO_USERS.minhHust.id,
+        categorySlug: 'dung-cu-hoc-tap-casio',
+        title: 'Bộ ống đựng bản vẽ A1 + Thước chữ T + Bảng vẽ kỹ thuật ĐH Kiến Trúc / PTIT',
+        description:
+          'Trọn bộ đồ họa kỳ 1 cho các bạn Kiến trúc hoặc Kỹ thuật. Mua mới gần 300k, pass nhanh 85k lấy vía qua môn.',
+        priceVnd: 85000,
+        originalPriceVnd: 290000,
+        isGiveaway: false,
+        condition: 'GOOD' as const,
+        academicMeta: {
+          universityShortName: 'Kiến Trúc HAU',
+        },
+        hanoiDistrict: 'HA_DONG' as const,
+        landmarkSlug: 'dh-kien-truc-hau',
+        metroSlug: null,
+        meetupNote: 'Hẹn ở Ga Metro Văn Quán hoặc cổng chính ĐH Kiến Trúc.',
+      },
+      {
+        slug: 'xe-dap-mini-sinh-vien-thong-nhat-gia-lam',
+        sellerId: DEMO_USERS.linhFpt.id,
+        categorySlug: 'xe-dap-di-hoc',
+        title: 'Xe đạp mini Thống Nhất giỏ rộng đi học quanh Trâu Quỳ – VNUA cực êm',
+        description:
+          'Phanh mới thay, lốp còn gai, có sẵn khóa dây và chuông. Rất hợp đạp đi học quanh Học viện Nông nghiệp / Ocean Park.',
+        priceVnd: 650000,
+        originalPriceVnd: 1850000,
+        isGiveaway: false,
+        condition: 'GOOD' as const,
+        academicMeta: {},
+        hanoiDistrict: 'GIA_LAM' as const,
+        landmarkSlug: 'hv-nong-nghiep-vnua-vinuni',
+        metroSlug: null,
+        meetupNote: 'Đi thử xe trực tiếp tại Quảng trường Sinh viên VNUA.',
+      },
     ];
 
     for (const item of sampleListings) {
@@ -309,6 +450,11 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
       const lm = landmarkBySlug.get(item.landmarkSlug);
       const metro = item.metroSlug ? landmarkBySlug.get(item.metroSlug) : undefined;
       if (!cat || !lm) continue;
+
+      const hasAcademic =
+        Boolean(item.academicMeta.courseCode) ||
+        Boolean(item.academicMeta.universityShortName) ||
+        Boolean(item.academicMeta.examTag);
 
       const searchText = buildListingSearchText([
         item.title,
@@ -335,7 +481,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
           isGiveaway: item.isGiveaway,
           isNegotiable: !item.isGiveaway,
           condition: item.condition,
-          academicMeta: item.academicMeta,
+          academicMeta: hasAcademic ? item.academicMeta : null,
           hanoiDistrict: item.hanoiDistrict,
           landmarkId: lm.id,
           preferredMetroStationId: metro?.id ?? null,
@@ -419,35 +565,207 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
             },
           ];
 
-          for (const bi of bundleItems) {
-            await database
-              .insert(listings)
-              .values({
-                sellerId: DEMO_USERS.linhFpt.id,
-                categoryId: bi.catId,
-                bundleId,
-                title: bi.title,
-                searchText: buildListingSearchText([
-                  bi.title,
-                  'FPT Hòa Lạc Thạch Thất chuyển trọ',
-                ]),
-                slug: bi.slug,
-                description: `${bi.title} thuộc Combo chuyển trọ Tân Xá – ĐH FPT Hòa Lạc, dùng kỹ còn rất mới.`,
-                priceVnd: bi.priceVnd,
-                isGiveaway: false,
-                isNegotiable: true,
-                condition: 'GOOD',
-                hanoiDistrict: 'THACH_THAT',
-                landmarkId: fptLm.id,
-                meetupNote: 'Xem đồ trực tiếp tại cổng ĐH FPT Hòa Lạc hoặc ngã ba Tân Xá.',
-                images: [],
-                status: 'ACTIVE',
-              })
-              .onConflictDoNothing();
-            demoListingsCount += 1;
+            for (const bi of bundleItems) {
+              await database
+                .insert(listings)
+                .values({
+                  sellerId: DEMO_USERS.linhFpt.id,
+                  categoryId: bi.catId,
+                  bundleId,
+                  title: bi.title,
+                  searchText: buildListingSearchText([
+                    bi.title,
+                    'FPT Hòa Lạc Thạch Thất chuyển trọ',
+                  ]),
+                  slug: bi.slug,
+                  description: `${bi.title} thuộc Combo chuyển trọ Tân Xá – ĐH FPT Hòa Lạc, dùng kỹ còn rất mới.`,
+                  priceVnd: bi.priceVnd,
+                  isGiveaway: false,
+                  isNegotiable: true,
+                  condition: 'GOOD',
+                  hanoiDistrict: 'THACH_THAT',
+                  landmarkId: fptLm.id,
+                  meetupNote: 'Xem đồ trực tiếp tại cổng ĐH FPT Hòa Lạc hoặc ngã ba Tân Xá.',
+                  images: [],
+                  status: 'ACTIVE',
+                })
+                .onConflictDoNothing();
+              demoListingsCount += 1;
+            }
           }
         }
-      }
+
+        // Seed thêm 2 Combo thực tế cho Cụm Bách – Kinh – Xây & Cụm Cầu Giấy – Xuân Thủy
+        const hustLm = landmarkBySlug.get('dh-bach-khoa-hust');
+        const vnuLm = landmarkBySlug.get('dhqghn-xuan-thuy-vnu');
+        const bookCat = categoryBySlug.get('giao-trinh-dai-hoc');
+        const techCat = categoryBySlug.get('phu-kien-cong-nghe');
+
+        const extraBundles = [
+          hustLm && furnitureCat && applianceCat && bookCat
+            ? {
+                sellerId: DEMO_USERS.minhHust.id,
+                slug: 'combo-don-phong-ktx-b7-bach-khoa-5-mon',
+                title: 'Dọn phòng KTX B7 Bách Khoa trước khi về quê — Pass nhanh 5 món đủ dùng',
+                description:
+                  'Mình tốt nghiệp về quê cuối tuần này nên thanh lý gọn 5 món đồ phòng trọ giữ siêu sạch ngay khu Bách – Kinh – Xây. Qua xem test điện thoải mái.',
+                hanoiDistrict: 'HAI_BA_TRUNG' as const,
+                landmarkId: hustLm.id,
+                daysAhead: 3,
+                discountNote:
+                  'Ưu đãi khóa dưới: Lấy từ 2 món trở lên giảm ngay 30.000đ, hỗ trợ mang ra cổng Parabol!',
+                searchHint: 'Bách Khoa HUST Hai Bà Trưng KTX B7 chuyển trọ',
+                meetupNote: 'Cổng Parabol BKHN hoặc sảnh Thư viện Tạ Quang Bửu.',
+                items: [
+                  {
+                    slug: 'combo-bkx-1-quat-cay-lung-senko-b7',
+                    title: 'Quạt cây lửng Senko 3 tốc độ chạy êm',
+                    priceVnd: 120000,
+                    isGiveaway: false,
+                    status: 'ACTIVE' as const,
+                    catId: applianceCat.id,
+                  },
+                  {
+                    slug: 'combo-bkx-2-ban-hoc-gap-gon-go-soi-b7',
+                    title: 'Bàn học gấp gọn mặt gỗ vân sồi 60x40cm',
+                    priceVnd: 75000,
+                    isGiveaway: false,
+                    status: 'ACTIVE' as const,
+                    catId: furnitureCat.id,
+                  },
+                  {
+                    slug: 'combo-bkx-3-den-ban-hoc-chong-can-b7',
+                    title: 'Đèn bàn học chống cận Rạng Đông bóng LED',
+                    priceVnd: 65000,
+                    isGiveaway: false,
+                    status: 'ACTIVE' as const,
+                    catId: applianceCat.id,
+                  },
+                  {
+                    slug: 'combo-bkx-4-tang-0d-de-cuong-vat-ly-dai-cuong',
+                    title: 'Tặng 0đ Trọn bộ Đề cương Vật lý Đại cương PH1110',
+                    priceVnd: 0,
+                    isGiveaway: true,
+                    status: 'ACTIVE' as const,
+                    catId: bookCat.id,
+                  },
+                  {
+                    slug: 'combo-bkx-5-noi-com-dien-mini-1-2l-ktx-b7',
+                    title: 'Nồi cơm điện mini 1.2L chống dính còn tốt',
+                    priceVnd: 110000,
+                    isGiveaway: false,
+                    status: 'PASSED' as const,
+                    catId: applianceCat.id,
+                  },
+                ],
+              }
+            : null,
+          vnuLm && furnitureCat && bookCat && techCat
+            ? {
+                sellerId: DEMO_USERS.adminHanoi.id,
+                slug: 'combo-don-tro-ngo-175-xuan-thuy-cau-giay-4-mon',
+                title: 'Combo Dọn Trọ Ngõ 175 Xuân Thủy – ĐHQGHN Cầu Giấy (4 Món Sinh Viên)',
+                description:
+                  'Mình chuyển trọ sang gần công ty nên pass gọn 4 món đồ học tập & phòng trọ siêu mới ngay cạnh Ga Metro ĐHQGHN.',
+                hanoiDistrict: 'CAU_GIAY' as const,
+                landmarkId: vnuLm.id,
+                daysAhead: 4,
+                discountNote: 'Ôm trọn Combo tặng luôn kệ đựng tài liệu 3 ngăn & 10 móc áo!',
+                searchHint: 'Xuân Thủy Cầu Giấy ĐHQGHN chuyển trọ',
+                meetupNote: 'Cổng 144 Xuân Thủy dưới chân Ga Metro ĐHQGHN.',
+                items: [
+                  {
+                    slug: 'combo-cg-1-ghe-xoay-luoi-hoc-bai-cau-giay',
+                    title: 'Ghế xoay lưới tựa lưng chống mỏi',
+                    priceVnd: 190000,
+                    isGiveaway: false,
+                    status: 'ACTIVE' as const,
+                    catId: furnitureCat.id,
+                  },
+                  {
+                    slug: 'combo-cg-2-gia-do-laptop-nhom-nguyen-khoi',
+                    title: 'Giá đỡ Laptop nhôm tản nhiệt 6 nấc gập gọn',
+                    priceVnd: 65000,
+                    isGiveaway: false,
+                    status: 'ACTIVE' as const,
+                    catId: techCat.id,
+                  },
+                  {
+                    slug: 'combo-cg-3-ke-sach-de-ban-go-thong-xuan-thuy',
+                    title: 'Kệ sách để bàn gỗ thông lắp ghép sạch đẹp',
+                    priceVnd: 80000,
+                    isGiveaway: false,
+                    status: 'ACTIVE' as const,
+                    catId: furnitureCat.id,
+                  },
+                  {
+                    slug: 'combo-cg-4-tang-0d-khay-dung-tai-lieu-3-ngan',
+                    title: 'Tặng 0đ Khay đựng giáo trình để bàn 3 ngăn',
+                    priceVnd: 0,
+                    isGiveaway: true,
+                    status: 'ACTIVE' as const,
+                    catId: bookCat.id,
+                  },
+                ],
+              }
+            : null,
+        ].filter((b): b is NonNullable<typeof b> => b !== null);
+
+        for (const eb of extraBundles) {
+          const ebDeadline = new Date(Date.now() + eb.daysAhead * 24 * 60 * 60 * 1000);
+          const insertedEb = await database
+            .insert(listingBundles)
+            .values({
+              sellerId: eb.sellerId,
+              title: eb.title,
+              slug: eb.slug,
+              description: eb.description,
+              hanoiDistrict: eb.hanoiDistrict,
+              landmarkId: eb.landmarkId,
+              moveOutDeadline: ebDeadline,
+              bundleDiscountNote: eb.discountNote,
+              status: 'ACTIVE',
+            })
+            .onConflictDoNothing()
+            .returning({ id: listingBundles.id });
+
+          let ebId = insertedEb[0]?.id;
+          if (!ebId) {
+            const foundEb = await database
+              .select({ id: listingBundles.id })
+              .from(listingBundles)
+              .where(eq(listingBundles.slug, eb.slug))
+              .limit(1);
+            ebId = foundEb[0]?.id;
+          }
+
+          if (ebId) {
+            for (const bi of eb.items) {
+              await database
+                .insert(listings)
+                .values({
+                  sellerId: eb.sellerId,
+                  categoryId: bi.catId,
+                  bundleId: ebId,
+                  title: bi.title,
+                  searchText: buildListingSearchText([bi.title, eb.searchHint]),
+                  slug: bi.slug,
+                  description: `${bi.title} — thuộc "${eb.title}", dùng kỹ còn rất tốt.`,
+                  priceVnd: bi.priceVnd,
+                  isGiveaway: bi.isGiveaway,
+                  isNegotiable: !bi.isGiveaway,
+                  condition: 'GOOD',
+                  hanoiDistrict: eb.hanoiDistrict,
+                  landmarkId: eb.landmarkId,
+                  meetupNote: eb.meetupNote,
+                  images: [],
+                  status: bi.status,
+                })
+                .onConflictDoNothing();
+              demoListingsCount += 1;
+            }
+          }
+        }
     } catch {
       // Bỏ qua nếu đang chạy test riêng lẻ trước migration 0002
     }

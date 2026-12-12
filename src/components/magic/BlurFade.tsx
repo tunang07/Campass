@@ -11,7 +11,7 @@ export function BlurFade({
   children,
   className,
   delay = 0,
-  yOffset = 8,
+  yOffset: _yOffset = 8,
 }: {
   children: React.ReactNode;
   className?: string;
@@ -27,7 +27,7 @@ export function BlurFade({
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: yOffset, filter: 'blur(3px)' }}
+      initial={false}
       animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
       transition={{
         delay: cappedDelay,

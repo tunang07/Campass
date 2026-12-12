@@ -1,8 +1,27 @@
+import os from 'node:os';
 import type { NextConfig } from 'next';
 import {
   buildSecurityHeaders,
   STRICT_IMAGE_REMOTE_PATTERNS,
 } from './src/lib/security-headers';
+
+function getLocalDevOrigins(): string[] {
+  const origins = new Set<string>(['localhost', '127.0.0.1', '192.168.1.100']);
+  const nets = os.networkInterfaces();
+  for (const entries of Object.values(nets)) {
+    for (const addr of entries ?? []) {
+      if (addr.family === 'IPv4' && !addr.internal) {
+        origins.add(addr.address);
+      }
+    }
+  }
+  return Array.from(origins);
+}
+
+const isHttpsProduction =
+  process.env.NODE_ENV === 'production' &&
+  (process.env.VERCEL === '1' ||
+    (process.env.NEXT_PUBLIC_APP_URL ?? '').startsWith('https://'));
 
 const ogEdgeCacheHeaders = [
   {
@@ -14,6 +33,7 @@ const ogEdgeCacheHeaders = [
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  allowedDevOrigins: getLocalDevOrigins(),
   serverExternalPackages: ['@electric-sql/pglite'],
   images: {
     remotePatterns: STRICT_IMAGE_REMOTE_PATTERNS,
@@ -23,7 +43,7 @@ const nextConfig: NextConfig = {
       {
         source: '/(.*)',
         headers: buildSecurityHeaders({
-          isProduction: process.env.NODE_ENV === 'production',
+          isProduction: isHttpsProduction,
         }),
       },
       {

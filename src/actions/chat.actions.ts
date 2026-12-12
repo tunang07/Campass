@@ -1,6 +1,6 @@
 'use server';
 
-import { and, asc, eq, gt, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, or } from 'drizzle-orm';
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
@@ -321,5 +321,193 @@ export async function syncConversationMessagesAction(params: {
   } catch (error) {
     captureServerException(error, { action: 'syncConversationMessagesAction' });
     return actionErr('INTERNAL_ERROR', 'Không thể đồng bộ tin nhắn.');
+  }
+}
+
+export interface QuickConversationThreadDto {
+  id: string;
+  listingId: string;
+  listingSlug: string;
+  listingTitle: string;
+  priceVnd: number;
+  isGiveaway: boolean;
+  counterpartyName: string;
+  viewerId: string;
+  lastMessageAtIso: string;
+  messages: Array<{
+    id: string;
+    senderId: string;
+    content: string;
+    createdAtIso: string;
+  }>;
+}
+
+/**
+ * Tải danh sách phòng chat thật từ PostgreSQL cho QuickMessagesDrawer (thay thế hoàn toàn chatbot giả trên localStorage).
+ */
+export async function listMyConversationsPreviewAction(): Promise<
+  ActionResult<QuickConversationThreadDto[]>
+> {
+  try {
+    const profile = await getCurrentUserProfile();
+    if (!profile) {
+      return actionErr('UNAUTHORIZED', 'Vui lòng đăng nhập để xem hộp thư tin nhắn.');
+    }
+
+    await ensureDatabaseReady();
+
+    const convRows = await db
+      .select({
+        id: conversations.id,
+        listingId: conversations.listingId,
+        buyerId: conversations.buyerId,
+        sellerId: conversations.sellerId,
+        lastMessageAt: conversations.lastMessageAt,
+        listingTitle: listings.title,
+        listingSlug: listings.slug,
+        priceVnd: listings.priceVnd,
+        isGiveaway: listings.isGiveaway,
+      })
+      .from(conversations)
+      .innerJoin(listings, eq(conversations.listingId, listings.id))
+      .where(
+        or(
+          eq(conversations.buyerId, profile.id),
+          eq(conversations.sellerId, profile.id)
+        )
+      )
+      .orderBy(desc(conversations.lastMessageAt))
+      .limit(20);
+
+    if (convRows.length === 0) {
+      return actionOk([]);
+    }
+
+    const counterpartyIds = Array.from(
+      new Set(
+        convRows.map((c) =>
+          c.buyerId === profile.id ? c.sellerId : c.buyerId
+        )
+      )
+    );
+    const convIds = convRows.map((c) => c.id);
+
+    const [cpUsers, msgRows] = await Promise.all([
+      db
+        .select({
+          id: users.id,
+          fullName: users.fullName,
+          username: users.username,
+        })
+        .from(users)
+        .where(inArray(users.id, counterpartyIds)),
+      db
+        .select({
+          id: messages.id,
+          conversationId: messages.conversationId,
+          senderId: messages.senderId,
+          content: messages.content,
+          createdAt: messages.createdAt,
+        })
+        .from(messages)
+        .where(inArray(messages.conversationId, convIds))
+        .orderBy(asc(messages.createdAt)),
+    ]);
+
+    const cpMap = new Map(
+      cpUsers.map((u) => [u.id, `${u.fullName} (@${u.username})`])
+    );
+    const msgsByConv = new Map<
+      string,
+      QuickConversationThreadDto['messages']
+    >();
+
+    for (const m of msgRows) {
+      const list = msgsByConv.get(m.conversationId) ?? [];
+      list.push({
+        id: m.id,
+        senderId: m.senderId,
+        content: m.content,
+        createdAtIso: m.createdAt.toISOString(),
+      });
+      msgsByConv.set(m.conversationId, list);
+    }
+
+    return actionOk(
+      convRows.map((c) => {
+        const cpId = c.buyerId === profile.id ? c.sellerId : c.buyerId;
+        const threadMsgs = msgsByConv.get(c.id) ?? [];
+        return {
+          id: c.id,
+          listingId: c.listingId,
+          listingSlug: c.listingSlug,
+          listingTitle: c.listingTitle,
+          priceVnd: c.priceVnd,
+          isGiveaway: c.isGiveaway,
+          counterpartyName: cpMap.get(cpId) ?? 'Thành viên CamPass',
+          viewerId: profile.id,
+          lastMessageAtIso: c.lastMessageAt.toISOString(),
+          messages: threadMsgs.slice(-40),
+        };
+      })
+    );
+  } catch (error) {
+    captureServerException(error, { action: 'listMyConversationsPreviewAction' });
+    return actionErr('INTERNAL_ERROR', 'Không thể tải hộp thư tin nhắn.');
+  }
+}
+
+/**
+ * Mở (hoặc tạo mới) phòng chat thật trên PostgreSQL cho một tin đăng và gửi tin nhắn đầu tiên (nếu có).
+ */
+export async function startConversationForListingAction(params: {
+  listingId: string;
+  initialMessage?: string;
+}): Promise<ActionResult<{ conversationId: string }>> {
+  try {
+    const profile = await getCurrentUserProfile();
+    if (!profile) {
+      return actionErr('UNAUTHORIZED', 'Vui lòng đăng nhập để nhắn tin cho người đăng.');
+    }
+
+    await ensureDatabaseReady();
+
+    const opened = await getOrCreateConversationForBuyer(
+      profile.id,
+      params.listingId,
+      db
+    );
+    if (!opened.ok) {
+      return opened;
+    }
+
+    const cleanInitial = params.initialMessage?.trim();
+    if (cleanInitial) {
+      const rl = await consumeRateLimit({
+        key: `chat_msg:${profile.id}`,
+        limit: 30,
+        windowSeconds: 60,
+      });
+      if (rl.allowed) {
+        const msgRes = await sendChatMessageForUser(
+          profile.id,
+          {
+            conversationId: opened.data.conversationId,
+            content: cleanInitial,
+            messageType: 'TEXT',
+          },
+          db
+        );
+        if (!msgRes.ok) {
+          return msgRes;
+        }
+      }
+    }
+
+    revalidatePath('/messages');
+    return actionOk({ conversationId: opened.data.conversationId });
+  } catch (error) {
+    captureServerException(error, { action: 'startConversationForListingAction' });
+    return actionErr('INTERNAL_ERROR', 'Không thể mở cuộc trò chuyện lúc này.');
   }
 }

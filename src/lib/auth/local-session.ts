@@ -1,6 +1,8 @@
 import { hmacSha256Hex, verifyHmacSha256 } from '@/lib/crypto';
 
 export const LOCAL_DEMO_COOKIE_NAME = 'campass_local_session';
+export const LOCAL_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000;
 
 export interface LocalSessionPayload {
   userId: string;
@@ -16,7 +18,8 @@ export function encodeSignedLocalSession(payload: LocalSessionPayload): string {
 }
 
 export function decodeSignedLocalSession(
-  token: string | undefined
+  token: string | undefined,
+  nowMs: number = Date.now()
 ): LocalSessionPayload | null {
   if (!token) return null;
   const parts = token.split('.');
@@ -34,9 +37,22 @@ export function decodeSignedLocalSession(
       Buffer.from(b64, 'base64url').toString('utf8')
     ) as LocalSessionPayload;
 
-    if (!parsed.userId || !parsed.email) {
+    if (
+      !parsed.userId ||
+      !parsed.email ||
+      typeof parsed.issuedAt !== 'number' ||
+      !Number.isFinite(parsed.issuedAt)
+    ) {
       return null;
     }
+
+    if (
+      parsed.issuedAt > nowMs + CLOCK_SKEW_TOLERANCE_MS ||
+      nowMs - parsed.issuedAt > LOCAL_SESSION_TTL_MS
+    ) {
+      return null;
+    }
+
     return parsed;
   } catch {
     return null;

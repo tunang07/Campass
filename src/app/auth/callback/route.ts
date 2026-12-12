@@ -4,12 +4,15 @@ import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { db } from '@/db';
 import { users } from '@/db/schema';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
+import { sanitizeInternalRedirectPath } from '@/lib/utils';
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
   const requestUrl = new URL(request.url);
   const code = requestUrl.searchParams.get('code');
-  const nextPath = requestUrl.searchParams.get('next') ?? '/';
-  const safeNext = nextPath.startsWith('/') ? nextPath : '/';
+  const safeNext = sanitizeInternalRedirectPath(
+    requestUrl.searchParams.get('next'),
+    '/'
+  );
 
   if (!code) {
     return NextResponse.redirect(new URL('/login?error=missing_code', request.url));
@@ -24,13 +27,23 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
   await ensureDatabaseReady();
 
-  const existingProfile = await db
-    .select({ id: users.id })
+  const existingProfileRows = await db
+    .select({
+      id: users.id,
+      deletedAt: users.deletedAt,
+      isBanned: users.isBanned,
+    })
     .from(users)
     .where(eq(users.id, data.user.id))
     .limit(1);
 
-  if (existingProfile.length === 0) {
+  const existingProfile = existingProfileRows[0];
+  if (existingProfile?.isBanned) {
+    await supabase.auth.signOut();
+    return NextResponse.redirect(new URL('/login?error=account_banned', request.url));
+  }
+
+  if (!existingProfile || existingProfile.deletedAt !== null) {
     return NextResponse.redirect(new URL('/onboarding', request.url));
   }
 

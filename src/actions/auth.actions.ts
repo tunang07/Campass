@@ -6,10 +6,13 @@ import { revalidatePath } from 'next/cache';
 import { cookies, headers } from 'next/headers';
 import { z } from 'zod';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
-import { db, type AppDatabase } from '@/db';
+import { db, extractQueryRows, type AppDatabase } from '@/db';
 import {
   eduOtps,
+  favorites,
+  listingBundles,
   listings,
+  listingWishlists,
   meetupAppointments,
   users,
 } from '@/db/schema';
@@ -40,6 +43,8 @@ import { consumeRateLimit } from '@/lib/rate-limit';
 import { verifyCloudflareTurnstileToken } from '@/lib/turnstile';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { captureServerException, recordTelemetryEvent } from '@/lib/telemetry';
+import { isValidVietnameseEduEmail } from '@/lib/utils';
+import { invalidateListingCaches } from '@/lib/cache';
 import { deleteImageKitFiles } from '@/services/imagekit.service';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
@@ -126,6 +131,20 @@ export async function completeOnboardingForIdentity(
     }
   }
 
+  // Chặn tài khoản đã bị khóa vi phạm lách qua bước Onboarding
+  const existingIdentityRow = await database
+    .select({ id: users.id, isBanned: users.isBanned })
+    .from(users)
+    .where(eq(users.id, identity.id))
+    .limit(1);
+
+  if (existingIdentityRow[0]?.isBanned) {
+    return actionErr(
+      'FORBIDDEN',
+      'Tài khoản này đã bị khóa do vi phạm quy tắc cộng đồng.'
+    );
+  }
+
   // Kiểm tra trùng username
   const duplicateUsername = await database
     .select({ id: users.id })
@@ -166,6 +185,7 @@ export async function completeOnboardingForIdentity(
       target: users.id,
       set: {
         username: input.username,
+        email: identity.email,
         fullName: input.fullName,
         dateOfBirth: input.dateOfBirth,
         phoneEncrypted,
@@ -173,6 +193,7 @@ export async function completeOnboardingForIdentity(
         hanoiDistrict: input.hanoiDistrict,
         primaryLandmarkId: input.primaryLandmarkId ?? null,
         termsAcceptedAt: new Date(),
+        deletedAt: null,
         updatedAt: new Date(),
       },
     });
@@ -310,7 +331,71 @@ export async function eraseAccountPiiInDatabase(
   const shortToken = userId.replace(/-/g, '').slice(0, 12);
   const now = new Date();
 
+  const existingTablesRows = extractQueryRows<{ table_name: string }>(
+    await database.execute(sql`
+      SELECT table_name
+      FROM information_schema.tables
+      WHERE table_schema = 'public'
+        AND table_name IN ('listing_bundles', 'favorites', 'listing_wishlists', 'camcoin_ledger_entries')
+    `)
+  );
+  const availableTables = new Set(existingTablesRows.map((r) => r.table_name));
+
   await database.transaction(async (tx) => {
+    // 0. Tìm các lịch hẹn đang mở để hoàn cọc CamCoin cho đối phương & mở khóa lại tin đăng của người khác nếu user này là Buyer đang giữ chỗ
+    const activeAppts = await tx
+      .select()
+      .from(meetupAppointments)
+      .where(
+        and(
+          inArray(meetupAppointments.status, [
+            'PENDING_ACCEPT',
+            'CONFIRMED_RESERVED',
+          ]),
+          sql`(${meetupAppointments.buyerId} = ${userId} OR ${meetupAppointments.sellerId} = ${userId})`
+        )
+      );
+
+    if (availableTables.has('camcoin_ledger_entries') && activeAppts.length > 0) {
+      const { refundAppointmentStakeIfAnyInTx } = await import(
+        '@/services/camcoin.service'
+      );
+      for (const appt of activeAppts) {
+        if (appt.status === 'CONFIRMED_RESERVED') {
+          await refundAppointmentStakeIfAnyInTx(
+            tx,
+            appt.id,
+            'ACCOUNT_DELETED_CANCEL'
+          );
+        }
+      }
+    }
+
+    const reservedListingIdsHeldAsBuyer = activeAppts
+      .filter(
+        (appt) =>
+          appt.status === 'CONFIRMED_RESERVED' &&
+          appt.buyerId === userId &&
+          appt.sellerId !== userId
+      )
+      .map((appt) => appt.listingId);
+
+    if (reservedListingIdsHeldAsBuyer.length > 0) {
+      await tx
+        .update(listings)
+        .set({
+          status: 'ACTIVE',
+          updatedAt: now,
+        })
+        .where(
+          and(
+            inArray(listings.id, reservedListingIdsHeldAsBuyer),
+            eq(listings.status, 'RESERVED'),
+            isNull(listings.deletedAt)
+          )
+        );
+    }
+
     // 1. Ẩn danh triệt để PII + xóa sạch SĐT mã hóa
     await tx
       .update(users)
@@ -339,7 +424,18 @@ export async function eraseAccountPiiInDatabase(
       })
       .where(eq(listings.sellerId, userId));
 
-    // 3. Hủy các lịch hẹn đang chờ
+    // 3. Đóng toàn bộ Combo Chuyển Trọ của tài khoản đã xóa
+    if (availableTables.has('listing_bundles')) {
+      await tx
+        .update(listingBundles)
+        .set({
+          status: 'CLOSED',
+          updatedAt: now,
+        })
+        .where(eq(listingBundles.sellerId, userId));
+    }
+
+    // 4. Hủy các lịch hẹn đang chờ
     await tx
       .update(meetupAppointments)
       .set({
@@ -356,11 +452,40 @@ export async function eraseAccountPiiInDatabase(
         )
       );
 
-    // 4. Dọn OTP học thuật còn tồn
+    // 5. Dọn Favorites (giảm favorites_count tương ứng), Wishlist & OTP học thuật còn tồn
+    if (availableTables.has('favorites')) {
+      const favRows = await tx
+        .select({ listingId: favorites.listingId })
+        .from(favorites)
+        .where(eq(favorites.userId, userId));
+
+      if (favRows.length > 0) {
+        await tx.delete(favorites).where(eq(favorites.userId, userId));
+        await tx
+          .update(listings)
+          .set({
+            favoritesCount: sql`GREATEST(0, ${listings.favoritesCount} - 1)`,
+          })
+          .where(
+            inArray(
+              listings.id,
+              favRows.map((f) => f.listingId)
+            )
+          );
+      }
+    }
+
+    if (availableTables.has('listing_wishlists')) {
+      await tx
+        .delete(listingWishlists)
+        .where(eq(listingWishlists.userId, userId));
+    }
+
     await tx.delete(eduOtps).where(eq(eduOtps.userId, userId));
   });
 
   const cleanup = await deleteImageKitFiles(fileIdsToPurge);
+  invalidateListingCaches();
   recordTelemetryEvent('auth.account_deleted');
 
   return { deletedImageCount: cleanup.deletedCount };
@@ -416,8 +541,8 @@ const eduEmailSchema = z
   .toLowerCase()
   .email('Email không đúng định dạng')
   .refine(
-    (email) => email.endsWith('.edu.vn') || email.includes('.edu.vn'),
-    'Chỉ chấp nhận hộp thư học thuật có đuôi .edu.vn của các trường tại Việt Nam'
+    (email) => isValidVietnameseEduEmail(email),
+    'Chỉ chấp nhận hộp thư học thuật chính thức có tên miền kết thúc bằng .edu.vn của các trường tại Việt Nam'
   );
 
 export async function requestEduVerificationOtpAction(
@@ -582,7 +707,24 @@ export async function verifyEduVerificationOtpAction(
       return actionErr('VALIDATION_ERROR', 'Mã OTP không chính xác.');
     }
 
-    await db.transaction(async (tx) => {
+    if (!isValidVietnameseEduEmail(record.eduEmail)) {
+      return actionErr(
+        'VALIDATION_ERROR',
+        'Tên miền hộp thư học thuật không hợp lệ.'
+      );
+    }
+
+    const conflictInsideTx = await db.transaction(async (tx) => {
+      const ownerRows = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.eduEmail, record.eduEmail))
+        .limit(1);
+
+      if (ownerRows.length > 0 && ownerRows[0]?.id !== profile.id) {
+        return true;
+      }
+
       await tx
         .update(eduOtps)
         .set({ verifiedAt: new Date() })
@@ -597,7 +739,16 @@ export async function verifyEduVerificationOtpAction(
           updatedAt: new Date(),
         })
         .where(eq(users.id, profile.id));
+
+      return false;
     });
+
+    if (conflictInsideTx) {
+      return actionErr(
+        'CONFLICT',
+        'Email .edu.vn này vừa được gắn cho một tài khoản khác.'
+      );
+    }
 
     recordTelemetryEvent('auth.edu_verified');
     try {
@@ -656,10 +807,17 @@ export async function signInLocalDemoAccountAction(params: {
   }
 
   const existing = await db
-    .select({ id: users.id })
+    .select({ id: users.id, isBanned: users.isBanned })
     .from(users)
     .where(and(eq(users.email, email.data), isNull(users.deletedAt)))
     .limit(1);
+
+  if (existing[0]?.isBanned) {
+    return actionErr(
+      'FORBIDDEN',
+      'Tài khoản này đã bị khóa do vi phạm quy tắc cộng đồng.'
+    );
+  }
 
   const userId = existing[0]?.id ?? crypto.randomUUID();
   const token = encodeSignedLocalSession({

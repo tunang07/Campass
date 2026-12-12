@@ -74,3 +74,57 @@ export function buildListingSearchText(
     .replace(/\s+/g, ' ')
     .trim();
 }
+
+/**
+ * Chống lỗ hổng Open Redirect trên /login và /auth/callback:
+ * Chỉ cho phép đường dẫn nội bộ bắt đầu bằng đúng một dấu `/`, cấm `//evil.com`, `/\evil.com` và ký tự điều khiển.
+ */
+export function sanitizeInternalRedirectPath(
+  rawNext: string | null | undefined,
+  fallback = '/'
+): string {
+  if (!rawNext || typeof rawNext !== 'string') {
+    return fallback;
+  }
+  const trimmed = rawNext.trim();
+  if (
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/\\') ||
+    /[\r\n\0\\]/.test(trimmed)
+  ) {
+    return fallback;
+  }
+  try {
+    const parsed = new URL(trimmed, 'http://campass.internal');
+    if (parsed.origin !== 'http://campass.internal') {
+      return fallback;
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Kiểm tra nghiêm ngặt tên miền hộp thư học thuật Việt Nam (*.edu.vn):
+ * Chặn triệt để kỹ thuật vượt rào bằng `attacker.edu.vn@gmail.com` hoặc `user@fake.edu.vn.evil.com`.
+ */
+export function isValidVietnameseEduEmail(rawEmail: string): boolean {
+  const clean = rawEmail.trim().toLowerCase();
+  const parts = clean.split('@');
+  if (parts.length !== 2) {
+    return false;
+  }
+  const [localPart, domain] = parts;
+  if (!localPart || !domain || localPart.length > 64 || domain.length > 253) {
+    return false;
+  }
+  if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/.test(localPart)) {
+    return false;
+  }
+  // Phải có ít nhất 1 nhãn tên trường hợp lệ đứng trước `.edu.vn` (vd: hust.edu.vn, sis.hust.edu.vn, fpt.edu.vn)
+  return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.edu\.vn$/.test(
+    domain
+  );
+}

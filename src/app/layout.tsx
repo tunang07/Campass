@@ -48,7 +48,7 @@ export default function RootLayout({
         <AppProviders>
           <SiteShell>{children}</SiteShell>
           <Toaster position="top-center" richColors closeButton />
-          <Analytics />
+          {process.env.VERCEL === '1' ? <Analytics /> : null}
         </AppProviders>
       </body>
     </html>

@@ -1,33 +1,10 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import { motion } from 'motion/react';
 import { Heart } from 'lucide-react';
-import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
-
-const SAVED_KEY = 'campass:saved-listings:v1';
-
-function readSavedSet(): Set<string> {
-  if (typeof window === 'undefined') return new Set();
-  try {
-    const raw = window.localStorage.getItem(SAVED_KEY);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return new Set();
-    return new Set(parsed.filter((x): x is string => typeof x === 'string'));
-  } catch {
-    return new Set();
-  }
-}
-
-function writeSavedSet(set: Set<string>): void {
-  try {
-    window.localStorage.setItem(SAVED_KEY, JSON.stringify(Array.from(set).slice(0, 100)));
-  } catch {
-    // Ignore storage error
-  }
-}
+import { useCamPassStore } from '@/components/shared/CamPassInteractiveContext';
 
 export function FavoriteHeartButton({
   listingId,
@@ -38,27 +15,13 @@ export function FavoriteHeartButton({
   listingTitle: string;
   className?: string;
 }): React.JSX.Element {
-  const [saved, setSaved] = useState(false);
-
-  useEffect(() => {
-    setSaved(readSavedSet().has(listingId));
-  }, [listingId]);
+  const { savedListingIds, toggleSaveListing } = useCamPassStore();
+  const saved = savedListingIds.includes(listingId);
 
   const handleToggle = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
-
-    const nextSaved = !saved;
-    setSaved(nextSaved);
-
-    const set = readSavedSet();
-    if (nextSaved) {
-      set.add(listingId);
-      toast.success(`Đã lưu "${listingTitle.slice(0, 38)}" vào danh sách quan tâm`);
-    } else {
-      set.delete(listingId);
-    }
-    writeSavedSet(set);
+    toggleSaveListing(listingId, listingTitle);
   };
 
   return (
@@ -77,7 +40,10 @@ export function FavoriteHeartButton({
       )}
     >
       <Heart
-        className={cn('h-4 w-4 transition-colors', saved ? 'fill-rose-500 text-rose-500' : 'text-slate-700')}
+        className={cn(
+          'h-4 w-4 transition-colors',
+          saved ? 'fill-rose-500 text-rose-500' : 'text-slate-700'
+        )}
         strokeWidth={2}
       />
     </motion.button>

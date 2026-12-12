@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation';
 import { LoginForm } from '@/components/auth/LoginForm';
 import { getCurrentUserProfile } from '@/lib/auth/session';
 import { getEnv, isLocalDemoAuthEnabled } from '@/lib/env';
+import { sanitizeInternalRedirectPath } from '@/lib/utils';
 
 export default async function LoginPage({
   searchParams,
@@ -10,8 +11,7 @@ export default async function LoginPage({
 }): Promise<React.JSX.Element> {
   const profile = await getCurrentUserProfile();
   const params = await searchParams;
-  const nextPath =
-    params.next && params.next.startsWith('/') ? params.next : '/';
+  const nextPath = sanitizeInternalRedirectPath(params.next, '/');
 
   if (profile) {
     redirect(nextPath);

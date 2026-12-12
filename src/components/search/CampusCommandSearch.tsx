@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
 import { Command } from 'cmdk';
 import {
   ArrowRight,
@@ -20,8 +20,9 @@ import {
   type CampusClusterSlug,
 } from '@/lib/constants/clusters';
 import { HANOI_CATEGORIES_SEED } from '@/lib/constants/hanoi';
-import { formatReferencePriceVnd } from '@/lib/utils';
+import { formatReferencePriceVnd, stripVietnameseDiacritics } from '@/lib/utils';
 import { CategorySquircleIcon } from '@/components/shared/CategoryIcon';
+import { useCamPassStore } from '@/components/shared/CamPassInteractiveContext';
 import {
   Dialog,
   DialogContent,
@@ -35,18 +36,8 @@ const COURSE_CODES = [
   { code: 'MI1111', label: 'Giải tích 1 (Bách Khoa)' },
   { code: 'IT3011', label: 'Cấu trúc dữ liệu & Giải thuật' },
   { code: 'INE1050', label: 'Kinh tế Vi mô (ĐHQGHN)' },
-  { code: 'MAT1093', label: 'Đại số tuyến tính' },
+  { code: 'LAW201', label: 'Luật Dân sự (ĐH Luật)' },
 ];
-
-interface QuickSearchHit {
-  id: string;
-  slug: string;
-  title: string;
-  priceVnd: number;
-  isGiveaway: boolean;
-  landmarkShortName: string;
-  courseCode: string | null;
-}
 
 function loadRecentSearches(): string[] {
   if (typeof window === 'undefined') return [];
@@ -73,7 +64,7 @@ function saveRecentSearch(term: string): string[] {
   try {
     window.localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(next));
   } catch {
-    // Ignore storage quota errors in restricted webviews
+    // Ignore storage quota errors
   }
   return next;
 }
@@ -88,15 +79,22 @@ export function CampusCommandSearch({
   activeClusterSlug: CampusClusterSlug;
 }): React.JSX.Element | null {
   const router = useRouter();
+  const pathname = usePathname();
   const isDesktop = useIsDesktop();
-  const [query, setQuery] = useState('');
+  const {
+    allListings,
+    allBundles,
+    filter,
+    setFilterPatch,
+    openListingDetail,
+    openBundleDetail,
+  } = useCamPassStore();
+
+  const [query, setQuery] = useState(filter.query);
   const [recent, setRecent] = useState<string[]>([]);
-  const [hits, setHits] = useState<QuickSearchHit[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
 
   const cluster = getCampusClusterBySlug(activeClusterSlug);
 
-  // Keyboard shortcut Ctrl+K / Cmd+K
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -113,70 +111,49 @@ export function CampusCommandSearch({
   useEffect(() => {
     if (open) {
       setRecent(loadRecentSearches());
-    } else {
-      setQuery('');
-      setHits([]);
+      setQuery(filter.query);
     }
-  }, [open]);
+  }, [open, filter.query]);
 
-  // Debounced live lookup
-  useEffect(() => {
-    const trimmed = query.trim();
-    if (!open || trimmed.length < 2) {
-      setHits([]);
-      setIsLoading(false);
-      return;
-    }
+  // 0ms instant client matching against Single Source of Truth listings
+  const liveHits = useMemo(() => {
+    const trimmed = stripVietnameseDiacritics(query).toLowerCase().trim();
+    if (trimmed.length < 1) return [];
+    const tokens = trimmed.split(/\s+/).filter(Boolean);
+    return allListings
+      .filter((it) => {
+        const hay = stripVietnameseDiacritics(
+          `${it.title} ${it.description} ${it.landmarkShortName} ${it.academicMeta?.courseCode ?? ''}`
+        ).toLowerCase();
+        return tokens.every((tk) => hay.includes(tk));
+      })
+      .slice(0, 6);
+  }, [allListings, query]);
 
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      setIsLoading(true);
-      try {
-        const params = new URLSearchParams({
-          q: trimmed,
-          cluster: activeClusterSlug,
-        });
-        const resp = await fetch(`/api/search/quick?${params.toString()}`, {
-          signal: controller.signal,
-        });
-        if (resp.ok) {
-          const json = (await resp.json()) as { items?: QuickSearchHit[] };
-          setHits(json.items ?? []);
-        }
-      } catch {
-        // Ignore abort / offline
-      } finally {
-        setIsLoading(false);
-      }
-    }, 180);
-
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [query, open, activeClusterSlug]);
-
-  const navigateWithQuery = useCallback(
+  const applySearchQuery = useCallback(
     (term: string) => {
       const clean = term.trim();
       if (clean) {
         setRecent(saveRecentSearch(clean));
       }
+      setFilterPatch({ query: clean });
       onOpenChange(false);
-      const params = new URLSearchParams();
-      if (clean) params.set('q', clean);
-      if (cluster.district) params.set('district', cluster.district);
-      router.push(`/search?${params.toString()}`);
+      if (pathname !== '/') {
+        router.push(clean ? `/?q=${encodeURIComponent(clean)}` : '/');
+      }
     },
-    [cluster.district, onOpenChange, router]
+    [onOpenChange, pathname, router, setFilterPatch]
   );
 
-  const navigateToPath = useCallback(
-    (href: string) => {
+  const applyCategoryJump = useCallback(
+    (catSlug: string) => {
+      setFilterPatch({ category: catSlug, onlyFree: false });
       onOpenChange(false);
-      router.push(href);
+      if (pathname !== '/') {
+        router.push(`/?cat=${catSlug}`);
+      }
     },
-    [onOpenChange, router]
+    [onOpenChange, pathname, router, setFilterPatch]
   );
 
   const clearRecent = () => {
@@ -198,11 +175,16 @@ export function CampusCommandSearch({
         <Command.Input
           autoFocus
           value={query}
-          onValueChange={setQuery}
+          onValueChange={(val) => {
+            setQuery(val);
+            if (pathname === '/') {
+              setFilterPatch({ query: val });
+            }
+          }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && query.trim().length > 0 && hits.length === 0) {
+            if (e.key === 'Enter' && query.trim().length > 0) {
               e.preventDefault();
-              navigateWithQuery(query);
+              applySearchQuery(query);
             }
           }}
           placeholder={`Tìm giáo trình, mã môn MI1111, quạt cây tại ${cluster.shortLabel}...`}
@@ -211,9 +193,12 @@ export function CampusCommandSearch({
         {query ? (
           <button
             type="button"
-            onClick={() => setQuery('')}
+            onClick={() => {
+              setQuery('');
+              setFilterPatch({ query: '' });
+            }}
             aria-label="Xóa từ khóa"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -222,7 +207,7 @@ export function CampusCommandSearch({
           <button
             type="button"
             onClick={() => onOpenChange(false)}
-            className="inline-flex min-h-9 items-center rounded-lg px-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+            className="inline-flex min-h-9 items-center rounded-lg px-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
           >
             Đóng
           </button>
@@ -231,16 +216,19 @@ export function CampusCommandSearch({
 
       <Command.List className="max-h-[75dvh] flex-1 overflow-y-auto p-2 sm:max-h-[440px]">
         {query.trim().length > 0 ? (
-          <Command.Group heading="Tìm kiếm trực tiếp" className="px-1 py-1 text-[11px] font-semibold text-slate-500">
+          <Command.Group
+            heading="Lọc ngay trên bảng tin"
+            className="px-1 py-1 text-[11px] font-semibold text-slate-500"
+          >
             <Command.Item
               value={`search-submit-${query}`}
-              onSelect={() => navigateWithQuery(query)}
+              onSelect={() => applySearchQuery(query)}
               className="flex min-h-11 cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-sm font-semibold text-slate-900 aria-selected:bg-[#ECFDF5] aria-selected:text-[#047857]"
             >
               <span className="flex items-center gap-2.5 truncate">
                 <Search className="h-4 w-4 shrink-0 text-[#059669]" />
                 <span className="truncate">
-                  Tìm &ldquo;{query.trim()}&rdquo; tại {cluster.shortLabel}
+                  Áp dụng lọc &ldquo;{query.trim()}&rdquo; ({liveHits.length} món khớp)
                 </span>
               </span>
               <ArrowRight className="h-4 w-4 shrink-0 text-slate-400" />
@@ -248,22 +236,19 @@ export function CampusCommandSearch({
           </Command.Group>
         ) : null}
 
-        {isLoading ? (
-          <div className="px-3 py-3 text-xs text-slate-500">
-            Đang quét bảng tin Hà Nội...
-          </div>
-        ) : null}
-
-        {hits.length > 0 ? (
+        {liveHits.length > 0 ? (
           <Command.Group
-            heading="Tin đăng khớp nhanh"
+            heading="Tin đăng khớp tức thì"
             className="px-1 py-1 text-[11px] font-semibold text-slate-500"
           >
-            {hits.map((item) => (
+            {liveHits.map((item) => (
               <Command.Item
                 key={item.id}
                 value={item.id}
-                onSelect={() => navigateToPath(`/items/${item.slug}`)}
+                onSelect={() => {
+                  onOpenChange(false);
+                  openListingDetail(item.id);
+                }}
                 className="flex min-h-12 cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2 text-xs aria-selected:bg-slate-100"
               >
                 <div className="min-w-0 flex-1">
@@ -272,7 +257,9 @@ export function CampusCommandSearch({
                   </p>
                   <p className="mt-0.5 truncate text-[11px] text-slate-500">
                     {item.landmarkShortName}
-                    {item.courseCode ? ` • #${item.courseCode}` : ''}
+                    {item.academicMeta?.courseCode
+                      ? ` • #${item.academicMeta.courseCode}`
+                      : ''}
                   </p>
                 </div>
                 <span className="shrink-0 font-bold text-[#059669] tabular-nums">
@@ -283,7 +270,6 @@ export function CampusCommandSearch({
           </Command.Group>
         ) : null}
 
-        {/* Lịch sử tìm gần đây */}
         {recent.length > 0 && query.trim().length === 0 ? (
           <div className="px-1 py-1">
             <div className="flex items-center justify-between px-2 py-1">
@@ -293,7 +279,7 @@ export function CampusCommandSearch({
               <button
                 type="button"
                 onClick={clearRecent}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 hover:text-rose-600"
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 hover:text-rose-600 cursor-pointer"
               >
                 <Trash2 className="h-3 w-3" />
                 Xóa
@@ -304,8 +290,8 @@ export function CampusCommandSearch({
                 <button
                   key={term}
                   type="button"
-                  onClick={() => navigateWithQuery(term)}
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-[#EEF2F6] px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200"
+                  onClick={() => applySearchQuery(term)}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-[#EEF2F6] px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200 cursor-pointer"
                 >
                   <Clock className="h-3 w-3 text-slate-500" />
                   {term}
@@ -315,7 +301,6 @@ export function CampusCommandSearch({
           </div>
         ) : null}
 
-        {/* Từ khóa hot theo cụm trường */}
         <div className="px-1 py-1">
           <p className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             <Flame className="h-3.5 w-3.5 text-[#EA580C]" />
@@ -326,12 +311,16 @@ export function CampusCommandSearch({
               <button
                 key={kw}
                 type="button"
-                onClick={() =>
-                  kw === 'Tặng 0đ'
-                    ? navigateToPath('/?free=1')
-                    : navigateWithQuery(kw)
-                }
-                className="inline-flex min-h-9 items-center rounded-full border border-slate-200/80 bg-white px-3 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-[#059669] hover:bg-[#ECFDF5] hover:text-[#047857]"
+                onClick={() => {
+                  if (kw === 'Tặng 0đ') {
+                    setFilterPatch({ onlyFree: true, category: '' });
+                    onOpenChange(false);
+                    if (pathname !== '/') router.push('/?free=1');
+                  } else {
+                    applySearchQuery(kw);
+                  }
+                }}
+                className="inline-flex min-h-9 items-center rounded-full border border-slate-200/80 bg-white px-3 py-1 text-xs font-semibold text-slate-700 transition-colors hover:border-[#059669] hover:bg-[#ECFDF5] hover:text-[#047857] cursor-pointer"
               >
                 {kw}
               </button>
@@ -339,7 +328,6 @@ export function CampusCommandSearch({
           </div>
         </div>
 
-        {/* Tìm nhanh theo mã môn */}
         <Command.Group
           heading="Tìm theo mã học phần"
           className="px-1 py-1 text-[11px] font-semibold text-slate-500"
@@ -349,7 +337,7 @@ export function CampusCommandSearch({
               <Command.Item
                 key={c.code}
                 value={c.code}
-                onSelect={() => navigateWithQuery(c.code)}
+                onSelect={() => applySearchQuery(c.code)}
                 className="flex min-h-10 cursor-pointer items-center gap-2 rounded-xl border border-slate-200/70 bg-[#F6F8FA] px-2.5 py-1.5 text-xs aria-selected:border-[#4F46E5] aria-selected:bg-[#EEF2FF]"
               >
                 <Hash className="h-3.5 w-3.5 shrink-0 text-[#4F46E5]" />
@@ -362,28 +350,36 @@ export function CampusCommandSearch({
           </div>
         </Command.Group>
 
-        {/* Lối tắt nhanh: Combo Chuyển Trọ & Trạm Tặng 0đ & Danh mục */}
         <Command.Group
           heading="Nhảy nhanh tới chuyên mục"
           className="px-1 py-1 text-[11px] font-semibold text-slate-500"
         >
-          <Command.Item
-            value="shortcut-bundles"
-            onSelect={() => navigateToPath('/bundles')}
-            className="flex min-h-11 cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-xs font-semibold text-slate-900 aria-selected:bg-orange-50"
-          >
-            <span className="flex items-center gap-2.5">
-              <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-orange-100 text-[#EA580C]">
-                <PackageOpen className="h-4 w-4" />
+          {allBundles[0] ? (
+            <Command.Item
+              value="shortcut-bundles"
+              onSelect={() => {
+                onOpenChange(false);
+                openBundleDetail(allBundles[0]!.id);
+              }}
+              className="flex min-h-11 cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-xs font-semibold text-slate-900 aria-selected:bg-orange-50"
+            >
+              <span className="flex items-center gap-2.5">
+                <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-orange-100 text-[#EA580C]">
+                  <PackageOpen className="h-4 w-4" />
+                </span>
+                <span>Combo Chuyển Trọ đang đếm ngược ({allBundles.length})</span>
               </span>
-              <span>Combo Chuyển Trọ đang đếm ngược</span>
-            </span>
-            <ArrowRight className="h-4 w-4 text-slate-400" />
-          </Command.Item>
+              <ArrowRight className="h-4 w-4 text-slate-400" />
+            </Command.Item>
+          ) : null}
 
           <Command.Item
             value="shortcut-giveaway"
-            onSelect={() => navigateToPath('/?free=1')}
+            onSelect={() => {
+              setFilterPatch({ onlyFree: true, category: '' });
+              onOpenChange(false);
+              if (pathname !== '/') router.push('/?free=1');
+            }}
             className="flex min-h-11 cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-xs font-semibold text-slate-900 aria-selected:bg-amber-50"
           >
             <span className="flex items-center gap-2.5">
@@ -399,7 +395,7 @@ export function CampusCommandSearch({
             <Command.Item
               key={cat.slug}
               value={`cat-${cat.slug}`}
-              onSelect={() => navigateToPath(`/?cat=${cat.slug}`)}
+              onSelect={() => applyCategoryJump(cat.slug)}
               className="flex min-h-11 cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-xs font-medium text-slate-800 aria-selected:bg-slate-100"
             >
               <span className="flex items-center gap-2.5 truncate">
@@ -422,7 +418,6 @@ export function CampusCommandSearch({
     return null;
   }
 
-  // Mobile: Full-Screen Search Overlay
   if (!isDesktop) {
     return (
       <div
@@ -436,13 +431,9 @@ export function CampusCommandSearch({
     );
   }
 
-  // Desktop: Clean Command Palette Dialog
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        hideCloseButton
-        className="max-w-2xl overflow-hidden p-0"
-      >
+      <DialogContent hideCloseButton className="max-w-2xl overflow-hidden p-0">
         <DialogTitle className="sr-only">Tìm kiếm thông minh CamPass</DialogTitle>
         <DialogDescription className="sr-only">
           Tìm kiếm giáo trình, mã môn, đồ chuyển trọ hoặc danh mục tại Hà Nội

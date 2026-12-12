@@ -14,6 +14,7 @@ import { stripVietnameseDiacritics } from '@/lib/utils';
 
 export interface SearchListingsFilter {
   query?: string;
+  sellerId?: string;
   district?: HanoiDistrict;
   landmarkId?: number;
   categorySlug?: string;
@@ -31,6 +32,7 @@ export interface SearchListingsFilter {
 export interface ListingCardDto {
   id: string;
   slug: string;
+  sellerId: string;
   bundleId: string | null;
   title: string;
   description: string;
@@ -42,14 +44,19 @@ export interface ListingCardDto {
   status: string;
   hanoiDistrict: HanoiDistrict;
   academicMeta: AcademicMeta | null;
+  meetupNote: string | null;
   images: ListingImageItem[];
   isBoosted: boolean;
   boostedUntil: Date | null;
   createdAt: Date;
   categoryName: string;
   categorySlug: string;
+  requiresAdult18Plus: boolean;
+  landmarkId: number;
   landmarkName: string;
   landmarkShortName: string;
+  landmarkSafeHint: string;
+  landmarkIsMinorSafe: boolean;
   sellerUsername: string;
   sellerFullName: string;
   sellerIsEduVerified: boolean;
@@ -85,7 +92,7 @@ export async function searchListings(
     await ensureDatabaseReady();
   }
 
-  const pageSize = Math.min(Math.max(filter.limit ?? 12, 1), 40);
+  const pageSize = Math.min(Math.max(filter.limit ?? 12, 1), 80);
   const normalizedQuery = filter.query
     ? stripVietnameseDiacritics(filter.query)
         .toLowerCase()
@@ -101,6 +108,9 @@ export async function searchListings(
     eq(users.isBanned, false),
   ];
 
+  if (filter.sellerId) {
+    conditions.push(eq(listings.sellerId, filter.sellerId));
+  }
   if (filter.district) {
     conditions.push(eq(listings.hanoiDistrict, filter.district));
   }
@@ -188,6 +198,7 @@ export async function searchListings(
     .select({
       id: listings.id,
       slug: listings.slug,
+      sellerId: listings.sellerId,
       bundleId: listings.bundleId,
       title: listings.title,
       description: listings.description,
@@ -199,13 +210,18 @@ export async function searchListings(
       status: listings.status,
       hanoiDistrict: listings.hanoiDistrict,
       academicMeta: listings.academicMeta,
+      meetupNote: listings.meetupNote,
       images: listings.images,
       boostedUntil: listings.boostedUntil,
       createdAt: listings.createdAt,
       categoryName: categories.name,
       categorySlug: categories.slug,
+      requiresAdult18Plus: categories.requiresAdult18Plus,
+      landmarkId: hanoiLandmarks.id,
       landmarkName: hanoiLandmarks.name,
       landmarkShortName: hanoiLandmarks.shortName,
+      landmarkSafeHint: hanoiLandmarks.safeSpotHint,
+      landmarkIsMinorSafe: hanoiLandmarks.isMinorSafeSpot,
       sellerUsername: users.username,
       sellerFullName: users.fullName,
       sellerIsEduVerified: users.isEduVerified,

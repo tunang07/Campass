@@ -1,3 +1,5 @@
+'use client';
+
 import React from 'react';
 import Link from 'next/link';
 import {
@@ -16,8 +18,10 @@ import { getCategoryVisual } from '@/lib/constants/clusters';
 
 export function ListingCard({
   item,
+  onOpenDetail,
 }: {
   item: ListingCardDto;
+  onOpenDetail?: (item: ListingCardDto) => void;
 }): React.JSX.Element {
   const rawCoverImage = item.images[0]?.url;
   const coverImage = rawCoverImage
@@ -25,6 +29,14 @@ export function ListingCard({
     : undefined;
   const categoryVisual = getCategoryVisual(item.categorySlug, item.categoryName);
   const isReserved = item.status === 'RESERVED';
+  const isPassed = item.status === 'PASSED';
+
+  const handleCardClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (onOpenDetail) {
+      e.preventDefault();
+      onOpenDetail(item);
+    }
+  };
 
   return (
     <article className="surface-card surface-card-hover group relative flex flex-col overflow-hidden rounded-2xl">
@@ -32,6 +44,7 @@ export function ListingCard({
       <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#EEF2F6]">
         <Link
           href={`/items/${item.slug}`}
+          onClick={handleCardClick}
           className="block h-full w-full focus-visible:outline-none"
         >
           {coverImage ? (
@@ -41,7 +54,7 @@ export function ListingCard({
               loading="lazy"
               decoding="async"
               className={`h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03] ${
-                isReserved ? 'opacity-70 grayscale-[20%]' : ''
+                isReserved || isPassed ? 'opacity-70 grayscale-[20%]' : ''
               }`}
             />
           ) : (
@@ -66,11 +79,11 @@ export function ListingCard({
             </div>
           )}
 
-          {/* Lớp phủ mờ nhẹ nếu Đã có người hẹn */}
-          {isReserved ? (
+          {/* Lớp phủ mờ nhẹ nếu Đã có người hẹn hoặc Đã pass */}
+          {isReserved || isPassed ? (
             <div className="absolute inset-0 flex items-center justify-center bg-slate-900/35 backdrop-blur-[1px]">
               <span className="rounded-full bg-white/95 px-3 py-1 text-[11px] font-bold text-slate-900 shadow-xs">
-                Đã có người hẹn
+                {isPassed ? 'Đã có chủ mới' : 'Đã có người hẹn'}
               </span>
             </div>
           ) : null}
@@ -100,6 +113,7 @@ export function ListingCard({
       {/* Thân thẻ tối giản 3 dòng rõ ràng */}
       <Link
         href={`/items/${item.slug}`}
+        onClick={handleCardClick}
         className="flex flex-1 flex-col justify-between gap-2 p-2.5 sm:p-3"
       >
         <div className="space-y-1">

@@ -1,9 +1,8 @@
 'use client';
 
-import React, { useState, useTransition } from 'react';
-import Link from 'next/link';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { motion } from 'motion/react';
-import { parseAsString, useQueryStates } from 'nuqs';
 import {
   ArrowRight,
   BadgeCheck,
@@ -20,10 +19,17 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  getCampusClusterByDistrict,
   getCampusClusterBySlug,
   getCategoryVisual,
   HANOI_CAMPUS_CLUSTERS,
+  type CampusClusterSlug,
 } from '@/lib/constants/clusters';
+import {
+  HANOI_DISTRICTS,
+  HANOI_DISTRICT_LABELS,
+  type HanoiDistrict,
+} from '@/lib/constants/hanoi';
 import { cn } from '@/lib/utils';
 import type { ListingCardDto } from '@/services/search.service';
 import { BorderBeam } from '@/components/magic/BorderBeam';
@@ -31,12 +37,9 @@ import { BlurFade } from '@/components/magic/BlurFade';
 import { NumberTicker } from '@/components/magic/NumberTicker';
 import { CategorySquircleIcon } from '@/components/shared/CategoryIcon';
 import { ListingCard } from '@/components/listings/ListingCard';
-import {
-  FeaturedBundlesCarousel,
-  type FeaturedBundleCardDto,
-} from '@/components/home/FeaturedBundlesCarousel';
+import { FeaturedBundlesCarousel } from '@/components/home/FeaturedBundlesCarousel';
+import { useCamPassStore } from '@/components/shared/CamPassInteractiveContext';
 import { Button } from '@/components/ui/button';
-import { ListingGridSkeleton } from '@/components/ui/skeleton';
 
 export interface HomeCategoryDto {
   slug: string;
@@ -56,88 +59,133 @@ const COMMITMENT_ITEMS = [
 
 export function HomepageExperience({
   categories,
-  listings,
-  nextCursor,
-  bundles,
-  giveawaySpotlight,
-  freshSpotlight,
-  stats,
+  listings: initialServerListings,
 }: {
   categories: HomeCategoryDto[];
   listings: ListingCardDto[];
-  nextCursor: string | null;
-  bundles: FeaturedBundleCardDto[];
-  giveawaySpotlight: ListingCardDto[];
-  freshSpotlight: ListingCardDto[];
-  stats: {
-    activeInScopeCount: number;
-    giveawayTotalCount: number;
-  };
 }): React.JSX.Element {
-  const [isPending, startTransition] = useTransition();
+  const searchParams = useSearchParams();
+  const {
+    allListings,
+    allBundles,
+    filteredListings,
+    filter,
+    setFilterPatch,
+    resetFilters,
+    hasActiveFilters,
+    mergeServerListings,
+    openPostModal,
+    openListingDetail,
+    openBundleDetail,
+  } = useCamPassStore();
+
   const [heroTab, setHeroTab] = useState<HeroTabKey>('bundles');
+  const [visibleCount, setVisibleCount] = useState(12);
+  const lastAppliedParamsRef = useRef<string | null>(null);
 
-  const [filters, setFilters] = useQueryStates(
-    {
-      cluster: parseAsString.withDefault(''),
-      cat: parseAsString.withDefault(''),
-      free: parseAsString.withDefault(''),
-      under100k: parseAsString.withDefault(''),
-      edu: parseAsString.withDefault(''),
-      cond: parseAsString.withDefault(''),
-      sort: parseAsString.withDefault('newest'),
-      q: parseAsString.withDefault(''),
-      cursor: parseAsString.withDefault(''),
-    },
-    {
-      shallow: false,
-      startTransition,
+  // Merge server DB listings cleanly into the unified store
+  useEffect(() => {
+    if (initialServerListings.length > 0) {
+      mergeServerListings(initialServerListings);
     }
+  }, [initialServerListings, mergeServerListings]);
+
+  // Sync URL query params into unified filter on mount and when footer/header/bundle links change URL
+  const paramsString = searchParams.toString();
+  useEffect(() => {
+    const previous = lastAppliedParamsRef.current;
+    lastAppliedParamsRef.current = paramsString;
+
+    if (!paramsString) {
+      if (previous && previous.length > 0) {
+        resetFilters();
+      }
+      return;
+    }
+
+    const patch: Partial<typeof filter> = {};
+    const clusterP = searchParams.get('cluster') as CampusClusterSlug | null;
+    const districtP = searchParams.get('district') as HanoiDistrict | null;
+    const catP = searchParams.get('cat');
+    const freeP = searchParams.get('free');
+    const underP = searchParams.get('under100k');
+    const eduP = searchParams.get('edu');
+    const condP = searchParams.get('cond');
+    const sortP = searchParams.get('sort');
+    const qP = searchParams.get('q');
+
+    if (clusterP) {
+      patch.cluster = clusterP;
+      patch.district = '';
+    } else if (districtP && HANOI_DISTRICTS.includes(districtP)) {
+      const mappedCluster = getCampusClusterByDistrict(districtP);
+      patch.cluster = mappedCluster.slug;
+      patch.district = mappedCluster.slug === 'all' ? districtP : '';
+    }
+    if (catP) patch.category = catP;
+    if (freeP === '1') patch.onlyFree = true;
+    if (underP === '1') patch.under100k = true;
+    if (eduP === '1') patch.onlyEdu = true;
+    if (condP === 'LIKE_NEW') patch.onlyLikeNew = true;
+    if (sortP === 'price_asc' || sortP === 'price_desc') patch.sort = sortP;
+    if (qP) patch.query = qP;
+
+    if (Object.keys(patch).length > 0) {
+      setFilterPatch(patch);
+    }
+  }, [paramsString, searchParams, setFilterPatch, resetFilters]);
+
+  const activeCluster = getCampusClusterBySlug(filter.cluster);
+  const effectiveScopeDistrict = filter.district || activeCluster.district;
+  const activeScopeLabel = filter.district
+    ? HANOI_DISTRICT_LABELS[filter.district]
+    : filter.cluster === 'all'
+      ? 'Hà Nội'
+      : activeCluster.shortLabel;
+
+  // Dynamic Hero datasets synced to Single Source of Truth + active cluster/district
+  const heroBundles = useMemo(() => {
+    if (!effectiveScopeDistrict) return allBundles;
+    const matched = allBundles.filter(
+      (b) => b.hanoiDistrict === effectiveScopeDistrict
+    );
+    return matched.length > 0 ? matched : allBundles;
+  }, [allBundles, effectiveScopeDistrict]);
+
+  const giveawaySpotlight = useMemo(
+    () =>
+      allListings
+        .filter((it) => it.isGiveaway || it.priceVnd <= 0)
+        .slice(0, 4),
+    [allListings]
   );
 
-  const activeCluster = filters.cluster
-    ? getCampusClusterBySlug(filters.cluster)
-    : getCampusClusterBySlug('all');
-
-  const activeScopeLabel = filters.cluster
-    ? activeCluster.shortLabel
-    : 'Hà Nội';
-
-  const hasActiveFilters = Boolean(
-    filters.cat ||
-      filters.free === '1' ||
-      filters.under100k === '1' ||
-      filters.edu === '1' ||
-      filters.cond === 'LIKE_NEW' ||
-      filters.q
+  const freshSpotlight = useMemo(
+    () =>
+      [...allListings]
+        .sort(
+          (a, b) =>
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        )
+        .slice(0, 4),
+    [allListings]
   );
 
-  const updateFilter = (patch: Partial<typeof filters>) => {
-    void setFilters({
-      ...patch,
-      cursor: '',
-    });
-  };
+  const activeInScopeCount = useMemo(() => {
+    if (!effectiveScopeDistrict) return allListings.length;
+    return allListings.filter((i) => i.hanoiDistrict === effectiveScopeDistrict)
+      .length;
+  }, [allListings, effectiveScopeDistrict]);
 
-  const resetAllFilters = () => {
-    void setFilters({
-      cat: '',
-      free: '',
-      under100k: '',
-      edu: '',
-      cond: '',
-      sort: 'newest',
-      q: '',
-      cursor: '',
-    });
-  };
+  const giveawayTotalCount = useMemo(
+    () => allListings.filter((i) => i.isGiveaway || i.priceVnd <= 0).length,
+    [allListings]
+  );
 
-  const expandToAllHanoi = () => {
-    void setFilters({
-      cluster: '',
-      cursor: '',
-    });
-  };
+  const visibleListings = useMemo(
+    () => filteredListings.slice(0, visibleCount),
+    [filteredListings, visibleCount]
+  );
 
   const sidebarItems = [
     { slug: 'all', name: 'Tất cả đồ pass', iconName: 'LayoutGrid' },
@@ -153,7 +201,7 @@ export function HomepageExperience({
 
   return (
     <div className="mx-auto max-w-7xl space-y-5 px-3.5 py-4 sm:px-6 lg:py-5">
-      {/* 1. Horizontal Commitment Bar (Học trực tiếp từ dải Cam kết của Tiki — chỉ hiện trên /) */}
+      {/* 1. Horizontal Commitment Bar (Dải Cam kết Tiki — chỉ hiện trên /) */}
       <div className="no-scrollbar flex items-center gap-3 overflow-x-auto rounded-2xl border border-slate-200/80 bg-white px-4 py-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
         <span className="shrink-0 text-xs font-bold text-[#047857]">Cam kết</span>
         <span aria-hidden="true" className="h-4 w-px shrink-0 bg-slate-200" />
@@ -172,7 +220,7 @@ export function HomepageExperience({
 
       {/* 2. Desktop 2-Column Layout (Left Sticky Sidebar 240px + Main Feed) */}
       <div className="grid items-start gap-5 lg:grid-cols-[240px_minmax(0,1fr)]">
-        {/* Desktop Left Sticky Sidebar — Danh mục Squircle (kiểu Tiki + MISA AMIS) */}
+        {/* Desktop Left Sticky Sidebar — Danh mục Squircle */}
         <aside className="sticky top-20 hidden space-y-3 lg:block">
           <div className="surface-card rounded-2xl p-3">
             <p className="px-2 pb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">
@@ -182,10 +230,10 @@ export function HomepageExperience({
               {sidebarItems.map((cat) => {
                 const isSelected =
                   cat.slug === 'all'
-                    ? !filters.cat && filters.free !== '1'
+                    ? !filter.category && !filter.onlyFree
                     : cat.slug === 'giveaway'
-                      ? filters.free === '1'
-                      : filters.cat === cat.slug;
+                      ? filter.onlyFree
+                      : filter.category === cat.slug;
 
                 return (
                   <button
@@ -193,11 +241,11 @@ export function HomepageExperience({
                     type="button"
                     onClick={() => {
                       if (cat.slug === 'all') {
-                        updateFilter({ cat: '', free: '' });
+                        setFilterPatch({ category: '', onlyFree: false });
                       } else if (cat.slug === 'giveaway') {
-                        updateFilter({ cat: '', free: '1' });
+                        setFilterPatch({ category: '', onlyFree: true });
                       } else {
-                        updateFilter({ cat: cat.slug, free: '' });
+                        setFilterPatch({ category: cat.slug, onlyFree: false });
                       }
                     }}
                     className={cn(
@@ -226,13 +274,13 @@ export function HomepageExperience({
             </p>
             <div className="space-y-1">
               {HANOI_CAMPUS_CLUSTERS.slice(1, 5).map((cl) => {
-                const selected = filters.cluster === cl.slug;
+                const selected = filter.cluster === cl.slug;
                 return (
                   <button
                     key={cl.slug}
                     type="button"
                     onClick={() =>
-                      updateFilter({ cluster: selected ? '' : cl.slug })
+                      setFilterPatch({ cluster: selected ? 'all' : cl.slug })
                     }
                     className={cn(
                       'flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-xs font-semibold transition-colors cursor-pointer',
@@ -254,7 +302,7 @@ export function HomepageExperience({
 
         {/* Main Feed Column */}
         <div className="min-w-0 space-y-5">
-          {/* A. Khối Đầu trang — Trạm Pass Gấp & Combo Chuyển Trọ (TopCV Countdown + BorderBeam) */}
+          {/* A. Khối Đầu trang — Trạm Pass Gấp & Combo Chuyển Trọ */}
           <section className="relative overflow-hidden rounded-2xl border border-orange-200/70 bg-gradient-to-br from-amber-50/90 via-white to-emerald-50/70 p-4 shadow-[0_2px_10px_rgba(15,23,42,0.04)] sm:p-5">
             <BorderBeam
               size={220}
@@ -264,7 +312,7 @@ export function HomepageExperience({
             />
 
             <div className="relative z-10 space-y-4">
-              {/* Top Row: Segmented Pill Switcher + Create Combo CTA */}
+              {/* Top Row: 3 Segmented Tabs + Tạo link Combo 60s */}
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div
                   role="tablist"
@@ -294,7 +342,11 @@ export function HomepageExperience({
                         {active ? (
                           <motion.span
                             layoutId="hero-tab-pill"
-                            transition={{ type: 'spring', stiffness: 450, damping: 32 }}
+                            transition={{
+                              type: 'spring',
+                              stiffness: 450,
+                              damping: 32,
+                            }}
                             className={cn(
                               'absolute inset-0 rounded-full shadow-xs',
                               key === 'bundles'
@@ -313,23 +365,24 @@ export function HomepageExperience({
                 </div>
 
                 <Button
-                  asChild
+                  type="button"
                   size="sm"
                   variant="outline"
+                  onClick={() => openPostModal('bundle')}
                   className="rounded-full border-orange-200 bg-white/95 text-[#EA580C] hover:border-orange-300 hover:bg-orange-50"
                 >
-                  <Link href="/bundles/new">
-                    <PackageOpen className="h-4 w-4" />
-                    Tạo link Combo dọn phòng 60s →
-                  </Link>
+                  <PackageOpen className="h-4 w-4" />
+                  Tạo link Combo dọn phòng 60s →
                 </Button>
               </div>
 
-              {/* Headline + NumberTicker Social Proof Pill */}
+              {/* Headline + Live NumberTicker Social Proof Pill */}
               <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-end">
                 <div className="space-y-1">
                   <h1 className="text-xl font-bold leading-[1.2] tracking-tight text-slate-900 sm:text-2xl lg:text-[28px]">
-                    <span className="hero-gradient-text">Pass nhanh đồ trọ &amp; giáo trình</span>{' '}
+                    <span className="hero-gradient-text">
+                      Pass nhanh đồ trọ &amp; giáo trình
+                    </span>{' '}
                     quanh trường, gặp mặt 0đ trung gian
                   </h1>
                   <p className="text-xs leading-relaxed text-slate-600 sm:text-[13px]">
@@ -344,8 +397,8 @@ export function HomepageExperience({
                     <NumberTicker
                       value={
                         heroTab === 'giveaway'
-                          ? stats.giveawayTotalCount
-                          : stats.activeInScopeCount
+                          ? giveawayTotalCount
+                          : activeInScopeCount
                       }
                       className="font-bold text-[#065F46]"
                     />{' '}
@@ -356,38 +409,51 @@ export function HomepageExperience({
                 </div>
               </div>
 
-              {/* Tab Content */}
+              {/* Nội dung thật chuyển đổi theo 3 Tab Hero */}
               {heroTab === 'bundles' ? (
-                <FeaturedBundlesCarousel bundles={bundles} />
+                <FeaturedBundlesCarousel
+                  bundles={heroBundles}
+                  onOpenBundle={(id) => openBundleDetail(id)}
+                  onCreateBundle={() => openPostModal('bundle')}
+                />
               ) : heroTab === 'giveaway' ? (
                 <div className="space-y-2.5">
                   {giveawaySpotlight.length > 0 ? (
                     <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                      {giveawaySpotlight.slice(0, 4).map((item) => (
-                        <ListingCard key={item.id} item={item} />
+                      {giveawaySpotlight.map((item) => (
+                        <ListingCard
+                          key={item.id}
+                          item={item}
+                          onOpenDetail={(it) => openListingDetail(it.id)}
+                        />
                       ))}
                     </div>
                   ) : (
                     <p className="rounded-xl bg-white/80 p-4 text-xs text-slate-600">
-                      Chưa có món tặng 0đ nào trong cụm này — hãy là người đầu tiên chia sẻ giáo
-                      trình cũ cho khóa dưới!
+                      Chưa có món tặng 0đ nào — hãy chia sẻ giáo trình cũ cho khóa dưới!
                     </p>
                   )}
                   <div className="flex justify-end">
                     <button
                       type="button"
-                      onClick={() => updateFilter({ free: '1', cat: '' })}
+                      onClick={() =>
+                        setFilterPatch({ onlyFree: true, category: '' })
+                      }
                       className="inline-flex items-center gap-1 text-xs font-bold text-[#B45309] hover:underline cursor-pointer"
                     >
-                      Xem toàn bộ Trạm Tặng 0đ
+                      Lọc toàn bộ Trạm Tặng 0đ ở bảng tin dưới
                       <ArrowRight className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
               ) : (
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  {freshSpotlight.slice(0, 4).map((item) => (
-                    <ListingCard key={item.id} item={item} />
+                  {freshSpotlight.map((item) => (
+                    <ListingCard
+                      key={item.id}
+                      item={item}
+                      onOpenDetail={(it) => openListingDetail(it.id)}
+                    />
                   ))}
                 </div>
               )}
@@ -400,10 +466,10 @@ export function HomepageExperience({
               {sidebarItems.map((cat) => {
                 const isSelected =
                   cat.slug === 'all'
-                    ? !filters.cat && filters.free !== '1'
+                    ? !filter.category && !filter.onlyFree
                     : cat.slug === 'giveaway'
-                      ? filters.free === '1'
-                      : filters.cat === cat.slug;
+                      ? filter.onlyFree
+                      : filter.category === cat.slug;
 
                 return (
                   <button
@@ -411,11 +477,11 @@ export function HomepageExperience({
                     type="button"
                     onClick={() => {
                       if (cat.slug === 'all') {
-                        updateFilter({ cat: '', free: '' });
+                        setFilterPatch({ category: '', onlyFree: false });
                       } else if (cat.slug === 'giveaway') {
-                        updateFilter({ cat: '', free: '1' });
+                        setFilterPatch({ category: '', onlyFree: true });
                       } else {
-                        updateFilter({ cat: cat.slug, free: '' });
+                        setFilterPatch({ category: cat.slug, onlyFree: false });
                       }
                     }}
                     className={cn(
@@ -439,46 +505,50 @@ export function HomepageExperience({
             </div>
           </section>
 
-          {/* C. Quick Filter Chips Rail + Sort */}
+          {/* C. Quick Filter Chips Rail + Sort (Single Source of Truth) */}
           <section className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-lg font-bold tracking-tight text-slate-900 sm:text-xl">
-                  {filters.free === '1'
+                  {filter.onlyFree
                     ? 'Trạm Tặng Đồ 0đ Cho Khóa Dưới'
-                    : filters.cat
-                      ? getCategoryVisual(filters.cat, 'Danh mục').shortName
-                      : `Tin pass quanh ${activeScopeLabel}`}
+                    : filter.category
+                      ? getCategoryVisual(filter.category, 'Danh mục').shortName
+                      : `Tin pass quanh ${activeScopeLabel}`}{' '}
+                  <span className="text-sm font-semibold text-slate-400 tabular-nums">
+                    ({filteredListings.length})
+                  </span>
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Mọi mức giá là Giá pass tham khảo • Hẹn gặp kiểm tra đồ trực tiếp tại điểm an toàn
+                  Mọi mức giá là Giá pass tham khảo • Hẹn gặp kiểm tra đồ trực tiếp tại điểm an
+                  toàn
                 </p>
               </div>
 
               <select
                 aria-label="Sắp xếp tin đăng"
-                value={filters.sort}
-                onChange={(e) => updateFilter({ sort: e.target.value })}
-                className="min-h-10 rounded-full border border-slate-200/90 bg-white px-3.5 text-xs font-semibold text-slate-700 focus-visible:border-[#059669] focus-visible:outline-none"
+                value={filter.sort}
+                onChange={(e) =>
+                  setFilterPatch({
+                    sort: e.target.value as 'newest' | 'price_asc' | 'price_desc',
+                  })
+                }
+                className="min-h-10 rounded-full border border-slate-200/90 bg-white px-3.5 text-xs font-semibold text-slate-700 focus-visible:border-[#059669] focus-visible:outline-none cursor-pointer"
               >
                 <option value="newest">Mới đăng nhất</option>
-                <option value="price_asc">Giá pass thấp → cao</option>
-                <option value="price_desc">Giá pass cao → thấp</option>
+                <option value="price_asc">Giá tăng dần</option>
+                <option value="price_desc">Giá giảm dần</option>
               </select>
             </div>
 
-            {/* Quick Chips */}
+            {/* Filter Chips đồng bộ Single Source of Truth */}
             <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-0.5">
               <button
                 type="button"
-                onClick={() =>
-                  updateFilter({
-                    under100k: filters.under100k === '1' ? '' : '1',
-                  })
-                }
+                onClick={() => setFilterPatch({ under100k: !filter.under100k })}
                 className={cn(
                   'inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-colors cursor-pointer',
-                  filters.under100k === '1'
+                  filter.under100k
                     ? 'border-[#059669] bg-[#ECFDF5] text-[#047857]'
                     : 'border-slate-200/90 bg-white text-slate-700 hover:border-slate-300'
                 )}
@@ -489,14 +559,16 @@ export function HomepageExperience({
               <button
                 type="button"
                 onClick={() =>
-                  updateFilter({
+                  setFilterPatch({
                     cluster:
-                      filters.cluster === 'bach-kinh-xay' ? '' : 'bach-kinh-xay',
+                      filter.cluster === 'bach-kinh-xay'
+                        ? 'all'
+                        : 'bach-kinh-xay',
                   })
                 }
                 className={cn(
                   'inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-colors cursor-pointer',
-                  filters.cluster === 'bach-kinh-xay'
+                  filter.cluster === 'bach-kinh-xay'
                     ? 'border-[#059669] bg-[#ECFDF5] text-[#047857]'
                     : 'border-slate-200/90 bg-white text-slate-700 hover:border-slate-300'
                 )}
@@ -507,12 +579,10 @@ export function HomepageExperience({
 
               <button
                 type="button"
-                onClick={() =>
-                  updateFilter({ edu: filters.edu === '1' ? '' : '1' })
-                }
+                onClick={() => setFilterPatch({ onlyEdu: !filter.onlyEdu })}
                 className={cn(
                   'inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-colors cursor-pointer',
-                  filters.edu === '1'
+                  filter.onlyEdu
                     ? 'border-[#4F46E5] bg-[#EEF2FF] text-[#4F46E5]'
                     : 'border-slate-200/90 bg-white text-slate-700 hover:border-slate-300'
                 )}
@@ -524,13 +594,11 @@ export function HomepageExperience({
               <button
                 type="button"
                 onClick={() =>
-                  updateFilter({
-                    cond: filters.cond === 'LIKE_NEW' ? '' : 'LIKE_NEW',
-                  })
+                  setFilterPatch({ onlyLikeNew: !filter.onlyLikeNew })
                 }
                 className={cn(
                   'inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-colors cursor-pointer',
-                  filters.cond === 'LIKE_NEW'
+                  filter.onlyLikeNew
                     ? 'border-[#059669] bg-[#ECFDF5] text-[#047857]'
                     : 'border-slate-200/90 bg-white text-slate-700 hover:border-slate-300'
                 )}
@@ -541,12 +609,10 @@ export function HomepageExperience({
 
               <button
                 type="button"
-                onClick={() =>
-                  updateFilter({ free: filters.free === '1' ? '' : '1' })
-                }
+                onClick={() => setFilterPatch({ onlyFree: !filter.onlyFree })}
                 className={cn(
                   'inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-colors cursor-pointer',
-                  filters.free === '1'
+                  filter.onlyFree
                     ? 'border-amber-400 bg-[#FEF3C7] text-[#B45309]'
                     : 'border-slate-200/90 bg-white text-slate-700 hover:border-slate-300'
                 )}
@@ -555,25 +621,20 @@ export function HomepageExperience({
                 <span>Tặng 0đ</span>
               </button>
 
-              {hasActiveFilters || filters.cluster ? (
+              {hasActiveFilters ? (
                 <button
                   type="button"
-                  onClick={() => {
-                    resetAllFilters();
-                    expandToAllHanoi();
-                  }}
+                  onClick={resetFilters}
                   className="inline-flex min-h-10 shrink-0 items-center gap-1 rounded-full px-3 text-xs font-semibold text-rose-600 hover:bg-rose-50 cursor-pointer"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  Xóa lọc
+                  Đặt lại bộ lọc
                 </button>
               ) : null}
             </div>
 
-            {/* D. Main Listing Grid (with Skeleton transition & Actionable Empty State) */}
-            {isPending ? (
-              <ListingGridSkeleton count={8} />
-            ) : listings.length === 0 ? (
+            {/* D. Main Listing Grid + Actionable Empty State */}
+            {visibleListings.length === 0 ? (
               <div className="surface-card flex flex-col items-center justify-center gap-3 rounded-2xl px-6 py-12 text-center">
                 <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#EEF2F6] text-slate-500">
                   <SearchX className="h-7 w-7" />
@@ -581,53 +642,63 @@ export function HomepageExperience({
                 <div className="max-w-md space-y-1">
                   <h3 className="text-base font-bold text-slate-900">
                     Chưa có ai pass{' '}
-                    {filters.q ? `"${filters.q}"` : 'món phù hợp bộ lọc này'} ở{' '}
-                    {activeScopeLabel}
+                    {filter.query.trim()
+                      ? `"${filter.query.trim()}"`
+                      : 'món phù hợp bộ lọc này'}{' '}
+                    ở {activeScopeLabel}
                   </h3>
                   <p className="text-xs leading-relaxed text-slate-600">
-                    Bạn có thể mở rộng phạm vi tìm ra toàn TP. Hà Nội hoặc bỏ bớt tiêu chí lọc để
-                    xem ngay các món đang sẵn sàng hẹn gặp.
+                    Bạn có thể mở rộng phạm vi ra toàn TP. Hà Nội hoặc đặt lại bộ lọc để xem ngay
+                    tất cả các món đang mở.
                   </p>
                 </div>
                 <div className="flex flex-wrap justify-center gap-2 pt-1">
-                  {filters.cluster ? (
-                    <Button type="button" onClick={expandToAllHanoi}>
+                  {filter.cluster !== 'all' ? (
+                    <Button
+                      type="button"
+                      onClick={() => setFilterPatch({ cluster: 'all' })}
+                    >
                       <MapPin className="h-4 w-4" />
                       Mở rộng tìm toàn Hà Nội
                     </Button>
                   ) : null}
                   <Button
                     type="button"
-                    variant={filters.cluster ? 'outline' : 'default'}
-                    onClick={resetAllFilters}
+                    variant={filter.cluster !== 'all' ? 'outline' : 'default'}
+                    onClick={resetFilters}
                   >
                     <RotateCcw className="h-4 w-4" />
-                    Xóa bộ lọc
+                    Đặt lại bộ lọc
                   </Button>
                 </div>
               </div>
             ) : (
               <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 xl:grid-cols-4">
-                {listings.map((item, idx) => (
+                {visibleListings.map((item, idx) => (
                   <BlurFade key={item.id} delay={idx * 0.03}>
-                    <ListingCard item={item} />
+                    <ListingCard
+                      item={item}
+                      onOpenDetail={(it) => openListingDetail(it.id)}
+                    />
                   </BlurFade>
                 ))}
               </div>
             )}
 
-            {/* E. Cursor Pagination CTA */}
-            {nextCursor ? (
+            {/* E. Xem thêm tin */}
+            {filteredListings.length > visibleCount ? (
               <div className="flex justify-center pt-3">
                 <Button
                   type="button"
                   variant="outline"
                   size="lg"
-                  disabled={isPending}
-                  onClick={() => void setFilters({ cursor: nextCursor })}
+                  onClick={() => setVisibleCount((c) => c + 8)}
                   className="rounded-full px-6"
                 >
-                  <span>Xem thêm tin tại {activeScopeLabel}</span>
+                  <span>
+                    Xem thêm tin tại {activeScopeLabel} (còn{' '}
+                    {filteredListings.length - visibleCount} món)
+                  </span>
                   <ArrowRight className="h-4 w-4" />
                 </Button>
               </div>

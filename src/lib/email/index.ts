@@ -600,21 +600,43 @@ export async function sendTransactionalEmail(
   throw finalError;
 }
 
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeEmailHref(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    return escapeHtml(trimmed);
+  }
+  return escapeHtml(DOMAIN_TOPOLOGY.productionUrl);
+}
+
 export function buildEduOtpEmailHtml(params: {
   fullName: string;
   otpCode: string;
   eduEmail: string;
 }): string {
+  const safeFullName = escapeHtml(params.fullName);
+  const safeEduEmail = escapeHtml(params.eduEmail);
+  const safeOtp = escapeHtml(params.otpCode);
+  const safeSupport = escapeHtml(DOMAIN_TOPOLOGY.supportEmail);
+
   return `
     <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
       <h2 style="color:#065f46;margin:0 0 12px;">Xác thực Huy hiệu Sinh viên .edu.vn — CamPass Hà Nội</h2>
-      <p>Chào <strong>${params.fullName}</strong>,</p>
-      <p>Bạn vừa yêu cầu gắn Huy hiệu Sinh viên xác thực cho hộp thư <code>${params.eduEmail}</code> (Chính sách Zero-ID-Card: không thu thập ảnh thẻ sinh viên).</p>
+      <p>Chào <strong>${safeFullName}</strong>,</p>
+      <p>Bạn vừa yêu cầu gắn Huy hiệu Sinh viên xác thực cho hộp thư <code>${safeEduEmail}</code> (Chính sách Zero-ID-Card: không thu thập ảnh thẻ sinh viên).</p>
       <div style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:12px;padding:16px;text-align:center;margin:20px 0;">
-        <span style="font-size:28px;font-weight:800;letter-spacing:6px;color:#047857;">${params.otpCode}</span>
+        <span style="font-size:28px;font-weight:800;letter-spacing:6px;color:#047857;">${safeOtp}</span>
       </div>
       <p style="font-size:13px;color:#475569;">Mã có hiệu lực trong 10 phút. Huy hiệu xanh giúp tin đăng của bạn được ưu tiên hiển thị trên bảng tin cụm trường.</p>
-      <p style="font-size:12px;color:#64748b;margin-top:16px;border-top:1px solid #e2e8f0;padding-top:12px;">Hỗ trợ &amp; khiếu nại dữ liệu cá nhân: <a href="mailto:${DOMAIN_TOPOLOGY.supportEmail}">${DOMAIN_TOPOLOGY.supportEmail}</a></p>
+      <p style="font-size:12px;color:#64748b;margin-top:16px;border-top:1px solid #e2e8f0;padding-top:12px;">Hỗ trợ &amp; khiếu nại dữ liệu cá nhân: <a href="mailto:${safeSupport}">${safeSupport}</a></p>
     </div>
   `.trim();
 }
@@ -626,15 +648,21 @@ export function buildNewChatInquiryEmailHtml(params: {
   messagePreview: string;
   conversationUrl: string;
 }): string {
+  const safeRecipient = escapeHtml(params.recipientName);
+  const safeSender = escapeHtml(params.senderName);
+  const safeTitle = escapeHtml(params.listingTitle);
+  const safePreview = escapeHtml(params.messagePreview);
+  const safeUrl = sanitizeEmailHref(params.conversationUrl);
+
   return `
     <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
       <h2 style="color:#065f46;margin:0 0 12px;">Bạn có tin nhắn mới trên CamPass Hà Nội</h2>
-      <p>Chào <strong>${params.recipientName}</strong>,</p>
-      <p><strong>${params.senderName}</strong> vừa nhắn cho bạn về món đồ <strong>${params.listingTitle}</strong>:</p>
+      <p>Chào <strong>${safeRecipient}</strong>,</p>
+      <p><strong>${safeSender}</strong> vừa nhắn cho bạn về món đồ <strong>${safeTitle}</strong>:</p>
       <blockquote style="background:#f8fafc;border-left:4px solid #059669;margin:16px 0;padding:12px 14px;color:#334155;">
-        ${params.messagePreview}
+        ${safePreview}
       </blockquote>
-      <a href="${params.conversationUrl}" style="display:inline-block;background:#059669;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600;">Trả lời &amp; Chốt Lịch Hẹn Xem Đồ</a>
+      <a href="${safeUrl}" style="display:inline-block;background:#059669;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600;">Trả lời &amp; Chốt Lịch Hẹn Xem Đồ</a>
       <p style="font-size:12px;color:#64748b;margin-top:14px;">(Hệ thống tự động gộp tối đa 1 email thông báo mỗi 30 phút để không làm phiền bạn).</p>
     </div>
   `.trim();
@@ -647,14 +675,20 @@ export function buildAppointmentReminderEmailHtml(params: {
   scheduledAtText: string;
   appointmentCode: string;
 }): string {
+  const safeRecipient = escapeHtml(params.recipientName);
+  const safeTitle = escapeHtml(params.listingTitle);
+  const safeLandmark = escapeHtml(params.landmarkName);
+  const safeScheduledAt = escapeHtml(params.scheduledAtText);
+  const safeCode = escapeHtml(params.appointmentCode);
+
   return `
     <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
-      <h2 style="color:#0f172a;margin:0 0 12px;">Nhắc lịch hẹn xem đồ sau 2 giờ — Mã #${params.appointmentCode}</h2>
-      <p>Chào <strong>${params.recipientName}</strong>,</p>
-      <p>Bạn có lịch hẹn trực tiếp cho món đồ <strong>${params.listingTitle}</strong>:</p>
+      <h2 style="color:#0f172a;margin:0 0 12px;">Nhắc lịch hẹn xem đồ sau 2 giờ — Mã #${safeCode}</h2>
+      <p>Chào <strong>${safeRecipient}</strong>,</p>
+      <p>Bạn có lịch hẹn trực tiếp cho món đồ <strong>${safeTitle}</strong>:</p>
       <ul>
-        <li><strong>Điểm hẹn an toàn:</strong> ${params.landmarkName}</li>
-        <li><strong>Thời gian:</strong> ${params.scheduledAtText}</li>
+        <li><strong>Điểm hẹn an toàn:</strong> ${safeLandmark}</li>
+        <li><strong>Thời gian:</strong> ${safeScheduledAt}</li>
       </ul>
       <p style="font-size:13px;color:#b45309;background:#fffbeb;padding:10px;border-radius:8px;">
         Lưu ý an toàn: Tuyệt đối không chuyển khoản đặt cọc tiền mặt trước khi gặp mặt kiểm tra đồ trực tiếp.
@@ -671,16 +705,23 @@ export function buildWishlistMatchEmailHtml(params: {
   districtLabel: string;
   listingUrl: string;
 }): string {
+  const safeRecipient = escapeHtml(params.recipientName);
+  const safeKeyword = escapeHtml(params.keyword);
+  const safeTitle = escapeHtml(params.listingTitle);
+  const safePrice = escapeHtml(params.priceText);
+  const safeDistrict = escapeHtml(params.districtLabel);
+  const safeUrl = sanitizeEmailHref(params.listingUrl);
+
   return `
     <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
       <h2 style="color:#065f46;margin:0 0 12px;">Đã có người đăng đúng sách/đồ bạn đang tìm!</h2>
-      <p>Chào <strong>${params.recipientName}</strong>,</p>
-      <p>Wishlist từ khóa <strong>"${params.keyword}"</strong> vừa khớp với tin đăng mới tại ${params.districtLabel}:</p>
+      <p>Chào <strong>${safeRecipient}</strong>,</p>
+      <p>Wishlist từ khóa <strong>"${safeKeyword}"</strong> vừa khớp với tin đăng mới tại ${safeDistrict}:</p>
       <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:12px;padding:14px;margin:16px 0;">
-        <p style="margin:0 0 6px;font-weight:700;">${params.listingTitle}</p>
-        <p style="margin:0;color:#059669;font-weight:700;">Giá pass tham khảo: ${params.priceText}</p>
+        <p style="margin:0 0 6px;font-weight:700;">${safeTitle}</p>
+        <p style="margin:0;color:#059669;font-weight:700;">Giá pass tham khảo: ${safePrice}</p>
       </div>
-      <a href="${params.listingUrl}" style="display:inline-block;background:#059669;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600;">Xem chi tiết &amp; Đặt Lịch Hẹn Xem Đồ</a>
+      <a href="${safeUrl}" style="display:inline-block;background:#059669;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600;">Xem chi tiết &amp; Đặt Lịch Hẹn Xem Đồ</a>
     </div>
   `.trim();
 }
@@ -690,14 +731,20 @@ export function buildDeliverabilityTestEmailHtml(params: {
   testedBy: string;
   timestampIso: string;
 }): string {
+  const safeTarget = escapeHtml(params.targetEmail);
+  const safeTestedBy = escapeHtml(params.testedBy);
+  const safeTs = escapeHtml(params.timestampIso);
+  const safeSender = escapeHtml(DOMAIN_TOPOLOGY.transactionalSenderEmail);
+  const safeProdUrl = escapeHtml(DOMAIN_TOPOLOGY.productionUrl);
+
   return `
     <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
       <h2 style="color:#065f46;margin:0 0 12px;">CamPass v4.1 — Kiểm tra khả năng gửi thư .edu.vn (SPF/DKIM/DMARC)</h2>
-      <p>Thư kiểm thử được gửi từ <code>${DOMAIN_TOPOLOGY.transactionalSenderEmail}</code> tới <code>${params.targetEmail}</code>.</p>
+      <p>Thư kiểm thử được gửi từ <code>${safeSender}</code> tới <code>${safeTarget}</code>.</p>
       <ul>
-        <li><strong>Người kích hoạt:</strong> ${params.testedBy}</li>
-        <li><strong>Thời điểm (UTC):</strong> ${params.timestampIso}</li>
-        <li><strong>Tên miền:</strong> ${DOMAIN_TOPOLOGY.productionUrl}</li>
+        <li><strong>Người kích hoạt:</strong> ${safeTestedBy}</li>
+        <li><strong>Thời điểm (UTC):</strong> ${safeTs}</li>
+        <li><strong>Tên miền:</strong> ${safeProdUrl}</li>
       </ul>
     </div>
   `.trim();
