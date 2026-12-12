@@ -1,0 +1,97 @@
+import crypto from 'node:crypto';
+import { getEnv } from '@/lib/env';
+
+export interface ImageKitClientAuthParams {
+  token: string;
+  expire: number;
+  signature: string;
+  publicKey: string;
+  urlEndpoint: string;
+}
+
+const deletedFileAuditLog: string[] = [];
+
+export function getDeletedImageKitFileIdsForTesting(): readonly string[] {
+  return deletedFileAuditLog;
+}
+
+export function clearDeletedImageKitAuditForTesting(): void {
+  deletedFileAuditLog.length = 0;
+}
+
+/**
+ * Tạo chữ ký upload trực tiếp từ trình duyệt lên ImageKit (HMAC-SHA1 chuẩn ImageKit).
+ */
+export function createImageKitUploadSignature(params?: {
+  token?: string;
+  expireUnixSeconds?: number;
+}): ImageKitClientAuthParams {
+  const env = getEnv();
+  const token = params?.token ?? crypto.randomUUID();
+  const expire =
+    params?.expireUnixSeconds ?? Math.floor(Date.now() / 1000) + 15 * 60;
+
+  const signature = crypto
+    .createHmac('sha1', env.IMAGEKIT_PRIVATE_KEY)
+    .update(`${token}${expire}`, 'utf8')
+    .digest('hex');
+
+  return {
+    token,
+    expire,
+    signature,
+    publicKey: env.NEXT_PUBLIC_IMAGEKIT_PUBLIC_KEY,
+    urlEndpoint: env.NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT,
+  };
+}
+
+/**
+ * Xóa sạch ảnh gốc trên ImageKit khi người dùng xóa bài, hủy nháp, xóa tài khoản hoặc Admin gỡ bài.
+ */
+export async function deleteImageKitFiles(fileIds: string[]): Promise<{
+  deletedCount: number;
+  mode: 'local_stub' | 'imagekit_live';
+}> {
+  const uniqueIds = Array.from(
+    new Set(fileIds.map((id) => id.trim()).filter((id) => id.length > 0))
+  );
+
+  if (uniqueIds.length === 0) {
+    return { deletedCount: 0, mode: 'local_stub' };
+  }
+
+  const env = getEnv();
+  deletedFileAuditLog.push(...uniqueIds);
+
+  if (
+    env.IMAGEKIT_PRIVATE_KEY === 'private_local_dev_key' ||
+    env.IMAGEKIT_PRIVATE_KEY === 'private_example_key'
+  ) {
+    return { deletedCount: uniqueIds.length, mode: 'local_stub' };
+  }
+
+  const basicAuth = Buffer.from(`${env.IMAGEKIT_PRIVATE_KEY}:`, 'utf8').toString(
+    'base64'
+  );
+
+  const response = await fetch(
+    'https://api.imagekit.io/v1/files/batch/deleteByFileIds',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${basicAuth}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ fileIds: uniqueIds }),
+    }
+  );
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(
+      `[ImageKit Cleanup Failed] HTTP ${response.status}: ${errText}`
+    );
+  }
+
+  return { deletedCount: uniqueIds.length, mode: 'imagekit_live' };
+}

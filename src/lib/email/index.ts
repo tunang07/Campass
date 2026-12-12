@@ -1,0 +1,704 @@
+import { eq } from 'drizzle-orm';
+import { getVietnamCurrentYmd } from '@/lib/age-guard';
+import { DOMAIN_TOPOLOGY } from '@/lib/domain';
+import { getEnv } from '@/lib/env';
+import { consumeRateLimit } from '@/lib/rate-limit';
+import { db, type AppDatabase } from '@/db';
+import { ensureDatabaseReady } from '@/db/ensure-ready';
+import { rateLimits } from '@/db/schema';
+
+export type TransactionalEmailTag =
+  | 'EDU_OTP'
+  | 'NEW_CHAT_INQUIRY'
+  | 'APPOINTMENT_REMINDER'
+  | 'WISHLIST_MATCH'
+  | 'ADMIN_DELIVERABILITY_TEST';
+
+export interface SendEmailInput {
+  to: string;
+  subject: string;
+  html: string;
+  tag: TransactionalEmailTag;
+  replyTo?: string;
+}
+
+export interface SendEmailOptions {
+  maxAttempts?: number;
+  baseBackoffMs?: number;
+  fetchImpl?: typeof fetch;
+  sleepImpl?: (ms: number) => Promise<void>;
+  database?: AppDatabase;
+  skipDbQuotaTracking?: boolean;
+}
+
+export interface SendEmailResult {
+  delivered: boolean;
+  skippedReason?: 'WISHLIST_DISABLED_IN_LIVE' | 'DAILY_QUOTA_RESERVED_FOR_OTP';
+  mode: 'console' | 'brevo_live' | 'resend_live';
+  messageId?: string;
+  attempts: number;
+  durationMs: number;
+}
+
+export interface ConsoleEmailLogEntry extends SendEmailInput {
+  sentAt: string;
+  textPreview: string;
+  extractedOtp?: string;
+}
+
+export interface EmailDeliveryLogEntry {
+  timestamp: string;
+  mode: 'console' | 'brevo_live' | 'resend_live';
+  tag: TransactionalEmailTag;
+  recipientDomain: string;
+  sender: string;
+  status: 'DELIVERED' | 'SKIPPED_QUOTA' | 'FAILED';
+  attempts: number;
+  durationMs: number;
+  httpStatus?: number;
+  messageId?: string;
+  errorMessage?: string;
+}
+
+export const BREVO_DAILY_QUOTA_CEILINGS: Record<TransactionalEmailTag, number> = {
+  EDU_OTP: 300,
+  ADMIN_DELIVERABILITY_TEST: 300,
+  NEW_CHAT_INQUIRY: 240,
+  APPOINTMENT_REMINDER: 240,
+  WISHLIST_MATCH: 180,
+};
+
+const MAX_LOG_BUFFER = 50;
+const DEFAULT_MAX_ATTEMPTS = 2;
+const DEFAULT_BASE_BACKOFF_MS = 400;
+
+const recentConsoleEmails: ConsoleEmailLogEntry[] = [];
+const recentDeliveryLogs: EmailDeliveryLogEntry[] = [];
+
+export function getRecentConsoleEmailsForInspection(): readonly ConsoleEmailLogEntry[] {
+  return recentConsoleEmails;
+}
+
+export function clearConsoleEmailsForTesting(): void {
+  recentConsoleEmails.length = 0;
+}
+
+export function getRecentEmailDeliveryLogs(): readonly EmailDeliveryLogEntry[] {
+  return recentDeliveryLogs;
+}
+
+export function clearEmailDeliveryLogsForTesting(): void {
+  recentDeliveryLogs.length = 0;
+}
+
+const FREE_WEBMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'yahoo.com',
+  'hotmail.com',
+  'outlook.com',
+  'icloud.com',
+]);
+
+function getTodayQuotaKey(now: Date = new Date()): string {
+  const ymd = getVietnamCurrentYmd(now);
+  const mm = String(ymd.month).padStart(2, '0');
+  const dd = String(ymd.day).padStart(2, '0');
+  return `email_daily_quota:${ymd.year}-${mm}-${dd}`;
+}
+
+/**
+ * Đọc trạng thái hạn ngạch email trong ngày từ PostgreSQL (bền vững qua mọi lần Serverless cold-start).
+ */
+export async function getDailyEmailQuotaStatus(
+  database: AppDatabase = db,
+  now: Date = new Date()
+): Promise<{
+  dateKey: string;
+  usedToday: number;
+  brevoFreeLimit: number;
+  remainingForOtp: number;
+  remainingForChatAndReminders: number;
+}> {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+  const dateKey = getTodayQuotaKey(now);
+  const rows = await database
+    .select()
+    .from(rateLimits)
+    .where(eq(rateLimits.key, dateKey))
+    .limit(1);
+
+  const existing = rows[0];
+  const usedToday =
+    existing && existing.resetAt.getTime() > now.getTime() ? existing.count : 0;
+
+  return {
+    dateKey,
+    usedToday,
+    brevoFreeLimit: 300,
+    remainingForOtp: Math.max(0, 300 - usedToday),
+    remainingForChatAndReminders: Math.max(0, 240 - usedToday),
+  };
+}
+
+/**
+ * Kiểm tra & cộng nguyên tử bộ đếm hạn ngạch ngày trong 1 dòng DB duy nhất (`email_daily_quota:YYYY-MM-DD`).
+ */
+async function reserveDailyEmailQuotaSlot(params: {
+  tag: TransactionalEmailTag;
+  database?: AppDatabase;
+}): Promise<{ allowed: boolean; currentCount: number }> {
+  const ceiling = BREVO_DAILY_QUOTA_CEILINGS[params.tag];
+  try {
+    const rl = await consumeRateLimit({
+      key: getTodayQuotaKey(),
+      limit: ceiling,
+      windowSeconds: 26 * 3600,
+      database: params.database,
+    });
+    return {
+      allowed: rl.allowed,
+      currentCount: ceiling - rl.remaining,
+    };
+  } catch {
+    // Nếu chạy unit test thuần không khởi tạo DB (mock fetch), cho phép gửi để test transport
+    return { allowed: true, currentCount: 1 };
+  }
+}
+
+function recordDeliveryLog(entry: EmailDeliveryLogEntry): void {
+  recentDeliveryLogs.unshift(entry);
+  if (recentDeliveryLogs.length > MAX_LOG_BUFFER) {
+    recentDeliveryLogs.pop();
+  }
+
+  if (process.env.NODE_ENV !== 'test') {
+    const logMethod = entry.status === 'FAILED' ? console.error : console.info;
+    logMethod(
+      JSON.stringify({
+        event: 'campass.email.delivery',
+        ...entry,
+      })
+    );
+  }
+}
+
+function stripHtmlToPreview(html: string): string {
+  return html
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 280);
+}
+
+function extractRecipientDomain(email: string): string {
+  return email.split('@')[1]?.toLowerCase() ?? 'unknown';
+}
+
+function isRetryableHttpStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
+
+async function defaultSleep(ms: number): Promise<void> {
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function sendViaResendApi(params: {
+  input: SendEmailInput;
+  senderName: string;
+  senderEmail: string;
+  replyTo: string;
+  resendApiKey: string;
+  fetchFn: typeof fetch;
+}): Promise<{ messageId?: string; httpStatus: number }> {
+  const response = await params.fetchFn('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${params.resendApiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from: `${params.senderName} <${params.senderEmail}>`,
+      to: [params.input.to],
+      reply_to: params.replyTo,
+      subject: params.input.subject,
+      html: params.input.html,
+      tags: [{ name: 'category', value: params.input.tag }],
+    }),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(
+      `[EmailProvider/Resend] API trả mã lỗi ${response.status}: ${errText}`
+    );
+  }
+
+  const data = (await response.json()) as { id?: string };
+  return { messageId: data.id, httpStatus: response.status };
+}
+
+/**
+ * EmailProvider Abstraction (CamPass v4.1 — Serverless-Safe Quota & Resend Failover):
+ * - `EMAIL_MODE=console`: Local development default — logs OTP + rendered payload without hitting Brevo quota.
+ * - `EMAIL_MODE=brevo_live`: Brevo HTTP REST API with strict 2-attempt exponential backoff,
+ *   PostgreSQL atomic daily quota guard (`180 / 240 / 300`), Wishlist cut-switch, and optional Resend failover.
+ * - `EMAIL_MODE=resend_live`: Direct Resend HTTP REST API.
+ */
+export async function sendTransactionalEmail(
+  input: SendEmailInput,
+  options?: SendEmailOptions
+): Promise<SendEmailResult> {
+  const env = getEnv();
+  const startedAt = Date.now();
+  const recipientDomain = extractRecipientDomain(input.to);
+  const replyTo = input.replyTo ?? env.NEXT_PUBLIC_SUPPORT_EMAIL;
+
+  if (env.EMAIL_MODE === 'console') {
+    const textPreview = stripHtmlToPreview(input.html);
+    const otpMatch = /\b(\d{6})\b/.exec(`${input.subject} ${textPreview}`);
+    const extractedOtp = otpMatch?.[1];
+
+    const entry: ConsoleEmailLogEntry = {
+      ...input,
+      replyTo,
+      sentAt: new Date().toISOString(),
+      textPreview,
+      extractedOtp,
+    };
+    recentConsoleEmails.unshift(entry);
+    if (recentConsoleEmails.length > MAX_LOG_BUFFER) {
+      recentConsoleEmails.pop();
+    }
+
+    const durationMs = Date.now() - startedAt;
+    if (process.env.NODE_ENV !== 'test') {
+      console.info('[EMAIL_CONSOLE_PREVIEW]', {
+        from: `${env.BREVO_SENDER_NAME} <${env.BREVO_SENDER_EMAIL}>`,
+        replyTo,
+        to: input.to,
+        tag: input.tag,
+        subject: input.subject,
+        otp: extractedOtp ?? null,
+        preview: textPreview,
+      });
+    }
+
+    recordDeliveryLog({
+      timestamp: entry.sentAt,
+      mode: 'console',
+      tag: input.tag,
+      recipientDomain,
+      sender: env.BREVO_SENDER_EMAIL,
+      status: 'DELIVERED',
+      attempts: 1,
+      durationMs,
+      messageId: `console-${Date.now()}`,
+    });
+
+    return {
+      delivered: true,
+      mode: 'console',
+      attempts: 1,
+      durationMs,
+    };
+  }
+
+  // Cắt bỏ tiêu hao quota Wishlist trên môi trường thật theo khuyến nghị Hội đồng Thẩm định
+  if (input.tag === 'WISHLIST_MATCH' && !env.ENABLE_WISHLIST_EMAILS) {
+    const durationMs = Date.now() - startedAt;
+    recordDeliveryLog({
+      timestamp: new Date().toISOString(),
+      mode: env.EMAIL_MODE,
+      tag: input.tag,
+      recipientDomain,
+      sender: env.BREVO_SENDER_EMAIL,
+      status: 'SKIPPED_QUOTA',
+      attempts: 0,
+      durationMs,
+      errorMessage: 'Wishlist email disabled by ENABLE_WISHLIST_EMAILS=false to protect OTP quota',
+    });
+    return {
+      delivered: false,
+      skippedReason: 'WISHLIST_DISABLED_IN_LIVE',
+      mode: env.EMAIL_MODE,
+      attempts: 0,
+      durationMs,
+    };
+  }
+
+  const senderDomain = extractRecipientDomain(env.BREVO_SENDER_EMAIL);
+  if (FREE_WEBMAIL_DOMAINS.has(senderDomain)) {
+    const msg = `[EmailProvider] Cấm dùng địa chỉ ${env.BREVO_SENDER_EMAIL} gửi qua Brevo/Resend (máy chủ .edu.vn sẽ chặn DMARC). Hãy dùng tên miền xác thực ${DOMAIN_TOPOLOGY.transactionalSenderEmail}.`;
+    recordDeliveryLog({
+      timestamp: new Date().toISOString(),
+      mode: env.EMAIL_MODE,
+      tag: input.tag,
+      recipientDomain,
+      sender: env.BREVO_SENDER_EMAIL,
+      status: 'FAILED',
+      attempts: 0,
+      durationMs: Date.now() - startedAt,
+      errorMessage: msg,
+    });
+    throw new Error(msg);
+  }
+
+  const fetchFn = options?.fetchImpl ?? fetch;
+
+  // Kiểm tra bộ gác hạn ngạch bền vững trên PostgreSQL (nếu không tắt trong unit test thuần)
+  let currentCount = 0;
+  if (!options?.skipDbQuotaTracking && options?.fetchImpl === undefined) {
+    const quota = await reserveDailyEmailQuotaSlot({
+      tag: input.tag,
+      database: options?.database,
+    });
+    currentCount = quota.currentCount;
+
+    if (!quota.allowed) {
+      // Nếu có cấu hình Resend dự phòng thì tự động chuyển mạch sang Resend
+      if (env.RESEND_API_KEY.trim().length > 0) {
+        const resendRes = await sendViaResendApi({
+          input,
+          senderName: env.BREVO_SENDER_NAME,
+          senderEmail: env.BREVO_SENDER_EMAIL,
+          replyTo,
+          resendApiKey: env.RESEND_API_KEY,
+          fetchFn,
+        });
+        const durationMs = Date.now() - startedAt;
+        recordDeliveryLog({
+          timestamp: new Date().toISOString(),
+          mode: 'resend_live',
+          tag: input.tag,
+          recipientDomain,
+          sender: env.BREVO_SENDER_EMAIL,
+          status: 'DELIVERED',
+          attempts: 1,
+          durationMs,
+          httpStatus: resendRes.httpStatus,
+          messageId: resendRes.messageId,
+        });
+        return {
+          delivered: true,
+          mode: 'resend_live',
+          messageId: resendRes.messageId,
+          attempts: 1,
+          durationMs,
+        };
+      }
+
+      const durationMs = Date.now() - startedAt;
+      recordDeliveryLog({
+        timestamp: new Date().toISOString(),
+        mode: env.EMAIL_MODE,
+        tag: input.tag,
+        recipientDomain,
+        sender: env.BREVO_SENDER_EMAIL,
+        status: 'SKIPPED_QUOTA',
+        attempts: 0,
+        durationMs,
+        errorMessage: `Skipped ${input.tag} to preserve Brevo 300/day OTP reserve`,
+      });
+      return {
+        delivered: false,
+        skippedReason: 'DAILY_QUOTA_RESERVED_FOR_OTP',
+        mode: env.EMAIL_MODE,
+        attempts: 0,
+        durationMs,
+      };
+    }
+  }
+
+  // Nếu chọn trực tiếp resend_live hoặc Brevo đã vượt mốc cảnh báo 250/300 và có RESEND_API_KEY
+  if (
+    env.EMAIL_MODE === 'resend_live' ||
+    (currentCount > 250 && env.RESEND_API_KEY.trim().length > 0)
+  ) {
+    const resendRes = await sendViaResendApi({
+      input,
+      senderName: env.BREVO_SENDER_NAME,
+      senderEmail: env.BREVO_SENDER_EMAIL,
+      replyTo,
+      resendApiKey: env.RESEND_API_KEY,
+      fetchFn,
+    });
+    const durationMs = Date.now() - startedAt;
+    recordDeliveryLog({
+      timestamp: new Date().toISOString(),
+      mode: 'resend_live',
+      tag: input.tag,
+      recipientDomain,
+      sender: env.BREVO_SENDER_EMAIL,
+      status: 'DELIVERED',
+      attempts: 1,
+      durationMs,
+      httpStatus: resendRes.httpStatus,
+      messageId: resendRes.messageId,
+    });
+    return {
+      delivered: true,
+      mode: 'resend_live',
+      messageId: resendRes.messageId,
+      attempts: 1,
+      durationMs,
+    };
+  }
+
+  if (!env.BREVO_API_KEY) {
+    const msg = '[EmailProvider] BREVO_API_KEY bắt buộc phải có khi EMAIL_MODE=brevo_live';
+    recordDeliveryLog({
+      timestamp: new Date().toISOString(),
+      mode: 'brevo_live',
+      tag: input.tag,
+      recipientDomain,
+      sender: env.BREVO_SENDER_EMAIL,
+      status: 'FAILED',
+      attempts: 0,
+      durationMs: Date.now() - startedAt,
+      errorMessage: msg,
+    });
+    throw new Error(msg);
+  }
+
+  const maxAttempts = Math.min(Math.max(options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS, 1), 2);
+  const baseBackoffMs = options?.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
+  const sleepFn = options?.sleepImpl ?? defaultSleep;
+
+  let lastError: Error | null = null;
+  let lastHttpStatus: number | undefined;
+  let attemptsMade = 0;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    attemptsMade = attempt;
+    try {
+      const response = await fetchFn('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          accept: 'application/json',
+          'content-type': 'application/json',
+          'api-key': env.BREVO_API_KEY,
+        },
+        body: JSON.stringify({
+          sender: {
+            name: env.BREVO_SENDER_NAME,
+            email: env.BREVO_SENDER_EMAIL,
+          },
+          replyTo: {
+            email: replyTo,
+            name: 'CamPass Support Hanoi',
+          },
+          to: [{ email: input.to }],
+          subject: input.subject,
+          htmlContent: input.html,
+          tags: [input.tag],
+        }),
+      });
+
+      lastHttpStatus = response.status;
+
+      if (response.ok) {
+        const data = (await response.json()) as { messageId?: string };
+        const durationMs = Date.now() - startedAt;
+
+        recordDeliveryLog({
+          timestamp: new Date().toISOString(),
+          mode: 'brevo_live',
+          tag: input.tag,
+          recipientDomain,
+          sender: env.BREVO_SENDER_EMAIL,
+          status: 'DELIVERED',
+          attempts: attemptsMade,
+          durationMs,
+          httpStatus: response.status,
+          messageId: data.messageId,
+        });
+
+        return {
+          delivered: true,
+          mode: 'brevo_live',
+          messageId: data.messageId,
+          attempts: attemptsMade,
+          durationMs,
+        };
+      }
+
+      const errBody = await response.text();
+      lastError = new Error(
+        `[EmailProvider] Brevo API trả mã lỗi ${response.status}: ${errBody}`
+      );
+
+      // Failover tức thì sang Resend nếu Brevo trả 429 (chạm trần ngày)
+      if (response.status === 429 && env.RESEND_API_KEY.trim().length > 0) {
+        const resendRes = await sendViaResendApi({
+          input,
+          senderName: env.BREVO_SENDER_NAME,
+          senderEmail: env.BREVO_SENDER_EMAIL,
+          replyTo,
+          resendApiKey: env.RESEND_API_KEY,
+          fetchFn,
+        });
+        const durationMs = Date.now() - startedAt;
+        recordDeliveryLog({
+          timestamp: new Date().toISOString(),
+          mode: 'resend_live',
+          tag: input.tag,
+          recipientDomain,
+          sender: env.BREVO_SENDER_EMAIL,
+          status: 'DELIVERED',
+          attempts: attemptsMade,
+          durationMs,
+          httpStatus: resendRes.httpStatus,
+          messageId: resendRes.messageId,
+        });
+        return {
+          delivered: true,
+          mode: 'resend_live',
+          messageId: resendRes.messageId,
+          attempts: attemptsMade,
+          durationMs,
+        };
+      }
+
+      if (!isRetryableHttpStatus(response.status) || attempt >= maxAttempts) {
+        break;
+      }
+    } catch (error) {
+      lastError =
+        error instanceof Error
+          ? error
+          : new Error('[EmailProvider] Lỗi kết nối mạng tới Brevo REST API');
+      if (attempt >= maxAttempts) {
+        break;
+      }
+    }
+
+    const backoffMs = baseBackoffMs * Math.pow(2, attempt - 1);
+    await sleepFn(backoffMs);
+  }
+
+  const finalError =
+    lastError ?? new Error('[EmailProvider] Không thể gửi email qua Brevo REST API');
+
+  recordDeliveryLog({
+    timestamp: new Date().toISOString(),
+    mode: 'brevo_live',
+    tag: input.tag,
+    recipientDomain,
+    sender: env.BREVO_SENDER_EMAIL,
+    status: 'FAILED',
+    attempts: attemptsMade,
+    durationMs: Date.now() - startedAt,
+    httpStatus: lastHttpStatus,
+    errorMessage: finalError.message,
+  });
+
+  throw finalError;
+}
+
+export function buildEduOtpEmailHtml(params: {
+  fullName: string;
+  otpCode: string;
+  eduEmail: string;
+}): string {
+  return `
+    <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
+      <h2 style="color:#065f46;margin:0 0 12px;">Xác thực Huy hiệu Sinh viên .edu.vn — CamPass Hà Nội</h2>
+      <p>Chào <strong>${params.fullName}</strong>,</p>
+      <p>Bạn vừa yêu cầu gắn Huy hiệu Sinh viên xác thực cho hộp thư <code>${params.eduEmail}</code> (Chính sách Zero-ID-Card: không thu thập ảnh thẻ sinh viên).</p>
+      <div style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:12px;padding:16px;text-align:center;margin:20px 0;">
+        <span style="font-size:28px;font-weight:800;letter-spacing:6px;color:#047857;">${params.otpCode}</span>
+      </div>
+      <p style="font-size:13px;color:#475569;">Mã có hiệu lực trong 10 phút. Huy hiệu xanh giúp tin đăng của bạn được ưu tiên hiển thị trên bảng tin cụm trường.</p>
+      <p style="font-size:12px;color:#64748b;margin-top:16px;border-top:1px solid #e2e8f0;padding-top:12px;">Hỗ trợ &amp; khiếu nại dữ liệu cá nhân: <a href="mailto:${DOMAIN_TOPOLOGY.supportEmail}">${DOMAIN_TOPOLOGY.supportEmail}</a></p>
+    </div>
+  `.trim();
+}
+
+export function buildNewChatInquiryEmailHtml(params: {
+  recipientName: string;
+  senderName: string;
+  listingTitle: string;
+  messagePreview: string;
+  conversationUrl: string;
+}): string {
+  return `
+    <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
+      <h2 style="color:#065f46;margin:0 0 12px;">Bạn có tin nhắn mới trên CamPass Hà Nội</h2>
+      <p>Chào <strong>${params.recipientName}</strong>,</p>
+      <p><strong>${params.senderName}</strong> vừa nhắn cho bạn về món đồ <strong>${params.listingTitle}</strong>:</p>
+      <blockquote style="background:#f8fafc;border-left:4px solid #059669;margin:16px 0;padding:12px 14px;color:#334155;">
+        ${params.messagePreview}
+      </blockquote>
+      <a href="${params.conversationUrl}" style="display:inline-block;background:#059669;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600;">Trả lời &amp; Chốt Lịch Hẹn Xem Đồ</a>
+      <p style="font-size:12px;color:#64748b;margin-top:14px;">(Hệ thống tự động gộp tối đa 1 email thông báo mỗi 30 phút để không làm phiền bạn).</p>
+    </div>
+  `.trim();
+}
+
+export function buildAppointmentReminderEmailHtml(params: {
+  recipientName: string;
+  listingTitle: string;
+  landmarkName: string;
+  scheduledAtText: string;
+  appointmentCode: string;
+}): string {
+  return `
+    <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
+      <h2 style="color:#0f172a;margin:0 0 12px;">Nhắc lịch hẹn xem đồ sau 2 giờ — Mã #${params.appointmentCode}</h2>
+      <p>Chào <strong>${params.recipientName}</strong>,</p>
+      <p>Bạn có lịch hẹn trực tiếp cho món đồ <strong>${params.listingTitle}</strong>:</p>
+      <ul>
+        <li><strong>Điểm hẹn an toàn:</strong> ${params.landmarkName}</li>
+        <li><strong>Thời gian:</strong> ${params.scheduledAtText}</li>
+      </ul>
+      <p style="font-size:13px;color:#b45309;background:#fffbeb;padding:10px;border-radius:8px;">
+        Lưu ý an toàn: Tuyệt đối không chuyển khoản đặt cọc tiền mặt trước khi gặp mặt kiểm tra đồ trực tiếp.
+      </p>
+    </div>
+  `.trim();
+}
+
+export function buildWishlistMatchEmailHtml(params: {
+  recipientName: string;
+  keyword: string;
+  listingTitle: string;
+  priceText: string;
+  districtLabel: string;
+  listingUrl: string;
+}): string {
+  return `
+    <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
+      <h2 style="color:#065f46;margin:0 0 12px;">Đã có người đăng đúng sách/đồ bạn đang tìm!</h2>
+      <p>Chào <strong>${params.recipientName}</strong>,</p>
+      <p>Wishlist từ khóa <strong>"${params.keyword}"</strong> vừa khớp với tin đăng mới tại ${params.districtLabel}:</p>
+      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:12px;padding:14px;margin:16px 0;">
+        <p style="margin:0 0 6px;font-weight:700;">${params.listingTitle}</p>
+        <p style="margin:0;color:#059669;font-weight:700;">Giá pass tham khảo: ${params.priceText}</p>
+      </div>
+      <a href="${params.listingUrl}" style="display:inline-block;background:#059669;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600;">Xem chi tiết &amp; Đặt Lịch Hẹn Xem Đồ</a>
+    </div>
+  `.trim();
+}
+
+export function buildDeliverabilityTestEmailHtml(params: {
+  targetEmail: string;
+  testedBy: string;
+  timestampIso: string;
+}): string {
+  return `
+    <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
+      <h2 style="color:#065f46;margin:0 0 12px;">CamPass v4.1 — Kiểm tra khả năng gửi thư .edu.vn (SPF/DKIM/DMARC)</h2>
+      <p>Thư kiểm thử được gửi từ <code>${DOMAIN_TOPOLOGY.transactionalSenderEmail}</code> tới <code>${params.targetEmail}</code>.</p>
+      <ul>
+        <li><strong>Người kích hoạt:</strong> ${params.testedBy}</li>
+        <li><strong>Thời điểm (UTC):</strong> ${params.timestampIso}</li>
+        <li><strong>Tên miền:</strong> ${DOMAIN_TOPOLOGY.productionUrl}</li>
+      </ul>
+    </div>
+  `.trim();
+}

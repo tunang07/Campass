@@ -1,0 +1,39 @@
+# Dependencies
+/node_modules
+/.pnp
+.pnp.*
+
+# Next.js
+/.next/
+/out/
+next-env.d.ts
+
+# Production & Build
+/build
+/dist
+
+# Local PGlite & Test Data
+/.local-pgdata/
+/backups/
+/playwright-report/
+/test-results/
+/coverage/
+
+# Env files
+.env
+.env*.local
+
+# Debug & OS
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+.DS_Store
+*.pem
+*.tsbuildinfo
+
+# Sentry
+.sentryclirc
+
+# Local agent skill cache
+/.agents/

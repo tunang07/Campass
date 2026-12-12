@@ -1,0 +1,233 @@
+import { z } from 'zod';
+import { DOMAIN_TOPOLOGY } from '@/lib/domain';
+
+const hex32BytesRegex = /^[0-9a-fA-F]{64}$/;
+
+const optionalHex32Schema = z
+  .string()
+  .optional()
+  .default('')
+  .refine(
+    (val) => val === '' || hex32BytesRegex.test(val),
+    'Phải rỗng hoặc đủ 64 ký tự hex (32 bytes)'
+  );
+
+const booleanStringFlag = (defaultValue: 'true' | 'false') =>
+  z
+    .enum(['true', 'false'])
+    .optional()
+    .default(defaultValue)
+    .transform((val) => val === 'true');
+
+const serverEnvSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+
+    // 1. Domain, App & Crypto (Cloudflare Custom Domain / .id.vn ready)
+    NEXT_PUBLIC_APP_URL: z.string().url().default('http://localhost:3000'),
+    NEXT_PUBLIC_SUPPORT_EMAIL: z
+      .string()
+      .email()
+      .default(DOMAIN_TOPOLOGY.supportEmail),
+    ENCRYPTION_KEY_V1_HEX: z
+      .string()
+      .regex(hex32BytesRegex, 'ENCRYPTION_KEY_V1_HEX phải đủ 64 ký tự hex (32 bytes)'),
+    ENCRYPTION_KEY_V2_HEX: optionalHex32Schema,
+    HMAC_SECRET_HEX: optionalHex32Schema,
+
+    // 2. Supabase All-in-One
+    DATABASE_URL: z.string().min(1),
+    DIRECT_URL: z.string().min(1).optional(),
+    NEXT_PUBLIC_SUPABASE_URL: z.string().url(),
+    NEXT_PUBLIC_SUPABASE_ANON_KEY: z.string().min(10),
+    SUPABASE_SERVICE_ROLE_KEY: z.string().optional().default(''),
+
+    // 3. ImageKit CDN
+    NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT: z
+      .string()
+      .url()
+      .default('https://ik.imagekit.io/campass'),
+    NEXT_PUBLIC_IMAGEKIT_PUBLIC_KEY: z.string().default('public_local_dev_key'),
+    IMAGEKIT_PRIVATE_KEY: z.string().default('private_local_dev_key'),
+
+    // 4. Transactional Email (Brevo primary + Resend optional failover)
+    EMAIL_MODE: z
+      .enum(['console', 'brevo_live', 'resend_live'])
+      .default('console'),
+    ENABLE_EDU_OTP_UI: booleanStringFlag('true'),
+    BREVO_API_KEY: z.string().optional().default(''),
+    BREVO_SENDER_EMAIL: z
+      .string()
+      .email()
+      .default(DOMAIN_TOPOLOGY.transactionalSenderEmail),
+    BREVO_SENDER_NAME: z
+      .string()
+      .min(2)
+      .default(DOMAIN_TOPOLOGY.transactionalSenderName),
+    RESEND_API_KEY: z.string().optional().default(''),
+
+    // 5. Cloudflare Turnstile Bot Protection (Optional — protects Campus NAT Wi-Fi)
+    NEXT_PUBLIC_TURNSTILE_SITE_KEY: z.string().optional().default(''),
+    TURNSTILE_SECRET_KEY: z.string().optional().default(''),
+
+    // 6. Observability & Keepalive Health Secret
+    NEXT_PUBLIC_SENTRY_DSN: z
+      .string()
+      .optional()
+      .default('')
+      .refine(
+        (val) => val === '' || z.string().url().safeParse(val).success,
+        'NEXT_PUBLIC_SENTRY_DSN phải là URL hợp lệ hoặc để trống'
+      ),
+    SENTRY_DSN: z
+      .string()
+      .optional()
+      .default('')
+      .refine(
+        (val) => val === '' || z.string().url().safeParse(val).success,
+        'SENTRY_DSN phải là URL hợp lệ hoặc để trống'
+      ),
+    HEALTHCHECK_SECRET: z.string().optional().default(''),
+
+    // 7. Cold-Start Product & FinOps Feature Flags (Audit Panel Cut-List Defaults)
+    ENABLE_CAMCOIN_ECONOMY: booleanStringFlag('false'),
+    ENABLE_WISHLIST_EMAILS: booleanStringFlag('false'),
+    ENABLE_FULL_HANOI_EXPANSION: booleanStringFlag('false'),
+
+    // 8. Local Sandbox Auth (Strictly blocked on real Postgres Production/Vercel)
+    ALLOW_LOCAL_DEMO_AUTH: booleanStringFlag('false'),
+  })
+  .superRefine((data, ctx) => {
+    if (data.EMAIL_MODE === 'brevo_live' && data.BREVO_API_KEY.trim().length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['BREVO_API_KEY'],
+        message: 'BREVO_API_KEY bắt buộc phải có khi EMAIL_MODE=brevo_live',
+      });
+    }
+    if (data.EMAIL_MODE === 'resend_live' && data.RESEND_API_KEY.trim().length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['RESEND_API_KEY'],
+        message: 'RESEND_API_KEY bắt buộc phải có khi EMAIL_MODE=resend_live',
+      });
+    }
+  });
+
+export type ServerEnv = z.infer<typeof serverEnvSchema>;
+
+function buildRawEnv(
+  source: Record<string, string | undefined> = process.env
+): Record<string, string | undefined> {
+  const nodeEnv = source.NODE_ENV ?? 'development';
+  const isNonProd = nodeEnv !== 'production';
+
+  return {
+    NODE_ENV: nodeEnv,
+    NEXT_PUBLIC_APP_URL:
+      source.NEXT_PUBLIC_APP_URL ??
+      (isNonProd ? 'http://localhost:3000' : DOMAIN_TOPOLOGY.productionUrl),
+    NEXT_PUBLIC_SUPPORT_EMAIL:
+      source.NEXT_PUBLIC_SUPPORT_EMAIL ?? DOMAIN_TOPOLOGY.supportEmail,
+    DATABASE_URL:
+      source.DATABASE_URL ?? (isNonProd ? 'pglite://./.local-pgdata' : undefined),
+    DIRECT_URL:
+      source.DIRECT_URL ??
+      source.DATABASE_URL ??
+      (isNonProd ? 'pglite://./.local-pgdata' : undefined),
+    NEXT_PUBLIC_SUPABASE_URL:
+      source.NEXT_PUBLIC_SUPABASE_URL ??
+      (isNonProd ? 'https://campass-demo.supabase.co' : undefined),
+    NEXT_PUBLIC_SUPABASE_ANON_KEY:
+      source.NEXT_PUBLIC_SUPABASE_ANON_KEY ??
+      (isNonProd
+        ? 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.campass-local-dev-anon-key'
+        : undefined),
+    SUPABASE_SERVICE_ROLE_KEY: source.SUPABASE_SERVICE_ROLE_KEY,
+    ENCRYPTION_KEY_V1_HEX:
+      source.ENCRYPTION_KEY_V1_HEX ??
+      (isNonProd
+        ? '4a8f19c2e7b305d68129fa4c73e0b1d85f92a6c4e107b3d9284f6a1c0e5b7d39'
+        : undefined),
+    ENCRYPTION_KEY_V2_HEX: source.ENCRYPTION_KEY_V2_HEX,
+    HMAC_SECRET_HEX: source.HMAC_SECRET_HEX,
+    NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT: source.NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT,
+    NEXT_PUBLIC_IMAGEKIT_PUBLIC_KEY: source.NEXT_PUBLIC_IMAGEKIT_PUBLIC_KEY,
+    IMAGEKIT_PRIVATE_KEY: source.IMAGEKIT_PRIVATE_KEY,
+    EMAIL_MODE: source.EMAIL_MODE ?? (isNonProd ? 'console' : undefined),
+    ENABLE_EDU_OTP_UI: source.ENABLE_EDU_OTP_UI,
+    BREVO_API_KEY: source.BREVO_API_KEY,
+    BREVO_SENDER_EMAIL:
+      source.BREVO_SENDER_EMAIL ?? DOMAIN_TOPOLOGY.transactionalSenderEmail,
+    BREVO_SENDER_NAME:
+      source.BREVO_SENDER_NAME ?? DOMAIN_TOPOLOGY.transactionalSenderName,
+    RESEND_API_KEY: source.RESEND_API_KEY,
+    NEXT_PUBLIC_TURNSTILE_SITE_KEY: source.NEXT_PUBLIC_TURNSTILE_SITE_KEY,
+    TURNSTILE_SECRET_KEY: source.TURNSTILE_SECRET_KEY,
+    NEXT_PUBLIC_SENTRY_DSN: source.NEXT_PUBLIC_SENTRY_DSN,
+    SENTRY_DSN: source.SENTRY_DSN,
+    HEALTHCHECK_SECRET: source.HEALTHCHECK_SECRET,
+    ENABLE_CAMCOIN_ECONOMY: source.ENABLE_CAMCOIN_ECONOMY,
+    ENABLE_WISHLIST_EMAILS: source.ENABLE_WISHLIST_EMAILS,
+    ENABLE_FULL_HANOI_EXPANSION: source.ENABLE_FULL_HANOI_EXPANSION,
+    ALLOW_LOCAL_DEMO_AUTH: source.ALLOW_LOCAL_DEMO_AUTH,
+  };
+}
+
+let cachedEnv: ServerEnv | null = null;
+
+export function parseEnvFromSource(
+  source: Record<string, string | undefined>
+): ServerEnv {
+  const parsed = serverEnvSchema.safeParse(buildRawEnv(source));
+  if (!parsed.success) {
+    const formatted = parsed.error.issues
+      .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+      .join('; ');
+    throw new Error(`[CamPass Env Validation Failed] ${formatted}`);
+  }
+  return parsed.data;
+}
+
+export function getEnv(): ServerEnv {
+  if (cachedEnv) {
+    return cachedEnv;
+  }
+  cachedEnv = parseEnvFromSource(process.env);
+  return cachedEnv;
+}
+
+/**
+ * P0 Security Guard:
+ * Local Demo Auth is strictly forbidden in Vercel deployments (`VERCEL_ENV` set)
+ * and forbidden whenever `NODE_ENV === 'production'` is connected to a real PostgreSQL URL.
+ */
+export function isLocalDemoAuthEnabled(
+  currentEnv: ServerEnv = getEnv(),
+  runtimeSource: Record<string, string | undefined> = process.env
+): boolean {
+  if (!currentEnv.ALLOW_LOCAL_DEMO_AUTH) {
+    return false;
+  }
+  if (runtimeSource.VERCEL === '1' || Boolean(runtimeSource.VERCEL_ENV)) {
+    return false;
+  }
+  if (
+    currentEnv.NODE_ENV === 'production' &&
+    !currentEnv.DATABASE_URL.startsWith('pglite://')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function resetEnvCacheForTesting(): void {
+  cachedEnv = null;
+}
+
+export const env: ServerEnv = new Proxy({} as ServerEnv, {
+  get(_target, prop: string) {
+    const resolved = getEnv();
+    return resolved[prop as keyof ServerEnv];
+  },
+});

@@ -1,0 +1,91 @@
+name: CamPass v4.1 — Off-site Encrypted Backup & Deep DB Keepalive
+
+on:
+  schedule:
+    # 1. Chủ nhật hằng tuần 19:00 UTC (02:00 sáng Thứ Hai giờ Việt Nam): pg_dump mã hóa GPG lưu ngoài Supabase
+    - cron: '0 19 * * 0'
+    # 2. Mỗi 3 ngày 1 lần: Deep healthcheck (/api/health?deep=1 chạy SELECT 1) chống Supabase Free Tier tự pause sau 7 ngày
+    - cron: '0 3 */3 * *'
+  workflow_dispatch:
+
+jobs:
+  keepalive-ping:
+    name: Deep Healthcheck & Supabase Anti-Pause Keepalive
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deep Ping Production /api/health?deep=1 (Executes SELECT 1 on Postgres)
+        env:
+          APP_URL: ${{ secrets.NEXT_PUBLIC_APP_URL }}
+          HEALTHCHECK_SECRET: ${{ secrets.HEALTHCHECK_SECRET }}
+        run: |
+          if [ -n "$APP_URL" ]; then
+            if [ -n "$HEALTHCHECK_SECRET" ]; then
+              curl -fsS --retry 3 -H "x-health-secret: $HEALTHCHECK_SECRET" "$APP_URL/api/health?deep=1"
+            else
+              curl -fsS --retry 3 "$APP_URL/api/health?deep=1"
+            fi
+          else
+            echo "NEXT_PUBLIC_APP_URL secret not configured yet; skipping HTTP ping."
+          fi
+
+      - name: Direct PostgreSQL Keepalive Query (Fallback)
+        if: ${{ github.event.schedule == '0 3 */3 * *' }}
+        env:
+          DIRECT_URL: ${{ secrets.DIRECT_URL }}
+        run: |
+          if [ -n "$DIRECT_URL" ]; then
+            sudo apt-get update && sudo apt-get install -y postgresql-client
+            psql "$DIRECT_URL" -c "SELECT now() AS supabase_keepalive_ts;"
+          else
+            echo "DIRECT_URL secret not configured yet; skipping SQL keepalive."
+          fi
+
+  weekly-encrypted-pgdump:
+    name: Sunday pg_dump (--format=custom) + GPG AES-256 Off-site Backup
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '0 19 * * 0' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install PostgreSQL 16 Client & GPG
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client gnupg
+
+      - name: Execute pg_dump & Encrypt with GPG AES-256
+        env:
+          DIRECT_URL: ${{ secrets.DIRECT_URL }}
+          BACKUP_GPG_PASSPHRASE: ${{ secrets.BACKUP_GPG_PASSPHRASE }}
+        run: |
+          if [ -z "$DIRECT_URL" ] || [ -z "$BACKUP_GPG_PASSPHRASE" ]; then
+            echo "DIRECT_URL or BACKUP_GPG_PASSPHRASE not configured yet."
+            exit 0
+          fi
+
+          TIMESTAMP=$(date -u +"%Y%m%d_%H%M%S")
+          mkdir -p backups
+          RAW_FILE="backups/campass_${TIMESTAMP}.dump"
+          ENC_FILE="${RAW_FILE}.gpg"
+
+          pg_dump "$DIRECT_URL" \
+            --format=custom \
+            --no-owner \
+            --no-privileges \
+            --schema=public \
+            --file="$RAW_FILE"
+
+          gpg --batch --yes \
+            --passphrase "$BACKUP_GPG_PASSPHRASE" \
+            --symmetric \
+            --cipher-algo AES256 \
+            --output "$ENC_FILE" \
+            "$RAW_FILE"
+
+          rm -f "$RAW_FILE"
+          ls -lh "$ENC_FILE"
+
+      - name: Upload Encrypted Backup Off-Site (GitHub Actions 90-Day Vault)
+        uses: actions/upload-artifact@v4
+        with:
+          name: campass-pgdump-gpg-${{ github.run_number }}
+          path: backups/*.dump.gpg
+          if-no-files-found: ignore
+          retention-days: 90

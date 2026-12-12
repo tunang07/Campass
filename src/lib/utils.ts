@@ -1,0 +1,76 @@
+import { clsx, type ClassValue } from 'clsx';
+import { twMerge } from 'tailwind-merge';
+
+export function cn(...inputs: ClassValue[]): string {
+  return twMerge(clsx(inputs));
+}
+
+export function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'CP';
+  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
+  return `${parts[0]![0] ?? ''}${parts[parts.length - 1]![0] ?? ''}`.toUpperCase();
+}
+
+/**
+ * Định dạng Giá pass tham khảo chuẩn pháp lý phi thương mại (0đ = Tặng miễn phí khóa dưới).
+ */
+export function formatReferencePriceVnd(
+  priceVnd: number,
+  isGiveaway = false
+): string {
+  if (isGiveaway || priceVnd <= 0) {
+    return 'Tặng 0đ (Cộng đồng)';
+  }
+  return `${new Intl.NumberFormat('vi-VN').format(priceVnd)}đ`;
+}
+
+/**
+ * Hiển thị mốc thời gian đăng gọn nhẹ chuẩn tiếng Việt (VD: "Vừa xong", "15p trước", "2g trước", "3 ngày trước").
+ */
+export function formatRelativeTimeVi(input: Date | string): string {
+  const date = typeof input === 'string' ? new Date(input) : input;
+  const diffSec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
+  if (diffSec < 60) return 'Vừa xong';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}p trước`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `${diffHours}g trước`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays < 30) return `${diffDays} ngày trước`;
+  return date.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' });
+}
+
+/**
+ * Chuẩn hóa chuỗi tiếng Việt sang không dấu, chữ thường (phục vụ search_text & slug).
+ */
+export function stripVietnameseDiacritics(input: string): string {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D');
+}
+
+export function slugifyVietnamese(input: string, suffix?: string): string {
+  const base = stripVietnameseDiacritics(input)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 72);
+
+  return suffix ? `${base}-${suffix}` : base;
+}
+
+export function buildListingSearchText(
+  parts: Array<string | null | undefined>
+): string {
+  return stripVietnameseDiacritics(
+    parts
+      .filter((part): part is string => Boolean(part && part.trim().length > 0))
+      .join(' ')
+  )
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}

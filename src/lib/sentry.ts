@@ -1,0 +1,118 @@
+import * as Sentry from '@sentry/nextjs';
+import { CAMPASS_RELEASE } from '@/lib/domain';
+
+type SentryInitOptions = NonNullable<Parameters<typeof Sentry.init>[0]>;
+export type SentryErrorEvent = Parameters<
+  NonNullable<SentryInitOptions['beforeSend']>
+>[0];
+
+const SENSITIVE_HEADER_KEYS = new Set([
+  'authorization',
+  'cookie',
+  'set-cookie',
+  'x-api-key',
+  'api-key',
+  'cf-connecting-ip',
+  'x-forwarded-for',
+  'x-real-ip',
+]);
+
+const SENSITIVE_EXTRA_KEY_PATTERN =
+  /phone|email|otp|pin|token|secret|cookie|password|encrypted|authorization/i;
+
+const VN_PHONE_PATTERN = /(?:\+84|84|0)(?:3|5|7|8|9)\d{8}\b/g;
+const EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
+const ENCRYPTED_BLOB_PATTERN = /\bv[12]:[0-9a-fA-F]{24}:[0-9a-fA-F]{32}:[0-9a-fA-F]+\b/g;
+
+export function scrubPiiText(input: string): string {
+  return input
+    .replace(ENCRYPTED_BLOB_PATTERN, '[REDACTED_CIPHER]')
+    .replace(EMAIL_PATTERN, '[REDACTED_EMAIL]')
+    .replace(VN_PHONE_PATTERN, '[REDACTED_PHONE]');
+}
+
+/**
+ * PDPL 2025 Compliance — Scrubs all PII before any Sentry error envelope leaves the runtime.
+ */
+export function scrubSentryEvent(event: SentryErrorEvent): SentryErrorEvent {
+  if (typeof event.message === 'string') {
+    event.message = scrubPiiText(event.message);
+  }
+
+  if (event.exception?.values) {
+    for (const ex of event.exception.values) {
+      if (typeof ex.value === 'string') {
+        ex.value = scrubPiiText(ex.value);
+      }
+    }
+  }
+
+  if (event.request?.headers) {
+    const cleanedHeaders: Record<string, string> = {};
+    for (const [key, value] of Object.entries(event.request.headers)) {
+      if (!SENSITIVE_HEADER_KEYS.has(key.toLowerCase())) {
+        cleanedHeaders[key] = typeof value === 'string' ? scrubPiiText(value) : value;
+      }
+    }
+    event.request.headers = cleanedHeaders;
+  }
+
+  if (event.user) {
+    event.user = event.user.id ? { id: String(event.user.id) } : undefined;
+  }
+
+  if (event.extra) {
+    const cleanedExtra: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(event.extra)) {
+      if (SENSITIVE_EXTRA_KEY_PATTERN.test(key)) {
+        cleanedExtra[key] = '[REDACTED]';
+      } else if (typeof value === 'string') {
+        cleanedExtra[key] = scrubPiiText(value);
+      } else {
+        cleanedExtra[key] = value;
+      }
+    }
+    event.extra = cleanedExtra;
+  }
+
+  return event;
+}
+
+export function buildSentryBaseOptions(dsn: string): SentryInitOptions {
+  return {
+    dsn,
+    release: CAMPASS_RELEASE,
+    environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV ?? 'development',
+    dataCollection: {
+      userInfo: false,
+      cookies: false,
+      httpHeaders: false,
+      httpBodies: [],
+      urlQueryParams: false,
+      databaseQueryData: false,
+      stackFrameVariables: false,
+    },
+    tracesSampleRate: 0.1,
+    beforeSend(event) {
+      return scrubSentryEvent(event);
+    },
+  };
+}
+
+/**
+ * Emits a controlled diagnostic event through the active Sentry SDK client.
+ * Returns the generated Sentry eventId for observability verification.
+ */
+export function captureSentryDiagnosticTest(
+  label = 'campass-phase1-diagnostic'
+): string {
+  return Sentry.captureException(
+    new Error(`[CamPass Diagnostic] ${label}`),
+    {
+      tags: {
+        diagnostic: 'true',
+        release: CAMPASS_RELEASE,
+      },
+    }
+  );
+}
