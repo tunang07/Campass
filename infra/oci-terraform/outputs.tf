@@ -4,8 +4,13 @@ output "cloudflare_dns_a_campass_ipv4" {
 }
 
 output "cloudflare_dns_a_status_ipv4" {
-  description = "Point Cloudflare A record `status.doantunanghy.dpdns.org` (Proxied) to this AMD Micro Monitor IPv4."
-  value       = oci_core_instance.campass_amd_monitor.public_ip
+  description = "Point Cloudflare A record `status.doantunanghy.dpdns.org` (Proxied) to this IPv4 (AMD Monitor if enabled, else NLB Reserved IPv4)."
+  value       = var.enable_amd_monitor_vm ? oci_core_instance.campass_amd_monitor[0].public_ip : oci_core_public_ip.nlb_reserved_ip.ip_address
+}
+
+output "arm_prod_public_ip" {
+  description = "Direct Public IPv4 of the ARM Production VM (traffic should enter via NLB IPv4)."
+  value       = oci_core_instance.campass_arm_prod.public_ip
 }
 
 output "arm_prod_instance_ocid" {

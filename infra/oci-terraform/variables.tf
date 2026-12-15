@@ -71,6 +71,12 @@ variable "arm_memory_gb" {
   }
 }
 
+variable "enable_amd_monitor_vm" {
+  type        = bool
+  default     = false
+  description = "Provision separate VM.Standard.E2.1.Micro monitor node. Keep false in Singapore where E2.1.Micro is out of host capacity; Uptime Kuma runs on the 12 GB ARM node behind the same NLB (0 VND/month)."
+}
+
 variable "enable_staging_micro_vm" {
   type        = bool
   default     = false
@@ -80,6 +86,17 @@ Controls how the 200 GB Always Free Block+Boot Volume quota is allocated:
     ARM Prod Boot (50 GB) + Dedicated Postgres Block Volume (100 GB w/ Backup Policy) + AMD Micro #1 Monitor (50 GB) = 200 GB exact.
 - true (3-VM topology with staging):
     ARM Prod Boot (100 GB, Postgres stored on boot disk) + AMD Micro #1 Monitor (50 GB) + AMD Micro #2 Staging (50 GB) = 200 GB exact.
+EOT
+}
+
+variable "use_trial_amd_fallback" {
+  type        = bool
+  default     = false
+  description = <<EOT
+When true, provisions VM.Standard.E4.Flex (covered by $300 Free Trial credits) when
+Singapore Always Free ARM/E2.1.Micro pools return Out of host capacity.
+Keep false (default) on Pay-As-You-Go / Always Free so both VMs run 0 VND/month forever
+(VM.Standard.A1.Flex 2C/12G + VM.Standard.E2.1.Micro + 200 GB exact total Block/Boot volume).
 EOT
 }
 

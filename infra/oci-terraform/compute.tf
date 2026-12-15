@@ -24,28 +24,31 @@ data "oci_core_images" "ubuntu_amd64" {
   compartment_id           = var.compartment_ocid
   operating_system         = "Canonical Ubuntu"
   operating_system_version = "24.04"
-  shape                    = "VM.Standard.E2.1.Micro"
+  shape                    = var.use_trial_amd_fallback ? "VM.Standard.E4.Flex" : "VM.Standard.E2.1.Micro"
   sort_by                  = "TIMECREATED"
   sort_order               = "DESC"
 }
 
 locals {
-  target_ad         = data.oci_identity_availability_domains.ads.availability_domains[var.availability_domain_index].name
-  arm_boot_size_gb  = var.enable_staging_micro_vm ? 100 : 50
+  target_ad        = data.oci_identity_availability_domains.ads.availability_domains[var.availability_domain_index].name
+  arm_boot_size_gb = var.enable_staging_micro_vm ? 100 : 50
+  prod_shape       = var.use_trial_amd_fallback ? "VM.Standard.E4.Flex" : "VM.Standard.A1.Flex"
+  prod_image_id    = var.use_trial_amd_fallback ? data.oci_core_images.ubuntu_amd64.images[0].id : data.oci_core_images.ubuntu_arm64.images[0].id
+  monitor_shape    = var.use_trial_amd_fallback ? "VM.Standard.E4.Flex" : "VM.Standard.E2.1.Micro"
 }
 
 # ------------------------------------------------------------------------------
-# 1. Primary Production Node — Oracle Ampere ARM64 (2 OCPU, 12 GB RAM)
+# 1. Primary Production Node — ARM A1.Flex (Always Free) or E4.Flex (Trial fallback)
 # Runs: Next.js 16.5 Standalone + PostgreSQL 16 + Caddy 2 + Outbox/Backup Cron
 # ------------------------------------------------------------------------------
 resource "oci_core_instance" "campass_arm_prod" {
   availability_domain = local.target_ad
   compartment_id      = var.compartment_ocid
   display_name        = "campass-arm-prod"
-  shape               = "VM.Standard.A1.Flex"
+  shape               = local.prod_shape
 
   shape_config {
-    ocpus         = var.arm_ocpus
+    ocpus         = var.use_trial_amd_fallback ? 1 : var.arm_ocpus
     memory_in_gbs = var.arm_memory_gb
   }
 
@@ -57,7 +60,7 @@ resource "oci_core_instance" "campass_arm_prod" {
 
   source_details {
     source_type             = "image"
-    source_id               = data.oci_core_images.ubuntu_arm64.images[0].id
+    source_id               = local.prod_image_id
     boot_volume_size_in_gbs = local.arm_boot_size_gb
   }
 
@@ -76,6 +79,58 @@ resource "oci_core_instance" "campass_arm_prod" {
 
   metadata = {
     ssh_authorized_keys = var.ssh_public_key
+    user_data = base64encode(<<-EOT
+      #!/usr/bin/env bash
+      set -euxo pipefail
+      exec > >(tee /var/log/campass-cloud-init.log) 2>&1
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update -qq
+      apt-get install -y -qq ca-certificates curl gnupg lsb-release jq ufw fail2ban git
+
+      # 1. 4 GB Swap safety buffer
+      if [ ! -f /swapfile ]; then
+        fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+        grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+        sysctl -w vm.swappiness=10
+      fi
+
+      # 2. Docker Engine + Compose v2 (ARM64)
+      if ! command -v docker >/dev/null 2>&1; then
+        install -m 0755 -d /etc/apt/keyrings
+        curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+        chmod a+r /etc/apt/keyrings/docker.asc
+        echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list
+        apt-get update -qq
+        apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+        systemctl enable --now docker
+        usermod -aG docker ubuntu || true
+      fi
+
+      # 3. Mount dedicated 100 GB OCI Block Volume for PostgreSQL 16
+      mkdir -p /mnt/campass-pgdata /etc/campass/certs /var/backups/campass /opt/campass
+      chmod 700 /etc/campass /etc/campass/certs /var/backups/campass
+      for i in $(seq 1 18); do
+        [ -b /dev/oracleoci/oraclevdb ] && break
+        sleep 5
+      done
+      if [ -b /dev/oracleoci/oraclevdb ]; then
+        blkid /dev/oracleoci/oraclevdb >/dev/null 2>&1 || mkfs.ext4 -F -L campass-pgdata /dev/oracleoci/oraclevdb
+        UUID="$(blkid -s UUID -o value /dev/oracleoci/oraclevdb)"
+        grep -q "$UUID" /etc/fstab || echo "UUID=$UUID /mnt/campass-pgdata ext4 defaults,_netdev,noatime 0 2" >> /etc/fstab
+        mountpoint -q /mnt/campass-pgdata || mount /mnt/campass-pgdata
+      fi
+      mkdir -p /mnt/campass-pgdata/pg16 && chown -R 70:70 /mnt/campass-pgdata/pg16 && chmod 700 /mnt/campass-pgdata/pg16
+
+      # 4. Harden OS Firewall (clear Oracle default REJECT rule blocking 80/443)
+      iptables -D INPUT -j REJECT --reject-with icmp-host-prohibited 2>/dev/null || true
+      ufw default deny incoming && ufw default allow outgoing
+      ufw allow 22/tcp && ufw allow 80/tcp && ufw allow 443/tcp && ufw allow 443/udp
+      ufw --force enable && systemctl enable --now fail2ban
+
+      # 5. Best-effort clone if repo is public
+      git clone --depth 1 https://github.com/tunang07/Campass.git /opt/campass || true
+    EOT
+    )
   }
 }
 
@@ -122,14 +177,23 @@ resource "oci_core_volume_backup_policy_assignment" "campass_pg_policy_assign" {
 }
 
 # ------------------------------------------------------------------------------
-# 2. Independent Monitoring Node — AMD Micro #1 (1/8 OCPU, 1 GB RAM, 50 GB)
+# 2. Independent Monitoring Node — AMD Micro (Always Free) or E4.Flex 1C/2G (Trial)
 # Runs: Uptime Kuma (status.doantunanghy.dpdns.org) + Telegram Deep Probe
 # ------------------------------------------------------------------------------
 resource "oci_core_instance" "campass_amd_monitor" {
+  count               = var.enable_amd_monitor_vm ? 1 : 0
   availability_domain = local.target_ad
   compartment_id      = var.compartment_ocid
   display_name        = "campass-amd-monitor"
-  shape               = "VM.Standard.E2.1.Micro"
+  shape               = local.monitor_shape
+
+  dynamic "shape_config" {
+    for_each = var.use_trial_amd_fallback ? [1] : []
+    content {
+      ocpus         = 1
+      memory_in_gbs = 2
+    }
+  }
 
   create_vnic_details {
     subnet_id        = oci_core_subnet.public_subnet.id
@@ -154,6 +218,40 @@ resource "oci_core_instance" "campass_amd_monitor" {
 
   metadata = {
     ssh_authorized_keys = var.ssh_public_key
+    user_data = base64encode(<<-EOT
+      #!/usr/bin/env bash
+      set -euxo pipefail
+      exec > >(tee /var/log/campass-cloud-init.log) 2>&1
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update -qq
+      apt-get install -y -qq ca-certificates curl gnupg jq ufw fail2ban git
+
+      if [ ! -f /swapfile ]; then
+        fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+        grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+        sysctl -w vm.swappiness=20
+      fi
+
+      if ! command -v docker >/dev/null 2>&1; then
+        install -m 0755 -d /etc/apt/keyrings
+        curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+        chmod a+r /etc/apt/keyrings/docker.asc
+        echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list
+        apt-get update -qq
+        apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-compose-plugin
+        systemctl enable --now docker
+        usermod -aG docker ubuntu || true
+      fi
+
+      mkdir -p /etc/campass/certs /opt/campass && chmod 700 /etc/campass /etc/campass/certs
+      iptables -D INPUT -j REJECT --reject-with icmp-host-prohibited 2>/dev/null || true
+      ufw default deny incoming && ufw default allow outgoing
+      ufw allow 22/tcp && ufw allow 80/tcp && ufw allow 443/tcp
+      ufw --force enable && systemctl enable --now fail2ban
+
+      git clone --depth 1 https://github.com/tunang07/Campass.git /opt/campass || true
+    EOT
+    )
   }
 }
 
@@ -229,7 +327,7 @@ resource "oci_network_load_balancer_backend" "arm_https_backend" {
   network_load_balancer_id = oci_network_load_balancer_network_load_balancer.campass_nlb.id
   backend_set_name         = oci_network_load_balancer_backend_set.https_backend_set.name
   port                     = 443
-  target_id                = oci_core_instance.campass_arm_prod.id
+  ip_address               = oci_core_instance.campass_arm_prod.private_ip
   weight                   = 1
 }
 
@@ -262,7 +360,7 @@ resource "oci_network_load_balancer_backend" "arm_http_backend" {
   network_load_balancer_id = oci_network_load_balancer_network_load_balancer.campass_nlb.id
   backend_set_name         = oci_network_load_balancer_backend_set.http_backend_set.name
   port                     = 80
-  target_id                = oci_core_instance.campass_arm_prod.id
+  ip_address               = oci_core_instance.campass_arm_prod.private_ip
   weight                   = 1
 }
 

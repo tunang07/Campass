@@ -31,11 +31,22 @@ resource "oci_objectstorage_bucket" "campass_backups" {
   storage_tier   = "Standard"
 }
 
+# Grant OCI Object Storage regional service principal permission to run Lifecycle rules
+resource "oci_identity_policy" "objectstorage_lifecycle_policy" {
+  compartment_id = var.tenancy_ocid
+  name           = "campass-objectstorage-lifecycle-policy"
+  description    = "Allow OCI Object Storage regional service principal to manage backup bucket lifecycle rules"
+  statements = [
+    "Allow service objectstorage-${var.region} to manage object-family in tenancy"
+  ]
+}
+
 # Auto-tier encrypted PostgreSQL dumps > 30 days to Archive and purge > 180 days
 # so combined media + backup storage stays comfortably within 20 GB Always Free.
 resource "oci_objectstorage_object_lifecycle_policy" "backup_lifecycle" {
-  namespace = data.oci_objectstorage_namespace.ns.namespace
-  bucket    = oci_objectstorage_bucket.campass_backups.name
+  namespace  = data.oci_objectstorage_namespace.ns.namespace
+  bucket     = oci_objectstorage_bucket.campass_backups.name
+  depends_on = [oci_identity_policy.objectstorage_lifecycle_policy]
 
   rules {
     name        = "archive-pgdump-after-30-days"
@@ -80,6 +91,7 @@ resource "oci_email_dkim" "campass_dkim" {
 resource "oci_email_sender" "campass_sender" {
   compartment_id = var.compartment_ocid
   email_address  = var.sender_email
+  depends_on     = [oci_email_email_domain.campass_domain]
 }
 
 # ------------------------------------------------------------------------------

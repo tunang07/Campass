@@ -142,9 +142,26 @@ services:
     networks:
       - campass_internal
 
+  uptime-kuma:
+    image: louislam/uptime-kuma:1
+    container_name: campass-uptime-kuma
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Ho_Chi_Minh
+      NODE_OPTIONS: "--max-old-space-size=256"
+    volumes:
+      - uptime_kuma_data:/app/data
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+    networks:
+      - campass_edge
+
 volumes:
   caddy_data:
   caddy_config:
+  uptime_kuma_data:
 
 networks:
   campass_internal:

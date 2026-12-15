@@ -71,3 +71,16 @@
 		level INFO
 	}
 }
+
+# Status Page (Uptime Kuma on the 12 GB ARM node — routes via NLB 129.221.231.232)
+{$STATUS_DOMAIN:status.doantunanghy.dpdns.org} {
+	tls /etc/caddy/certs/origin.pem /etc/caddy/certs/origin.key
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		-Server
+	}
+	reverse_proxy uptime-kuma:3001
+}
