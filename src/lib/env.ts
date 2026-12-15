@@ -66,7 +66,7 @@ const serverEnvSchema = z
       .default(DOMAIN_TOPOLOGY.transactionalSenderName),
     RESEND_API_KEY: z.string().optional().default(''),
 
-    // 5. Cloudflare Turnstile Bot Protection (Optional — protects Campus NAT Wi-Fi)
+    // 5. Cloudflare Turnstile Bot Protection (Protects Campus NAT Wi-Fi)
     NEXT_PUBLIC_TURNSTILE_SITE_KEY: z.string().optional().default(''),
     TURNSTILE_SECRET_KEY: z.string().optional().default(''),
 
@@ -88,17 +88,20 @@ const serverEnvSchema = z
         'SENTRY_DSN phải là URL hợp lệ hoặc để trống'
       ),
     HEALTHCHECK_SECRET: z.string().optional().default(''),
+    CRON_SECRET: z.string().optional().default(''),
 
-    // 7. Cold-Start Product & FinOps Feature Flags (Audit Panel Cut-List Defaults)
-    ENABLE_CAMCOIN_ECONOMY: booleanStringFlag('false'),
+    // 7. Real Active Operational Controls (Zero Placebo Flags!)
     ENABLE_WISHLIST_EMAILS: booleanStringFlag('false'),
-    ENABLE_FULL_HANOI_EXPANSION: booleanStringFlag('false'),
-
-    // 8. Local Sandbox Auth (Strictly blocked on real Postgres Production/Vercel)
     ALLOW_LOCAL_DEMO_AUTH: booleanStringFlag('false'),
+    TRUST_CLOUDFLARE_PROXY: booleanStringFlag('false'),
 
-    // 9. Optional Vision AI Key cho tính năng Đăng tin 15s (Graceful Degradation khi bỏ trống)
+    // 8. Optional Vision AI Key cho tính năng Đăng tin 15s (Graceful Degradation khi bỏ trống)
     GEMINI_API_KEY: z.string().optional().default(''),
+
+    // 9. Telegram 1-Tap Instant Alerts (Cứu iPhone — optional, fail-closed webhook)
+    TELEGRAM_BOT_TOKEN: z.string().optional().default(''),
+    TELEGRAM_WEBHOOK_SECRET: z.string().optional().default(''),
+    NEXT_PUBLIC_TELEGRAM_BOT_USERNAME: z.string().optional().default(''),
   })
   .superRefine((data, ctx) => {
     if (data.EMAIL_MODE === 'brevo_live' && data.BREVO_API_KEY.trim().length === 0) {
@@ -118,6 +121,9 @@ const serverEnvSchema = z
   });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;
+export const DECLARED_SERVER_ENV_KEYS = Object.keys(
+  serverEnvSchema.innerType().shape
+) as ReadonlyArray<keyof ServerEnv>;
 
 function buildRawEnv(
   source: Record<string, string | undefined> = process.env
@@ -170,11 +176,14 @@ function buildRawEnv(
     NEXT_PUBLIC_SENTRY_DSN: source.NEXT_PUBLIC_SENTRY_DSN,
     SENTRY_DSN: source.SENTRY_DSN,
     HEALTHCHECK_SECRET: source.HEALTHCHECK_SECRET,
-    ENABLE_CAMCOIN_ECONOMY: source.ENABLE_CAMCOIN_ECONOMY,
+    CRON_SECRET: source.CRON_SECRET,
     ENABLE_WISHLIST_EMAILS: source.ENABLE_WISHLIST_EMAILS,
-    ENABLE_FULL_HANOI_EXPANSION: source.ENABLE_FULL_HANOI_EXPANSION,
     ALLOW_LOCAL_DEMO_AUTH: source.ALLOW_LOCAL_DEMO_AUTH,
+    TRUST_CLOUDFLARE_PROXY: source.TRUST_CLOUDFLARE_PROXY,
     GEMINI_API_KEY: source.GEMINI_API_KEY,
+    TELEGRAM_BOT_TOKEN: source.TELEGRAM_BOT_TOKEN,
+    TELEGRAM_WEBHOOK_SECRET: source.TELEGRAM_WEBHOOK_SECRET,
+    NEXT_PUBLIC_TELEGRAM_BOT_USERNAME: source.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME,
   };
 }
 

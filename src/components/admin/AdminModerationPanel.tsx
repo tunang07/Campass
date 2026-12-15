@@ -23,7 +23,12 @@ import { Button } from '@/components/ui/button';
 import type { AdminModerationEntry, AdminStaffRole } from '@/lib/dal/admin-types';
 import { HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
 import { getOptimizedImageKitUrl } from '@/lib/imagekit-url';
-import { cn, formatReferencePriceVnd } from '@/lib/utils';
+import {
+  cn,
+  formatListingStatusVi,
+  formatReferencePriceVnd,
+  formatReportReasonVi,
+} from '@/lib/utils';
 
 type PendingDialog = 'REMOVE' | 'WARN' | null;
 
@@ -210,7 +215,7 @@ export function AdminModerationPanel({
                       <Badge
                         variant={entry.status === 'HIDDEN_REPORTED' ? 'danger' : 'warning'}
                       >
-                        {entry.status}
+                        {formatListingStatusVi(entry.status)}
                       </Badge>
                       {entry.reports.length > 0 ? (
                         <Badge variant="danger">{entry.reports.length} báo cáo</Badge>
@@ -236,7 +241,9 @@ export function AdminModerationPanel({
             <div className="flex flex-wrap items-start justify-between gap-2 border-b border-zinc-100 pb-3">
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge variant="warning">{active.status}</Badge>
+                  <Badge variant="warning">
+                    {formatListingStatusVi(active.status)}
+                  </Badge>
                   <Badge variant="neutral">{HANOI_DISTRICT_LABELS[active.hanoiDistrict]}</Badge>
                 </div>
                 <h3 className="text-sm font-semibold text-zinc-900">{active.title}</h3>
@@ -296,7 +303,7 @@ export function AdminModerationPanel({
                     <Flag className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#DC2626]" />
                     <div>
                       <p className="font-semibold">
-                        {report.reason} • báo bởi @{report.reporterUsername}
+                        {formatReportReasonVi(report.reason)} • báo bởi @{report.reporterUsername}
                       </p>
                       <p className="mt-0.5 leading-relaxed">{report.detail}</p>
                     </div>

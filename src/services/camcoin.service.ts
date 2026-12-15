@@ -1,3 +1,5 @@
+import 'server-only';
+
 import { and, desc, eq, gte, inArray, or } from 'drizzle-orm';
 import { db, type AppDatabase } from '@/db';
 import {

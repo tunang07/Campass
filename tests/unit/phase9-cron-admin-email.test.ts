@@ -6,8 +6,9 @@ import { drizzle } from 'drizzle-orm/pglite';
 import { describe, expect, it } from 'vitest';
 import { moderateListingAsStaff } from '@/lib/admin/admin-mutations';
 import { getAdminOverviewData } from '@/lib/dal/admin';
-import { createListingForUser } from '@/actions/listing.actions';
-import { createWishlistAlertForUser } from '@/actions/wishlist.actions';
+import { createListingForUser } from '@/modules/catalog';
+import { dispatchPendingOutboxBatch } from '@/modules/outbox';
+import { createWishlistAlertForUser } from '@/modules/wishlist';
 import { extractQueryRows, type AppDatabase } from '@/db';
 import { applyMigrationsToPglite } from '@/db/migrate-runner';
 import * as schema from '@/db/schema';
@@ -294,6 +295,7 @@ describe('Phase 9 DoD — pg_cron Stored Procedures, Analytical Views, /admin RB
         },
         testDb
       );
+      await dispatchPendingOutboxBatch(testDb);
 
       const tagsSent = new Set(
         getRecentConsoleEmailsForInspection().map((e) => e.tag)

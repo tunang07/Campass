@@ -8,9 +8,9 @@ import { describe, expect, it } from 'vitest';
 import {
   getOrCreateConversationForBuyer,
   sendChatMessageForUser,
-} from '@/actions/chat.actions';
-import { createListingForUser } from '@/actions/listing.actions';
-import { syncGuestFavoritesForUser } from '@/actions/wishlist.actions';
+} from '@/modules/messaging';
+import { createListingForUser } from '@/modules/catalog';
+import { syncGuestFavoritesForUser } from '@/modules/wishlist';
 import { POST as postAnalyzePhoto } from '@/app/api/listings/analyze-photo/route';
 import { renderBundlePosterResponse } from '@/lib/og/render-bundle-poster';
 import { extractQueryRows, type AppDatabase } from '@/db';
@@ -380,7 +380,7 @@ describe('Phase 2 — 6 Technical Gates (Poster PNG, Early Access 15m, 2-Sided <
         appointmentId: apptLow.data.appointmentId,
         transition: 'COMPLETE_PASSED',
         database: testDb,
-        now,
+        now: meetupAt,
       });
       expect(oneSided1.ok).toBe(true);
       if (oneSided1.ok) {
@@ -394,7 +394,7 @@ describe('Phase 2 — 6 Technical Gates (Poster PNG, Early Access 15m, 2-Sided <
         appointmentId: apptLow.data.appointmentId,
         transition: 'COMPLETE_PASSED',
         database: testDb,
-        now,
+        now: meetupAt,
       });
       expect(oneSidedRepeat.ok).toBe(true);
       if (oneSidedRepeat.ok) {
@@ -419,7 +419,7 @@ describe('Phase 2 — 6 Technical Gates (Poster PNG, Early Access 15m, 2-Sided <
         appointmentId: apptLow.data.appointmentId,
         transition: 'COMPLETE_PASSED',
         database: testDb,
-        now,
+        now: meetupAt,
       });
       expect(crossConfirm.ok).toBe(true);
       if (crossConfirm.ok) {
@@ -474,7 +474,13 @@ describe('Phase 2 — 6 Technical Gates (Poster PNG, Early Access 15m, 2-Sided <
       expect(acceptHigh.ok).toBe(true);
       if (!acceptHigh.ok) throw new Error('Expected acceptHigh');
       expect(acceptHigh.data.requiresPin).toBe(true);
-      const highPin = acceptHigh.data.generatedHandoverPin!;
+      expect('generatedHandoverPin' in acceptHigh.data).toBe(false);
+      const buyerHighDetail = await getAppointmentDetailForParticipant(
+        DEMO_USERS.linhFpt.id,
+        apptHigh.data.appointmentId,
+        testDb
+      );
+      const highPin = buyerHighDetail?.buyerHandoverPinToReadInPerson ?? '';
       expect(highPin).toMatch(/^\d{6}$/);
 
       // Attempting 1-tap without PIN on > 150k listing MUST fail!
@@ -483,7 +489,7 @@ describe('Phase 2 — 6 Technical Gates (Poster PNG, Early Access 15m, 2-Sided <
         appointmentId: apptHigh.data.appointmentId,
         transition: 'COMPLETE_PASSED',
         database: testDb,
-        now,
+        now: meetupAt,
       });
       expect(noPinHigh.ok).toBe(false);
       if (!noPinHigh.ok) {
@@ -497,7 +503,7 @@ describe('Phase 2 — 6 Technical Gates (Poster PNG, Early Access 15m, 2-Sided <
         transition: 'COMPLETE_PASSED',
         handoverPinInput: highPin,
         database: testDb,
-        now,
+        now: meetupAt,
       });
       expect(withPinHigh.ok).toBe(true);
       if (withPinHigh.ok) {
@@ -540,7 +546,7 @@ describe('Phase 2 — 6 Technical Gates (Poster PNG, Early Access 15m, 2-Sided <
         appointmentId: apptMinor.data.appointmentId,
         transition: 'COMPLETE_PASSED',
         database: testDb,
-        now,
+        now: meetupAt,
       });
       expect(noPinMinor.ok).toBe(false);
     } finally {
@@ -748,7 +754,7 @@ describe('Phase 2 — 6 Technical Gates (Poster PNG, Early Access 15m, 2-Sided <
         .where(eq(schema.listings.id, id1));
       expect(countCheck[0]?.favoritesCount).toBe(1);
 
-      // Verify table count stays strictly 15 (no schema regression)
+      // Verify table count stays strictly 25 (24 from 0010 + 1 Phase E4 table in Migration 0011)
       const tblCount = extractQueryRows<{ cnt: number }>(
         await testDb.execute(sql`
           SELECT count(*)::int AS cnt
@@ -757,7 +763,7 @@ describe('Phase 2 — 6 Technical Gates (Poster PNG, Early Access 15m, 2-Sided <
             AND tablename <> '_campass_migrations'
         `)
       );
-      expect(Number(tblCount[0]?.cnt ?? 0)).toBe(15);
+      expect(Number(tblCount[0]?.cnt ?? 0)).toBe(25);
     } finally {
       await pglite.close();
     }

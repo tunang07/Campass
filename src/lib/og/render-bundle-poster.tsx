@@ -1,14 +1,14 @@
 import { ImageResponse } from 'next/og';
 import { metric } from '@vercel/functions';
-import { getBundleDetailBySlug } from '@/actions/bundle.actions';
 import { db, type AppDatabase } from '@/db';
 import { HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
-import { DOMAIN_TOPOLOGY } from '@/lib/domain';
+import { getActiveCanonicalHost } from '@/lib/domain';
 import {
   getVietnameseOgFonts,
   loadPosterImageDataUri,
 } from '@/lib/og/vietnamese-fonts';
 import { formatReferencePriceVnd } from '@/lib/utils';
+import { getBundleDetailBySlug } from '@/modules/bundles';
 
 export type BundlePosterFormat = 'square' | 'story';
 
@@ -30,8 +30,9 @@ function formatDeadlineVi(date: Date): string {
 }
 
 function truncateText(value: string, maxLen: number): string {
-  if (value.length <= maxLen) return value;
-  return `${value.slice(0, maxLen - 1).trimEnd()}…`;
+  const normalized = value.normalize('NFC');
+  if (normalized.length <= maxLen) return normalized;
+  return `${normalized.slice(0, maxLen - 1).trimEnd()}…`;
 }
 
 export async function renderBundlePosterResponse(params: {
@@ -84,7 +85,8 @@ export async function renderBundlePosterResponse(params: {
       detail.remainingReferencePriceVnd,
       false
     );
-    const shortLink = `${DOMAIN_TOPOLOGY.productionHost}/bundles/${detail.bundle.slug}`;
+    const activeHost = getActiveCanonicalHost(process.env.NEXT_PUBLIC_APP_URL);
+    const shortLink = `${activeHost}/bundles/${detail.bundle.slug}`;
 
     const paddedTiles = Array.from({ length: 4 }).map(
       (_, idx) => collageTiles[idx] ?? null

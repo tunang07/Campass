@@ -8,9 +8,6 @@ import {
   MAX_ANALYZE_PHOTO_BYTES,
 } from '@/lib/media/analyze-photo';
 
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
-
 // Cho phép biên độ nhỏ cho multipart boundary headers (tối đa +32KB),
 // đồng thời ảnh thực tế vẫn bị khóa cứng <= 500KB trước khi phân tích!
 const MAX_MULTIPART_ENVELOPE_BYTES = MAX_ANALYZE_PHOTO_BYTES + 32 * 1024;

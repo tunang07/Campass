@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { CalendarPlus, TrainFront } from 'lucide-react';
 import { createMeetupAppointmentAction } from '@/actions/appointment.actions';
+import { TurnstileWidget } from '@/components/security/TurnstileWidget';
 import { formatReferencePriceVnd } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
@@ -54,6 +55,9 @@ export function CreateAppointmentCard({
   const [scheduledLocal, setScheduledLocal] = useState(defaultLocalValue);
   const [agreedPrice, setAgreedPrice] = useState(String(listing.priceVnd));
   const [locationNote, setLocationNote] = useState('');
+  const [turnstileToken, setTurnstileToken] = useState<string | undefined>(
+    undefined
+  );
 
   const availableLandmarks = minorProtectionActive
     ? allLandmarks.filter((l) => l.isMinorSafeSpot)
@@ -72,6 +76,7 @@ export function CreateAppointmentCard({
         agreedReferencePriceVnd: listing.isGiveaway ? 0 : Number(agreedPrice || '0'),
         meetupLocationNote: locationNote,
         stakeCamCoin: false,
+        turnstileToken,
       });
 
       if (!res.ok) {
@@ -201,6 +206,8 @@ export function CreateAppointmentCard({
               />
             </div>
           </div>
+
+          <TurnstileWidget onTokenChange={setTurnstileToken} />
 
           <Button type="submit" size="lg" className="w-full" disabled={isPending}>
             <CalendarPlus className="h-5 w-5" />

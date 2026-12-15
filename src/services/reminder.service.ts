@@ -1,3 +1,5 @@
+import 'server-only';
+
 import { and, eq, gte, lte } from 'drizzle-orm';
 import { db, type AppDatabase } from '@/db';
 import {
@@ -40,7 +42,8 @@ export async function dispatchUpcomingAppointmentReminders(
         gte(meetupAppointments.meetupScheduledAt, now),
         lte(meetupAppointments.meetupScheduledAt, twoHoursAhead)
       )
-    );
+    )
+    .limit(100);
 
   let emailsDispatched = 0;
 

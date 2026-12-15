@@ -11,7 +11,11 @@ import {
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
-import { transitionAppointmentAction } from '@/actions/appointment.actions';
+import {
+  transitionAppointmentAction,
+  type BuyerHandshakeQrDto,
+} from '@/actions/appointment.actions';
+import { HandshakeQrPanel } from '@/components/appointments/HandshakeQrPanel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
@@ -23,6 +27,7 @@ export function AppointmentActionPanel({
   scheduledAtIso,
   stakedCamcoinEach,
   buyerHandoverPinToReadInPerson,
+  buyerHandshakeQr = null,
   requiresPinForCompletion = false,
   involvesMinor1617 = false,
   buyerConfirmedAtIso = null,
@@ -34,6 +39,7 @@ export function AppointmentActionPanel({
   scheduledAtIso: string;
   stakedCamcoinEach: number;
   buyerHandoverPinToReadInPerson: string | null;
+  buyerHandshakeQr?: BuyerHandshakeQrDto | null;
   camcoinFeatureAvailable?: boolean;
   requiresPinForCompletion?: boolean;
   involvesMinor1617?: boolean;
@@ -110,6 +116,14 @@ export function AppointmentActionPanel({
 
   return (
     <div className="space-y-4">
+      {/* QR Handshake động 60 giây (Buyer hiện QR + cảnh báo đỏ; Seller quét/nhập mã 60s) */}
+      <HandshakeQrPanel
+        appointmentId={appointmentId}
+        viewerRole={viewerRole}
+        status={status}
+        initialHandshakeQr={buyerHandshakeQr}
+      />
+
       {/* Mã PIN 6 số cho NGƯỜI MUA đọc trực tiếp tại điểm hẹn */}
       {status === 'CONFIRMED_RESERVED' &&
       viewerRole === 'BUYER' &&

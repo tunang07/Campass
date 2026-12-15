@@ -89,6 +89,7 @@ describe('Phase 1 v4.1 Foundation — Domain, Env, Cloudflare IP, CSP, Brevo Ret
     expect(prodCsp).toContain('https://*.doantunanghy.dpdns.org');
     expect(prodCsp).toContain("frame-ancestors 'none'");
     expect(prodCsp).toContain('upgrade-insecure-requests');
+    expect(prodCsp).not.toContain("'unsafe-eval'");
 
     const devCsp = buildContentSecurityPolicy({ isProduction: false });
     expect(devCsp).not.toContain('upgrade-insecure-requests');
@@ -102,26 +103,30 @@ describe('Phase 1 v4.1 Foundation — Domain, Env, Cloudflare IP, CSP, Brevo Ret
     );
   });
 
-  it('extracts client IP safely prioritizing cf-connecting-ip over x-forwarded-for', () => {
-    const cfHeaders = new Headers({
+  it('extracts client IP strictly from x-vercel-forwarded-for and rejects spoofed cf-connecting-ip / x-forwarded-for', () => {
+    const spoofedHeaders = new Headers({
       'cf-connecting-ip': '14.232.164.88',
       'x-forwarded-for': '198.51.100.7, 172.70.143.12',
+      'x-real-ip': '198.51.100.9',
       'cf-ray': '8f1234-HAN',
       'cf-ipcountry': 'VN',
     });
-    const cfRes = resolveClientIp(cfHeaders);
-    expect(cfRes.ip).toBe('14.232.164.88');
-    expect(cfRes.source).toBe('cf-connecting-ip');
-    expect(cfRes.isCloudflareProxied).toBe(true);
-    expect(cfRes.cfCountry).toBe('VN');
+    const spoofedRes = resolveClientIp(spoofedHeaders);
+    expect(spoofedRes.ip).toBe('unknown');
+    expect(spoofedRes.source).toBe('fallback');
+    expect(spoofedRes.isCloudflareProxied).toBe(true);
+    expect(spoofedRes.cfCountry).toBe('VN');
 
-    const xffHeaders = new Headers({
-      'x-forwarded-for': 'not-an-ip, 203.113.152.42:54321, 10.0.0.1',
+    const vercelHeaders = new Headers({
+      'cf-connecting-ip': '1.2.3.4',
+      'x-vercel-forwarded-for': '198.51.100.7, 203.113.152.42:54321',
     });
-    expect(extractClientIp(xffHeaders)).toBe('203.113.152.42');
+    const vercelRes = resolveClientIp(vercelHeaders);
+    expect(vercelRes.ip).toBe('203.113.152.42');
+    expect(vercelRes.source).toBe('x-vercel-forwarded-for');
 
     const ipv6Headers = new Headers({
-      'cf-connecting-ip': '[2001:db8::1]:443',
+      'x-vercel-forwarded-for': '[2001:db8::1]:443',
     });
     expect(extractClientIp(ipv6Headers)).toBe('2001:db8::1');
 

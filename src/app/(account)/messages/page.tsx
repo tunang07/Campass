@@ -1,11 +1,8 @@
 import Link from 'next/link';
 import { and, asc, desc, eq, inArray, or } from 'drizzle-orm';
 import { redirect } from 'next/navigation';
+import { z } from 'zod';
 import { Clock, MessageSquare, PackageOpen, ShieldAlert } from 'lucide-react';
-import {
-  getOrCreateConversationForBuyer,
-  type PublicChatMessageMetadata,
-} from '@/actions/chat.actions';
 import type { SafeSpotChoice } from '@/components/appointments/MeetupProposalSheet';
 import {
   RealtimeChatRoom,
@@ -19,7 +16,6 @@ import {
   hanoiLandmarks,
   listings,
   meetupAppointments,
-  messages,
   users,
 } from '@/db/schema';
 import { evaluateDynamicAgeTier } from '@/lib/age-guard';
@@ -32,31 +28,14 @@ import {
   formatUsernameHandle,
   stripGiveawayTitlePrefix,
 } from '@/lib/utils';
+import {
+  fetchLatestMessagePerConversation,
+  getOrCreateConversationForBuyer,
+  loadLatestConversationMessagesForPage,
+} from '@/modules/messaging';
 import { ONE_TAP_HANDOVER_MAX_PRICE_VND } from '@/services/appointment.service';
 import { recommendMidpointSafeSpots } from '@/services/metro-midpoint.service';
 import { Button } from '@/components/ui/button';
-
-function sanitizeMetadataForProps(
-  raw: Record<string, unknown> | null | undefined
-): PublicChatMessageMetadata | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const out: PublicChatMessageMetadata = {};
-  if (typeof raw.appointmentId === 'string') out.appointmentId = raw.appointmentId;
-  if (typeof raw.appointmentCode === 'string')
-    out.appointmentCode = raw.appointmentCode;
-  if (typeof raw.landmarkName === 'string') out.landmarkName = raw.landmarkName;
-  if (typeof raw.landmarkShortName === 'string')
-    out.landmarkShortName = raw.landmarkShortName;
-  if (typeof raw.meetupScheduledAtIso === 'string')
-    out.meetupScheduledAtIso = raw.meetupScheduledAtIso;
-  if (typeof raw.agreedReferencePriceVnd === 'number')
-    out.agreedReferencePriceVnd = raw.agreedReferencePriceVnd;
-  if (typeof raw.offeredPriceVnd === 'number')
-    out.offeredPriceVnd = raw.offeredPriceVnd;
-  if (typeof raw.stakeCamCoinRequested === 'boolean')
-    out.stakeCamCoinRequested = raw.stakeCamCoinRequested;
-  return Object.keys(out).length > 0 ? out : null;
-}
 
 function formatConversationTimeVi(date: Date): string {
   const nowMs = Date.now();
@@ -105,13 +84,17 @@ export default async function MessagesPage({
   await ensureDatabaseReady();
   const params = await searchParams;
 
-  let activeConversationId = params.c ?? params.conversationId;
+  const rawConvParam = params.c ?? params.conversationId;
+  let activeConversationId = z.string().uuid().safeParse(rawConvParam).success
+    ? rawConvParam
+    : undefined;
   let earlyAccessBlockedMessage: string | null = null;
 
-  if (!activeConversationId && params.listingId) {
+  const parsedListingParam = z.string().uuid().safeParse(params.listingId);
+  if (!activeConversationId && parsedListingParam.success) {
     const opened = await getOrCreateConversationForBuyer(
       profile.id,
-      params.listingId,
+      parsedListingParam.data,
       db
     );
     if (opened.ok) {
@@ -148,9 +131,10 @@ export default async function MessagesPage({
         eq(conversations.sellerId, profile.id)
       )
     )
-    .orderBy(desc(conversations.lastMessageAt));
+    .orderBy(desc(conversations.lastMessageAt))
+    .limit(50);
 
-  // Tải tên đối phương và tin nhắn gần nhất cho toàn bộ danh sách hội thoại cột trái
+  // Tải tên đối phương và tin nhắn mới nhất mỗi hội thoại bằng DISTINCT ON (tối đa 50 dòng, 0 quét toàn bảng messages)
   const convIds = myConvs.map((c) => c.id);
   const counterpartyIds = Array.from(
     new Set(
@@ -158,7 +142,7 @@ export default async function MessagesPage({
     )
   );
 
-  const [counterpartyRows, allConvLatestMsgs] =
+  const [counterpartyRows, latestMessageByConvId] =
     convIds.length > 0
       ? await Promise.all([
           db
@@ -168,34 +152,19 @@ export default async function MessagesPage({
               username: users.username,
             })
             .from(users)
-            .where(inArray(users.id, counterpartyIds)),
-          db
-            .select({
-              conversationId: messages.conversationId,
-              senderId: messages.senderId,
-              content: messages.content,
-              createdAt: messages.createdAt,
-            })
-            .from(messages)
-            .where(inArray(messages.conversationId, convIds))
-            .orderBy(desc(messages.createdAt)),
+            .where(inArray(users.id, counterpartyIds))
+            .limit(50),
+          fetchLatestMessagePerConversation(convIds, db),
         ])
-      : [[], []];
+      : [
+          [],
+          new Map<
+            string,
+            { id: string; senderId: string; content: string; createdAt: Date }
+          >(),
+        ];
 
   const counterpartyById = new Map(counterpartyRows.map((u) => [u.id, u]));
-  const latestMessageByConvId = new Map<
-    string,
-    { senderId: string; content: string; createdAt: Date }
-  >();
-  for (const m of allConvLatestMsgs) {
-    if (!latestMessageByConvId.has(m.conversationId)) {
-      latestMessageByConvId.set(m.conversationId, {
-        senderId: m.senderId,
-        content: m.content,
-        createdAt: m.createdAt,
-      });
-    }
-  }
 
   const selectedConv =
     myConvs.find((c) => c.id === activeConversationId) ?? myConvs[0] ?? null;
@@ -214,57 +183,58 @@ export default async function MessagesPage({
         ? selectedConv.sellerId
         : selectedConv.buyerId;
 
-    const [cpRows, msgRows, apptRows, allLandmarks] = await Promise.all([
-      db
-        .select({
-          fullName: users.fullName,
-          username: users.username,
-          dateOfBirth: users.dateOfBirth,
-          // Chỉ kiểm tra có SĐT hay không — TUYỆT ĐỐI KHÔNG giải mã hay truyền plaintext xuống Client!
-          phoneEncrypted: users.phoneEncrypted,
-        })
-        .from(users)
-        .where(eq(users.id, counterpartyId))
-        .limit(1),
-      db
-        .select()
-        .from(messages)
-        .where(eq(messages.conversationId, selectedConv.id))
-        .orderBy(asc(messages.createdAt))
-        .limit(150),
-      db
-        .select({
-          id: meetupAppointments.id,
-          appointmentCode: meetupAppointments.appointmentCode,
-          status: meetupAppointments.status,
-          agreedReferencePriceVnd: meetupAppointments.agreedReferencePriceVnd,
-          meetupScheduledAt: meetupAppointments.meetupScheduledAt,
-          buyerId: meetupAppointments.buyerId,
-          stakedCamcoinEach: meetupAppointments.stakedCamcoinEach,
-          buyerConfirmedPassedAt: meetupAppointments.buyerConfirmedPassedAt,
-          sellerConfirmedPassedAt: meetupAppointments.sellerConfirmedPassedAt,
-          landmarkName: hanoiLandmarks.name,
-          safeSpotHint: hanoiLandmarks.safeSpotHint,
-        })
-        .from(meetupAppointments)
-        .innerJoin(
-          hanoiLandmarks,
-          eq(meetupAppointments.meetupLandmarkId, hanoiLandmarks.id)
-        )
-        .where(
-          and(
-            eq(meetupAppointments.listingId, selectedConv.listingId),
-            eq(meetupAppointments.buyerId, selectedConv.buyerId),
-            inArray(meetupAppointments.status, [
-              'PENDING_ACCEPT',
-              'CONFIRMED_RESERVED',
-            ])
+    const [cpRows, loadedLatestMessages, apptRows, allLandmarks] =
+      await Promise.all([
+        db
+          .select({
+            fullName: users.fullName,
+            username: users.username,
+            dateOfBirth: users.dateOfBirth,
+            // Chỉ kiểm tra có SĐT hay không — TUYỆT ĐỐI KHÔNG giải mã hay truyền plaintext xuống Client!
+            phoneEncrypted: users.phoneEncrypted,
+          })
+          .from(users)
+          .where(eq(users.id, counterpartyId))
+          .limit(1),
+        // Lấy 150 tin MỚI NHẤT (ORDER BY created_at DESC LIMIT 150 rồi đảo chiều) để chat > 150 tin không bao giờ mất tin mới
+        loadLatestConversationMessagesForPage(selectedConv.id, 150, db),
+        db
+          .select({
+            id: meetupAppointments.id,
+            appointmentCode: meetupAppointments.appointmentCode,
+            status: meetupAppointments.status,
+            agreedReferencePriceVnd: meetupAppointments.agreedReferencePriceVnd,
+            meetupScheduledAt: meetupAppointments.meetupScheduledAt,
+            buyerId: meetupAppointments.buyerId,
+            stakedCamcoinEach: meetupAppointments.stakedCamcoinEach,
+            buyerConfirmedPassedAt: meetupAppointments.buyerConfirmedPassedAt,
+            sellerConfirmedPassedAt: meetupAppointments.sellerConfirmedPassedAt,
+            landmarkName: hanoiLandmarks.name,
+            safeSpotHint: hanoiLandmarks.safeSpotHint,
+          })
+          .from(meetupAppointments)
+          .innerJoin(
+            hanoiLandmarks,
+            eq(meetupAppointments.meetupLandmarkId, hanoiLandmarks.id)
           )
-        )
-        .orderBy(desc(meetupAppointments.createdAt))
-        .limit(1),
-      db.select().from(hanoiLandmarks).orderBy(asc(hanoiLandmarks.name)),
-    ]);
+          .where(
+            and(
+              eq(meetupAppointments.listingId, selectedConv.listingId),
+              eq(meetupAppointments.buyerId, selectedConv.buyerId),
+              inArray(meetupAppointments.status, [
+                'PENDING_ACCEPT',
+                'CONFIRMED_RESERVED',
+              ])
+            )
+          )
+          .orderBy(desc(meetupAppointments.createdAt))
+          .limit(1),
+        db
+          .select()
+          .from(hanoiLandmarks)
+          .orderBy(asc(hanoiLandmarks.name))
+          .limit(100),
+      ]);
 
     const cp = cpRows[0];
     if (cp) {
@@ -352,14 +322,7 @@ export default async function MessagesPage({
       };
     }
 
-    initialMessages = msgRows.map((m) => ({
-      id: m.id,
-      senderId: m.senderId,
-      messageType: m.messageType,
-      content: m.content,
-      metadata: sanitizeMetadataForProps(m.metadata),
-      createdAt: m.createdAt.toISOString(),
-    }));
+    initialMessages = loadedLatestMessages;
   }
 
   const env = getEnv();

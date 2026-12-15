@@ -26,6 +26,8 @@ import {
 import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
 import { HANOI_DISTRICT_LABELS } from '@/lib/constants/locations';
 import { formatUsernameHandle, getInitials } from '@/lib/utils';
+import { getNotificationStatusForUser } from '@/modules/notifications';
+import { TelegramNotificationCard } from '@/components/notifications/TelegramNotificationCard';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -43,38 +45,44 @@ export default async function DashboardHubPage(): Promise<React.JSX.Element> {
 
   await ensureDatabaseReady();
 
-  const [activeListingsRow, activeBundlesRow, activeApptsRow, savedCountRow] =
-    await Promise.all([
-      db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(listings)
-        .where(
-          and(
-            eq(listings.sellerId, profile.id),
-            eq(listings.status, 'ACTIVE'),
-            isNull(listings.deletedAt)
-          )
-        ),
-      db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(listingBundles)
-        .where(
-          and(
-            eq(listingBundles.sellerId, profile.id),
-            eq(listingBundles.status, 'ACTIVE')
-          )
-        ),
-      db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(meetupAppointments)
-        .where(
-          sql`(${meetupAppointments.buyerId} = ${profile.id} OR ${meetupAppointments.sellerId} = ${profile.id}) AND ${meetupAppointments.status} IN ('PENDING_ACCEPT', 'CONFIRMED_RESERVED')`
-        ),
-      db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(favorites)
-        .where(eq(favorites.userId, profile.id)),
-    ]);
+  const [
+    activeListingsRow,
+    activeBundlesRow,
+    activeApptsRow,
+    savedCountRow,
+    notificationStatus,
+  ] = await Promise.all([
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(listings)
+      .where(
+        and(
+          eq(listings.sellerId, profile.id),
+          eq(listings.status, 'ACTIVE'),
+          isNull(listings.deletedAt)
+        )
+      ),
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(listingBundles)
+      .where(
+        and(
+          eq(listingBundles.sellerId, profile.id),
+          eq(listingBundles.status, 'ACTIVE')
+        )
+      ),
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(meetupAppointments)
+      .where(
+        sql`(${meetupAppointments.buyerId} = ${profile.id} OR ${meetupAppointments.sellerId} = ${profile.id}) AND ${meetupAppointments.status} IN ('PENDING_ACCEPT', 'CONFIRMED_RESERVED')`
+      ),
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(favorites)
+      .where(eq(favorites.userId, profile.id)),
+    getNotificationStatusForUser(profile.id, db),
+  ]);
 
   const activeListingsCount = Number(activeListingsRow[0]?.count ?? 0);
   const activeBundlesCount = Number(activeBundlesRow[0]?.count ?? 0);
@@ -147,6 +155,9 @@ export default async function DashboardHubPage(): Promise<React.JSX.Element> {
           </div>
         ) : null}
       </section>
+
+      {/* Thẻ bật/tắt thông báo Telegram 1 chạm (Cứu iPhone) */}
+      <TelegramNotificationCard initialStatus={notificationStatus} />
 
       {/* Danh mục quản lý cá nhân */}
       <div className="grid gap-3 sm:grid-cols-2">

@@ -4,7 +4,7 @@ import { unaccent } from '@electric-sql/pglite/contrib/unaccent';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { describe, expect, it } from 'vitest';
-import { createListingForUser } from '@/actions/listing.actions';
+import { createListingForUser } from '@/modules/catalog';
 import { resolveModerationShortcut } from '@/components/admin/moderation-shortcuts';
 import {
   isAccountNavItemActive,
@@ -25,10 +25,7 @@ import {
   toggleSafeSpotAsAdmin,
   warnUserAsStaff,
 } from '@/lib/admin/admin-mutations';
-import {
-  clearAdminAuditLogsForTesting,
-  getAdminAuditLogsForTesting,
-} from '@/lib/admin/audit';
+import { listAdminAuditLogs } from '@/lib/admin/audit';
 import { listMyBundles, setMyBundleStatus } from '@/lib/bundles/my-bundles';
 import { encryptSensitiveText } from '@/lib/crypto';
 import {
@@ -243,7 +240,6 @@ describe('Phase 3 Gate 3 — Admin Back-Office RBAC 3 Lớp, Operations DAL & Ac
       await applyMigrationsToPglite(pglite);
       const testDb = drizzle(pglite, { schema }) as unknown as AppDatabase;
       await seedDatabase(testDb);
-      clearAdminAuditLogsForTesting();
 
       await insertStaffUser(testDb, { ...MODERATOR_A, role: 'MODERATOR' });
       await insertStaffUser(testDb, { ...MODERATOR_B, role: 'MODERATOR' });
@@ -407,8 +403,8 @@ describe('Phase 3 Gate 3 — Admin Back-Office RBAC 3 Lớp, Operations DAL & Ac
         }
       }
 
-      // Kiểm chứng server audit log đã ghi nhận cả hành động hợp lệ lẫn ACCESS_DENIED
-      const logs = getAdminAuditLogsForTesting();
+      // Kiểm chứng server audit log đã ghi bền vững vào bảng admin_audit_logs
+      const logs = await listAdminAuditLogs({ database: testDb, limit: 100 });
       expect(logs.some((l) => l.action === 'USER_WARN')).toBe(true);
       expect(logs.some((l) => l.action === 'ACCESS_DENIED')).toBe(true);
     } finally {

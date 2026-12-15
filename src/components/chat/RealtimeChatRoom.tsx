@@ -160,6 +160,20 @@ export function RealtimeChatRoom({
   const [isPending, startTransition] = useTransition();
   const parentRef = useRef<HTMLDivElement | null>(null);
   const sendLockUntilRef = useRef<number>(0);
+  const latestCursorRef = useRef<{ createdAt: string; id: string } | null>(
+    null
+  );
+
+  useEffect(() => {
+    for (let i = messagesList.length - 1; i >= 0; i -= 1) {
+      const m = messagesList[i];
+      if (m && !m.optimistic) {
+        latestCursorRef.current = { createdAt: m.createdAt, id: m.id };
+        return;
+      }
+    }
+    latestCursorRef.current = null;
+  }, [messagesList]);
 
   const rowVirtualizer = useVirtualizer({
     count: messagesList.length,
@@ -185,8 +199,11 @@ export function RealtimeChatRoom({
 
   const syncMissedMessages = useCallback(async () => {
     try {
+      const cursor = latestCursorRef.current;
       const res = await syncConversationMessagesAction({
         conversationId,
+        afterIso: cursor?.createdAt,
+        afterId: cursor?.id,
       });
       if (res.ok) {
         setConnectionIssue(false);

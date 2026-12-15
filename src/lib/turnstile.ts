@@ -6,10 +6,12 @@ export interface TurnstileVerifyResult {
   errorCodes?: string[];
 }
 
+const TURNSTILE_TIMEOUT_MS = 3_500;
+
 /**
  * Cloudflare Turnstile Server-Side Verifier (0 VNĐ/tháng, vô hình, không chặn sinh viên cùng Wifi KTX).
  * - Khi chưa khai báo `TURNSTILE_SECRET_KEY`: tự động cho qua (`disabled_noop`) ở giai đoạn dev/pilot.
- * - Khi đã khai báo `TURNSTILE_SECRET_KEY`: xác thực nghiêm ngặt qua `challenges.cloudflare.com`.
+ * - Khi đã khai báo `TURNSTILE_SECRET_KEY`: xác thực nghiêm ngặt qua `challenges.cloudflare.com` với timeout 3.5s.
  */
 export async function verifyCloudflareTurnstileToken(params: {
   token?: string | null;
@@ -49,6 +51,7 @@ export async function verifyCloudflareTurnstileToken(params: {
           'content-type': 'application/x-www-form-urlencoded',
         },
         body: body.toString(),
+        signal: AbortSignal.timeout(TURNSTILE_TIMEOUT_MS),
       }
     );
 

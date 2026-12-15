@@ -1,3 +1,4 @@
+import React, { Suspense } from 'react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -8,16 +9,18 @@ import {
   PackageOpen,
   Star,
 } from 'lucide-react';
-import { getTrustPassportByUsername } from '@/actions/review.actions';
 import { MoveOutCountdown } from '@/components/bundles/MoveOutCountdown';
 import { ListingCard } from '@/components/listings/ListingCard';
+import { MannerTempBadge } from '@/components/shared/MannerTempBadge';
 import {
   formatLandmarkCardShortName,
   HANOI_DISTRICT_LABELS,
 } from '@/lib/constants/locations';
+import { getCachedProfileByUsername } from '@/lib/dal/cached-storefront';
 import { formatUsernameHandle, getInitials } from '@/lib/utils';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
 export async function generateMetadata({
@@ -26,24 +29,51 @@ export async function generateMetadata({
   params: Promise<{ username: string }>;
 }): Promise<Metadata> {
   const { username } = await params;
-  const passport = await getTrustPassportByUsername(username);
+  const passport = await getCachedProfileByUsername(username);
   if (!passport) {
     return { title: 'Không tìm thấy hồ sơ người dùng' };
   }
 
+  const versionStamp = `${passport.trustScore}-${passport.completedPassesCount}-${passport.reviewsCount}`;
   return {
     title: `${passport.fullName} (${formatUsernameHandle(passport.username)}) — Hồ sơ uy tín`,
     description: `Đã pass ${passport.completedPassesCount} món • Đánh giá ${passport.averageRating}/5.0 tại ${HANOI_DISTRICT_LABELS[passport.hanoiDistrict]}.`,
+    openGraph: {
+      title: `${passport.fullName} (${formatUsernameHandle(passport.username)})`,
+      description: `Đã pass ${passport.completedPassesCount} món • Đánh giá ${passport.averageRating}/5.0`,
+      images: [
+        {
+          url: `/u/${encodeURIComponent(passport.username)}/opengraph-image?v=${versionStamp}`,
+          width: 1200,
+          height: 630,
+        },
+      ],
+    },
   };
 }
 
-export default async function SellerProfilePage({
+function SellerProfileSkeleton(): React.JSX.Element {
+  return (
+    <div className="mx-auto max-w-5xl space-y-6 px-3.5 py-5 sm:px-6">
+      <Skeleton className="h-40 w-full rounded-xl" />
+      <Skeleton className="h-10 w-72 rounded-lg" />
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <Skeleton className="h-56 w-full rounded-xl" />
+        <Skeleton className="h-56 w-full rounded-xl" />
+        <Skeleton className="h-56 w-full rounded-xl" />
+        <Skeleton className="h-56 w-full rounded-xl" />
+      </div>
+    </div>
+  );
+}
+
+async function SellerProfileContent({
   params,
 }: {
   params: Promise<{ username: string }>;
 }): Promise<React.JSX.Element> {
   const { username } = await params;
-  const passport = await getTrustPassportByUsername(username);
+  const passport = await getCachedProfileByUsername(username);
 
   if (!passport) {
     notFound();
@@ -53,9 +83,12 @@ export default async function SellerProfilePage({
     month: '2-digit',
     year: 'numeric',
     timeZone: 'Asia/Ho_Chi_Minh',
-  }).format(new Date(passport.joinedAt));
+  }).format(new Date(passport.joinedAtIso));
 
-  const trustPercent = Math.min(100, Math.max(0, Math.round((passport.trustScore / 150) * 100)));
+  const trustPercent = Math.min(
+    100,
+    Math.max(0, Math.round((passport.trustScore / 150) * 100))
+  );
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 px-3.5 py-5 sm:px-6">
@@ -77,6 +110,10 @@ export default async function SellerProfilePage({
                 <h1 className="text-xl font-bold tracking-tight text-zinc-900 sm:text-2xl">
                   {passport.fullName}
                 </h1>
+                <MannerTempBadge
+                  celsius={passport.mannerTempCelsius}
+                  size="md"
+                />
                 {passport.isEduVerified ? (
                   <Badge variant="edu">
                     <BadgeCheck className="h-3.5 w-3.5" />
@@ -105,13 +142,16 @@ export default async function SellerProfilePage({
             </div>
           </div>
 
-          {/* Thanh chỉ số tin cậy & 3 số liệu thực tế */}
           <div className="space-y-3 lg:min-w-[320px]">
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-zinc-600">Chỉ số tin cậy</span>
+                <span className="font-medium text-zinc-600">
+                  Nhiệt độ &amp; Tin cậy
+                </span>
                 <span className="font-semibold text-[#047857] tabular-nums">
-                  {passport.trustScore} điểm • Đúng hẹn {passport.onTimeRatePercent}%
+                  {passport.mannerTempCelsius.toFixed(1)}°C •{' '}
+                  {passport.trustScore} điểm • Đúng hẹn{' '}
+                  {passport.onTimeRatePercent}%
                 </span>
               </div>
               <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-100">
@@ -149,7 +189,6 @@ export default async function SellerProfilePage({
         </div>
       </section>
 
-      {/* 3 Tab: Đang đăng | Combo dọn phòng | Nhận xét */}
       <Tabs defaultValue="listings" className="w-full">
         <TabsList className="w-full justify-start overflow-x-auto sm:w-fit">
           <TabsTrigger value="listings" className="tabular-nums">
@@ -191,7 +230,7 @@ export default async function SellerProfilePage({
                   className="surface-card surface-card-hover flex flex-col gap-2.5 rounded-xl p-4"
                 >
                   <MoveOutCountdown
-                    deadlineIso={b.moveOutDeadline.toISOString()}
+                    deadlineIso={b.moveOutDeadlineIso}
                     variant="compact"
                   />
                   <p className="flex items-center gap-2 text-sm font-semibold text-zinc-900">
@@ -221,7 +260,8 @@ export default async function SellerProfilePage({
                       href={`/u/${rev.reviewerUsername.toLowerCase()}`}
                       className="font-semibold text-slate-900 hover:text-[#047857] hover:underline"
                     >
-                      {rev.reviewerFullName} ({formatUsernameHandle(rev.reviewerUsername)})
+                      {rev.reviewerFullName} (
+                      {formatUsernameHandle(rev.reviewerUsername)})
                     </Link>
                     <div className="flex items-center gap-2">
                       <span className="font-semibold text-amber-500">
@@ -240,5 +280,17 @@ export default async function SellerProfilePage({
         </TabsContent>
       </Tabs>
     </div>
+  );
+}
+
+export default function SellerProfilePage({
+  params,
+}: {
+  params: Promise<{ username: string }>;
+}): React.JSX.Element {
+  return (
+    <Suspense fallback={<SellerProfileSkeleton />}>
+      <SellerProfileContent params={params} />
+    </Suspense>
   );
 }

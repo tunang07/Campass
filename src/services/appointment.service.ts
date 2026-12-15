@@ -1,11 +1,14 @@
+import 'server-only';
+
 import crypto from 'node:crypto';
 import { metric } from '@vercel/functions';
-import { and, desc, eq, gte, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, inArray, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { db, extractQueryRows, type AppDatabase } from '@/db';
+import { db, type AppDatabase } from '@/db';
 import {
   categories,
   conversations,
+  giveawayClaims,
   hanoiLandmarks,
   listings,
   meetupAppointments,
@@ -28,9 +31,28 @@ import {
 import { evaluateGiveawayEarlyAccess } from '@/lib/early-access-guard';
 import { consumeRateLimit } from '@/lib/rate-limit';
 import { recordTelemetryEvent } from '@/lib/telemetry';
+import {
+  buildBuyerHandshakeQrForViewer,
+  toAppointmentActorDTO,
+  toAppointmentDetailActorDTO,
+  type AppointmentDetailActorDto,
+  type AppointmentTransitionActorDto,
+} from '@/modules/appointments';
+import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/modules/outbox';
+import {
+  applyDealCompletedMannerTempInTx,
+  applyNoShowMannerTempPenaltyInTx,
+  canClaimGiveaway,
+} from '@/modules/trust';
+import {
+  lockAppointmentStakeInTx,
+  refundAppointmentStakeIfAnyInTx,
+  settleCompletedAppointmentCamCoinInTx,
+} from '@/services/camcoin.service';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
 export const THREE_HOURS_MS = 3 * 60 * 60 * 1000;
+export const EARLIEST_HANDOVER_LEAD_MS = 2 * 60 * 60 * 1000;
 export const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 export const ONE_TAP_HANDOVER_MAX_PRICE_VND = 150_000;
 export const MAX_PHONE_REVEAL_AUDIT_ENTRIES = 20;
@@ -152,7 +174,27 @@ export async function createAppointmentInDatabase(
     );
   }
 
-  if (bundle.listing.status !== 'ACTIVE') {
+  let buyerHoldsActiveGiveawayClaim = false;
+  if (bundle.listing.isGiveaway) {
+    const activeHoldRows = await database
+      .select({ id: giveawayClaims.id })
+      .from(giveawayClaims)
+      .where(
+        and(
+          eq(giveawayClaims.listingId, bundle.listing.id),
+          eq(giveawayClaims.claimerId, params.buyerId),
+          eq(giveawayClaims.status, 'HOLDING'),
+          gt(giveawayClaims.expiresAt, now)
+        )
+      )
+      .limit(1);
+    buyerHoldsActiveGiveawayClaim = activeHoldRows.length > 0;
+  }
+
+  if (
+    bundle.listing.status !== 'ACTIVE' &&
+    !(bundle.listing.status === 'RESERVED' && buyerHoldsActiveGiveawayClaim)
+  ) {
     return actionErr(
       'CONFLICT',
       'Món đồ này hiện đã có người đặt hẹn giữ chỗ hoặc đã pass xong.'
@@ -177,33 +219,42 @@ export async function createAppointmentInDatabase(
     );
   }
 
-  // 2.5. Chốt chặn #2: Cổng "Anti-Scalper Early Access 0đ 15 phút" tại tầng Server
-  const earlyAccess = evaluateGiveawayEarlyAccess({
-    listing: {
-      priceVnd: bundle.listing.priceVnd,
-      isGiveaway: bundle.listing.isGiveaway,
-      sellerId: bundle.listing.sellerId,
-      createdAt: bundle.listing.createdAt,
-    },
-    viewer: {
-      id: buyer.id,
-      isEduVerified: buyer.isEduVerified,
-      trustScore: buyer.trustScore,
-      completedPassesCount: buyer.completedPassesCount,
-      noShowFlags: buyer.noShowFlags,
-    },
-    now,
-  });
-
-  if (!earlyAccess.allowed) {
-    recordTelemetryEvent('appointment.early_access_blocked', {
-      channel: 'appointment',
-    });
+  // 2.5. Chốt chặn #2: Cổng "Anti-Scalper Early Access 0đ 15 phút" & Nhiệt độ uy tín >= 34.0°C tại tầng Server
+  if (bundle.listing.isGiveaway && !canClaimGiveaway(buyer.mannerTempCelsius)) {
     return actionErr(
       'FORBIDDEN',
-      earlyAccess.reason ??
-        'Tin tặng 0đ đang trong 15 phút ưu tiên sinh viên đã xác thực .edu.vn.'
+      'Tài khoản có nhiệt độ uy tín dưới 34.0°C hiện bị hạn chế đặt nhận đồ tặng 0đ. Hãy hoàn tất giao dịch đúng hẹn để nâng nhiệt độ uy tín!'
     );
+  }
+
+  if (!buyerHoldsActiveGiveawayClaim) {
+    const earlyAccess = evaluateGiveawayEarlyAccess({
+      listing: {
+        priceVnd: bundle.listing.priceVnd,
+        isGiveaway: bundle.listing.isGiveaway,
+        sellerId: bundle.listing.sellerId,
+        createdAt: bundle.listing.createdAt,
+      },
+      viewer: {
+        id: buyer.id,
+        isEduVerified: buyer.isEduVerified,
+        trustScore: buyer.trustScore,
+        completedPassesCount: buyer.completedPassesCount,
+        noShowFlags: buyer.noShowFlags,
+      },
+      now,
+    });
+
+    if (!earlyAccess.allowed) {
+      recordTelemetryEvent('appointment.early_access_blocked', {
+        channel: 'appointment',
+      });
+      return actionErr(
+        'FORBIDDEN',
+        earlyAccess.reason ??
+          'Tin tặng 0đ đang trong 15 phút ưu tiên sinh viên đã xác thực .edu.vn.'
+      );
+    }
   }
 
   const agreedPrice =
@@ -229,61 +280,116 @@ export async function createAppointmentInDatabase(
     .toString('hex')
     .toUpperCase()}`;
 
-  const created = await database.transaction(async (tx) => {
-    const inserted = await tx
-      .insert(meetupAppointments)
-      .values({
-        appointmentCode,
-        listingId: bundle.listing.id,
-        buyerId: buyer.id,
-        sellerId: bundle.seller.id,
-        agreedReferencePriceVnd: agreedPrice,
-        status: 'PENDING_ACCEPT',
-        meetupLandmarkId: landmark.id,
-        meetupLocationNote: params.meetupLocationNote?.trim() || null,
-        meetupScheduledAt: params.meetupScheduledAt,
-        idempotencyKey: idemKey,
-      })
-      .returning();
+  const createdOutcome = await database.transaction(
+    async (
+      tx
+    ): Promise<
+      | { ok: true; row: typeof meetupAppointments.$inferSelect }
+      | { ok: false; error: ActionResult<never> }
+    > => {
+      if (bundle.listing.isGiveaway) {
+        const convertedClaims = await tx
+          .update(giveawayClaims)
+          .set({
+            status: 'CONVERTED_TO_APPOINTMENT',
+          })
+          .where(
+            and(
+              eq(giveawayClaims.listingId, bundle.listing.id),
+              eq(giveawayClaims.claimerId, buyer.id),
+              eq(giveawayClaims.status, 'HOLDING'),
+              gt(giveawayClaims.expiresAt, now)
+            )
+          )
+          .returning({ id: giveawayClaims.id });
 
-    const convRows = await tx
-      .insert(conversations)
-      .values({
-        listingId: bundle.listing.id,
-        buyerId: buyer.id,
-        sellerId: bundle.seller.id,
-        lastMessageAt: now,
-      })
-      .onConflictDoUpdate({
-        target: [conversations.listingId, conversations.buyerId],
-        set: { lastMessageAt: now },
-      })
-      .returning();
+        if (
+          bundle.listing.status === 'RESERVED' &&
+          convertedClaims.length === 0
+        ) {
+          return {
+            ok: false,
+            error: actionErr(
+              'CONFLICT',
+              'Suất giữ chỗ 15 phút của bạn đã hết hạn. Vui lòng kiểm tra lại tình trạng tin đăng.'
+            ),
+          };
+        }
+      }
 
-    const conv = convRows[0];
-    if (conv) {
-      // Tuyệt đối chỉ lưu appointmentId + metadata công khai vào messages (KHÔNG bao giờ lưu SĐT plaintext!)
-      await tx.insert(messages).values({
-        conversationId: conv.id,
-        senderId: buyer.id,
-        messageType: 'MEETUP_PROPOSAL',
-        content: `Đã gửi lời mời hẹn xem đồ #${appointmentCode} tại ${landmark.shortName}.`,
-        metadata: {
-          appointmentId: inserted[0]!.id,
+      const inserted = await tx
+        .insert(meetupAppointments)
+        .values({
           appointmentCode,
-          landmarkId: landmark.id,
-          landmarkName: landmark.name,
-          landmarkShortName: landmark.shortName,
-          meetupScheduledAtIso: params.meetupScheduledAt.toISOString(),
+          listingId: bundle.listing.id,
+          buyerId: buyer.id,
+          sellerId: bundle.seller.id,
           agreedReferencePriceVnd: agreedPrice,
-          stakeCamCoinRequested: Boolean(params.stakeCamCoin),
-        },
-        createdAt: now,
-      });
-    }
+          status: 'PENDING_ACCEPT',
+          meetupLandmarkId: landmark.id,
+          meetupLocationNote: params.meetupLocationNote?.trim() || null,
+          meetupScheduledAt: params.meetupScheduledAt,
+          idempotencyKey: idemKey,
+        })
+        .returning();
 
-    return inserted[0]!;
-  });
+      const convRows = await tx
+        .insert(conversations)
+        .values({
+          listingId: bundle.listing.id,
+          buyerId: buyer.id,
+          sellerId: bundle.seller.id,
+          lastMessageAt: now,
+        })
+        .onConflictDoUpdate({
+          target: [conversations.listingId, conversations.buyerId],
+          set: { lastMessageAt: now },
+        })
+        .returning();
+
+      const conv = convRows[0];
+      if (conv) {
+        // Tuyệt đối chỉ lưu appointmentId + metadata công khai vào messages (KHÔNG bao giờ lưu SĐT plaintext!)
+        await tx.insert(messages).values({
+          conversationId: conv.id,
+          senderId: buyer.id,
+          messageType: 'MEETUP_PROPOSAL',
+          content: `Đã gửi lời mời hẹn xem đồ #${appointmentCode} tại ${landmark.shortName}.`,
+          metadata: {
+            appointmentId: inserted[0]!.id,
+            appointmentCode,
+            landmarkId: landmark.id,
+            landmarkName: landmark.name,
+            landmarkShortName: landmark.shortName,
+            meetupScheduledAtIso: params.meetupScheduledAt.toISOString(),
+            agreedReferencePriceVnd: agreedPrice,
+            stakeCamCoinRequested: Boolean(params.stakeCamCoin),
+          },
+          createdAt: now,
+        });
+      }
+
+      const createdRow = inserted[0]!;
+
+      await enqueueOutboxEvent(tx, {
+        topic: OUTBOX_TOPICS.APPOINTMENT_NOTIFY,
+        aggregateId: createdRow.id,
+        idempotencyKey: `appt-notify:created:${createdRow.id}`,
+        payload: {
+          appointmentId: createdRow.id,
+          eventType: 'CREATED',
+        },
+      });
+
+      return { ok: true, row: createdRow };
+    }
+  );
+
+  if (!createdOutcome.ok) {
+    return createdOutcome.error;
+  }
+
+  const created = createdOutcome.row;
 
   recordTelemetryEvent('appointment.created');
 
@@ -301,15 +407,7 @@ export type AppointmentTransitionAction =
   | 'MET_NO_DEAL'
   | 'FLAG_NO_SHOW';
 
-export interface AppointmentTransitionOutcome {
-  appointmentId: string;
-  newStatus: string;
-  generatedHandoverPin?: string;
-  awaitingCounterpartyConfirmation?: boolean;
-  buyerConfirmedAt?: string | null;
-  sellerConfirmedAt?: string | null;
-  requiresPin?: boolean;
-}
+export type AppointmentTransitionOutcome = AppointmentTransitionActorDto;
 
 export async function transitionAppointmentState(params: {
   actorUserId: string;
@@ -322,6 +420,11 @@ export async function transitionAppointmentState(params: {
 }): Promise<ActionResult<AppointmentTransitionOutcome>> {
   const database = params.database ?? db;
   const now = params.now ?? new Date();
+
+  const parsedApptId = appointmentIdSchema.safeParse(params.appointmentId);
+  if (!parsedApptId.success) {
+    return actionErr('VALIDATION_ERROR', 'Mã lịch hẹn không hợp lệ.');
+  }
 
   try {
     return await database.transaction(async (tx) => {
@@ -416,11 +519,58 @@ export async function transitionAppointmentState(params: {
             `Không thể chấp nhận lịch hẹn đang ở trạng thái ${appt.status}.`
           );
         }
-        if (listing.status !== 'ACTIVE') {
+        let allowedBecauseBuyerGiveawayClaim = false;
+        if (listing.status === 'RESERVED' && listing.isGiveaway) {
+          const [buyerClaims, otherConfirmed] = await Promise.all([
+            tx
+              .select({ id: giveawayClaims.id })
+              .from(giveawayClaims)
+              .where(
+                and(
+                  eq(giveawayClaims.listingId, listing.id),
+                  eq(giveawayClaims.claimerId, appt.buyerId),
+                  inArray(giveawayClaims.status, [
+                    'HOLDING',
+                    'CONVERTED_TO_APPOINTMENT',
+                  ])
+                )
+              )
+              .limit(1),
+            tx
+              .select({ id: meetupAppointments.id })
+              .from(meetupAppointments)
+              .where(
+                and(
+                  eq(meetupAppointments.listingId, listing.id),
+                  eq(meetupAppointments.status, 'CONFIRMED_RESERVED'),
+                  ne(meetupAppointments.id, appt.id)
+                )
+              )
+              .limit(1),
+          ]);
+          allowedBecauseBuyerGiveawayClaim =
+            buyerClaims.length > 0 && otherConfirmed.length === 0;
+        }
+
+        if (listing.status !== 'ACTIVE' && !allowedBecauseBuyerGiveawayClaim) {
           return actionErr(
             'CONFLICT',
             'Tin đăng này đã được giữ chỗ bởi một lịch hẹn khác.'
           );
+        }
+
+        if (listing.isGiveaway) {
+          await tx
+            .update(giveawayClaims)
+            .set({ status: 'CONVERTED_TO_APPOINTMENT' })
+            .where(
+              and(
+                eq(giveawayClaims.listingId, listing.id),
+                eq(giveawayClaims.claimerId, appt.buyerId),
+                eq(giveawayClaims.status, 'HOLDING'),
+                gt(giveawayClaims.expiresAt, now)
+              )
+            );
         }
 
         if (involvesMinor1617 && landmark && !landmark.isMinorSafeSpot) {
@@ -454,9 +604,6 @@ export async function transitionAppointmentState(params: {
 
         // Phase 8 Hook: Nếu bật đặt cọc 15 CamCoin
         if (params.enableCamCoinStakeOnAccept) {
-          const { lockAppointmentStakeInTx } = await import(
-            '@/services/camcoin.service'
-          );
           await lockAppointmentStakeInTx(tx, {
             appointmentId: appt.id,
             buyerId: appt.buyerId,
@@ -466,16 +613,46 @@ export async function transitionAppointmentState(params: {
           });
         }
 
+        // Bóc nhắc lịch hẹn 2 giờ & thông báo xác nhận ra Transactional Outbox
+        const reminderAt = new Date(
+          appt.meetupScheduledAt.getTime() - 2 * 60 * 60 * 1000
+        );
+        await enqueueOutboxEvent(tx, {
+          topic: OUTBOX_TOPICS.APPOINTMENT_REMINDER_2H,
+          aggregateId: appt.id,
+          idempotencyKey: `appt-rem-2h:${appt.id}`,
+          nextRetryAt: reminderAt,
+          payload: {
+            appointmentId: appt.id,
+            appointmentCode: appt.appointmentCode,
+            listingId: listing.id,
+            buyerId: appt.buyerId,
+            sellerId: appt.sellerId,
+            meetupScheduledAtIso: appt.meetupScheduledAt.toISOString(),
+          },
+        });
+
+        await enqueueOutboxEvent(tx, {
+          topic: OUTBOX_TOPICS.APPOINTMENT_NOTIFY,
+          aggregateId: appt.id,
+          idempotencyKey: `appt-notify:confirmed:${appt.id}`,
+          payload: {
+            appointmentId: appt.id,
+            eventType: 'CONFIRMED_RESERVED',
+          },
+        });
+
         invalidateListingCaches(listing.slug);
         recordTelemetryEvent('appointment.confirmed');
 
-        return actionOk({
-          appointmentId: appt.id,
-          newStatus: 'CONFIRMED_RESERVED',
-          generatedHandoverPin: generatedPin,
-          requiresPin:
-            requiresPinByPolicy || Boolean(params.enableCamCoinStakeOnAccept),
-        });
+        return actionOk(
+          toAppointmentActorDTO({
+            appointmentId: appt.id,
+            newStatus: 'CONFIRMED_RESERVED',
+            requiresPin:
+              requiresPinByPolicy || Boolean(params.enableCamCoinStakeOnAccept),
+          })
+        );
       }
 
       // 2. CONFIRMED_RESERVED (hoặc PENDING_ACCEPT) -> CANCELLED_EARLY (Hủy trước giờ hẹn >= 3 tiếng)
@@ -486,10 +663,12 @@ export async function transitionAppointmentState(params: {
             .set({ status: 'CANCELLED_EARLY', updatedAt: now })
             .where(eq(meetupAppointments.id, appt.id));
 
-          return actionOk({
-            appointmentId: appt.id,
-            newStatus: 'CANCELLED_EARLY',
-          });
+          return actionOk(
+            toAppointmentActorDTO({
+              appointmentId: appt.id,
+              newStatus: 'CANCELLED_EARLY',
+            })
+          );
         }
 
         if (appt.status !== 'CONFIRMED_RESERVED') {
@@ -507,13 +686,8 @@ export async function transitionAppointmentState(params: {
           );
         }
 
-        try {
-          const { refundAppointmentStakeIfAnyInTx } = await import(
-            '@/services/camcoin.service'
-          );
+        if (appt.stakedCamcoinEach > 0) {
           await refundAppointmentStakeIfAnyInTx(tx, appt.id, 'CANCELLED_EARLY');
-        } catch {
-          // Chưa có bảng CamCoin ở Phase 6
         }
 
         await tx
@@ -529,23 +703,31 @@ export async function transitionAppointmentState(params: {
         invalidateListingCaches(listing.slug);
         recordTelemetryEvent('appointment.cancelled');
 
-        return actionOk({
-          appointmentId: appt.id,
-          newStatus: 'CANCELLED_EARLY',
-        });
+        return actionOk(
+          toAppointmentActorDTO({
+            appointmentId: appt.id,
+            newStatus: 'CANCELLED_EARLY',
+          })
+        );
       }
 
       // 3. CONFIRMED_RESERVED -> COMPLETED_PASSED
-      // Chốt chặn #3: Phân tầng chống farm điểm:
-      // - Tin > 150.000đ HOẶC có thành viên 16–17 tuổi HOẶC có đặt cọc CamCoin: BẮT BUỘC mã PIN 6 số.
-      // - Tin <= 150.000đ VÀ cả hai bên >= 18 tuổi VÀ không đặt cọc:
-      //   Cho phép chốt tức thì bằng mã PIN (nếu người bán nhập PIN) HOẶC xác nhận 1 chạm CHÉO từ CẢ 2 PHÍA.
-      //   Tuyệt đối không cho 1 phía tự bấm hoàn tất một mình để farm CamCoin / trustScore!
+      // [P0-2 Hardened] Chặn hoàn tất khống từ xa trước khung giờ hẹn gặp trực tiếp (> 2 giờ trước meetup_scheduled_at)
       if (params.transition === 'COMPLETE_PASSED') {
         if (appt.status !== 'CONFIRMED_RESERVED') {
           return actionErr(
             'CONFLICT',
             'Lịch hẹn phải ở trạng thái CONFIRMED_RESERVED trước khi xác nhận hoàn tất.'
+          );
+        }
+
+        if (
+          now.getTime() <
+          appt.meetupScheduledAt.getTime() - EARLIEST_HANDOVER_LEAD_MS
+        ) {
+          return actionErr(
+            'CONFLICT',
+            'Chưa đến khung giờ hẹn gặp trực tiếp (chỉ mở xác nhận bàn giao trong vòng 2 giờ trước giờ hẹn trở đi) để chống chốt ảo từ xa.'
           );
         }
 
@@ -635,18 +817,20 @@ export async function transitionAppointmentState(params: {
               viewerRole: isSeller ? 'SELLER' : 'BUYER',
             });
 
-            return actionOk({
-              appointmentId: appt.id,
-              newStatus: 'CONFIRMED_RESERVED',
-              awaitingCounterpartyConfirmation: true,
-              buyerConfirmedAt: nextBuyerConfirmedAt
-                ? nextBuyerConfirmedAt.toISOString()
-                : null,
-              sellerConfirmedAt: nextSellerConfirmedAt
-                ? nextSellerConfirmedAt.toISOString()
-                : null,
-              requiresPin: false,
-            });
+            return actionOk(
+              toAppointmentActorDTO({
+                appointmentId: appt.id,
+                newStatus: 'CONFIRMED_RESERVED',
+                awaitingCounterpartyConfirmation: true,
+                buyerConfirmedAt: nextBuyerConfirmedAt
+                  ? nextBuyerConfirmedAt.toISOString()
+                  : null,
+                sellerConfirmedAt: nextSellerConfirmedAt
+                  ? nextSellerConfirmedAt.toISOString()
+                  : null,
+                requiresPin: false,
+              })
+            );
           }
 
           // Ghi nhận mốc xác nhận của phía thứ 2 trước khi chốt hoàn tất
@@ -694,35 +878,39 @@ export async function transitionAppointmentState(params: {
             or(eq(users.id, appt.sellerId), eq(users.id, appt.buyerId))
           );
 
-        // Hoàn cọc + Thưởng CamCoin (+15 hoàn tất hẹn / +30 tặng đồ 0đ, có kiểm tra Anti-Sybil 1 lần/tuần)
-        try {
-          const { settleCompletedAppointmentCamCoinInTx } = await import(
-            '@/services/camcoin.service'
-          );
-          await settleCompletedAppointmentCamCoinInTx(tx, {
-            appointmentId: appt.id,
-            sellerId: appt.sellerId,
-            buyerId: appt.buyerId,
-            isGiveaway: listing.isGiveaway,
-            now,
-          });
-        } catch {
-          // Chưa kích hoạt bảng CamCoin ở Phase 6
-        }
+        // Phase E2: Cập nhật nhiệt độ uy tín 36.5°C chống Sybil Ring cho cả 2 bên trong cùng Transaction
+        await applyDealCompletedMannerTempInTx(tx, {
+          appointmentId: appt.id,
+          buyerId: appt.buyerId,
+          sellerId: appt.sellerId,
+          priceVnd: effectivePriceVnd,
+          now,
+        });
+
+        // Hoàn cọc + Thưởng CamCoin (+15 hoàn tất hẹn / +30 tặng đồ 0đ, có kiểm tra Anti-Sybil 1 lần/tuần, 0 try/catch nuốt lỗi 25P02)
+        await settleCompletedAppointmentCamCoinInTx(tx, {
+          appointmentId: appt.id,
+          sellerId: appt.sellerId,
+          buyerId: appt.buyerId,
+          isGiveaway: listing.isGiveaway,
+          now,
+        });
 
         invalidateListingCaches(listing.slug);
         recordTelemetryEvent('appointment.completed', {
           isGiveaway: listing.isGiveaway,
         });
 
-        return actionOk({
-          appointmentId: appt.id,
-          newStatus: 'COMPLETED_PASSED',
-          awaitingCounterpartyConfirmation: false,
-          buyerConfirmedAt: finalBuyerConfirmedAt.toISOString(),
-          sellerConfirmedAt: finalSellerConfirmedAt.toISOString(),
-          requiresPin: mustRequirePin,
-        });
+        return actionOk(
+          toAppointmentActorDTO({
+            appointmentId: appt.id,
+            newStatus: 'COMPLETED_PASSED',
+            awaitingCounterpartyConfirmation: false,
+            buyerConfirmedAt: finalBuyerConfirmedAt.toISOString(),
+            sellerConfirmedAt: finalSellerConfirmedAt.toISOString(),
+            requiresPin: mustRequirePin,
+          })
+        );
       }
 
       // 4. CONFIRMED_RESERVED -> MET_NO_DEAL (Đã gặp trực tiếp nhưng không chốt — mở lại tin ACTIVE, 0 phạt)
@@ -734,13 +922,8 @@ export async function transitionAppointmentState(params: {
           );
         }
 
-        try {
-          const { refundAppointmentStakeIfAnyInTx } = await import(
-            '@/services/camcoin.service'
-          );
+        if (appt.stakedCamcoinEach > 0) {
           await refundAppointmentStakeIfAnyInTx(tx, appt.id, 'MET_NO_DEAL');
-        } catch {
-          // Phase 6 fallback
         }
 
         await tx
@@ -761,10 +944,12 @@ export async function transitionAppointmentState(params: {
           .where(eq(listings.id, listing.id));
 
         invalidateListingCaches(listing.slug);
-        return actionOk({
-          appointmentId: appt.id,
-          newStatus: 'MET_NO_DEAL',
-        });
+        return actionOk(
+          toAppointmentActorDTO({
+            appointmentId: appt.id,
+            newStatus: 'MET_NO_DEAL',
+          })
+        );
       }
 
       // 5. CONFIRMED_RESERVED -> NO_SHOW_FLAGGED (Báo cáo đối phương bùng hẹn sau giờ hẹn)
@@ -784,13 +969,8 @@ export async function transitionAppointmentState(params: {
 
         const absentUserId = isSeller ? appt.buyerId : appt.sellerId;
 
-        try {
-          const { refundAppointmentStakeIfAnyInTx } = await import(
-            '@/services/camcoin.service'
-          );
+        if (appt.stakedCamcoinEach > 0) {
           await refundAppointmentStakeIfAnyInTx(tx, appt.id, 'NO_SHOW_FLAGGED');
-        } catch {
-          // Phase 6 fallback
         }
 
         await tx
@@ -810,6 +990,14 @@ export async function transitionAppointmentState(params: {
           })
           .where(eq(users.id, absentUserId));
 
+        // Phase E2: Phạt phi đối xứng -2.5°C cho bên bùng hẹn
+        await applyNoShowMannerTempPenaltyInTx(tx, {
+          absentUserId,
+          reporterUserId: params.actorUserId,
+          appointmentId: appt.id,
+          now,
+        });
+
         await tx
           .update(listings)
           .set({
@@ -821,10 +1009,12 @@ export async function transitionAppointmentState(params: {
         invalidateListingCaches(listing.slug);
         recordTelemetryEvent('appointment.no_show_flagged');
 
-        return actionOk({
-          appointmentId: appt.id,
-          newStatus: 'NO_SHOW_FLAGGED',
-        });
+        return actionOk(
+          toAppointmentActorDTO({
+            appointmentId: appt.id,
+            newStatus: 'NO_SHOW_FLAGGED',
+          })
+        );
       }
 
       return actionErr(
@@ -1026,8 +1216,14 @@ export async function revealAppointmentPhoneForParticipant(params: {
 export async function getAppointmentDetailForParticipant(
   viewerUserId: string,
   appointmentId: string,
-  database: AppDatabase = db
-) {
+  database: AppDatabase = db,
+  now: Date = new Date()
+): Promise<AppointmentDetailActorDto | null> {
+  const parsedId = appointmentIdSchema.safeParse(appointmentId);
+  if (!parsedId.success) {
+    return null;
+  }
+
   const rows = await database
     .select({
       appointment: meetupAppointments,
@@ -1040,7 +1236,7 @@ export async function getAppointmentDetailForParticipant(
       hanoiLandmarks,
       eq(meetupAppointments.meetupLandmarkId, hanoiLandmarks.id)
     )
-    .where(eq(meetupAppointments.id, appointmentId))
+    .where(eq(meetupAppointments.id, parsedId.data))
     .limit(1);
 
   const row = rows[0];
@@ -1078,43 +1274,21 @@ export async function getAppointmentDetailForParticipant(
   const canRevealCounterpartyPhone =
     row.appointment.status === 'CONFIRMED_RESERVED' && hasCounterpartyPhone;
 
-  // Chỉ hiển thị mã PIN giải mã cho NGƯỜI MUA khi lịch hẹn đang CONFIRMED_RESERVED để đọc tại điểm hẹn
+  // Chỉ giải mã Mã PIN 6 số cho NGƯỜI MUA khi lịch hẹn đang CONFIRMED_RESERVED để đọc trực tiếp tại điểm hẹn
   let buyerHandoverPinToReadInPerson: string | null = null;
-  let stakedCamcoinEach = Number(row.appointment.stakedCamcoinEach ?? 0);
-  try {
-    const colCheck = extractQueryRows<{ column_name: string }>(
-      await database.execute(sql`
-        SELECT column_name
-        FROM information_schema.columns
-        WHERE table_schema = 'public'
-          AND table_name = 'meetup_appointments'
-          AND column_name = 'handover_pin_encrypted'
-      `)
-    );
-    if (colCheck.length > 0) {
-      const pinRes = extractQueryRows<{
-        handover_pin_encrypted: string | null;
-        staked_camcoin_each: number;
-      }>(
-        await database.execute(sql`
-          SELECT handover_pin_encrypted, staked_camcoin_each
-          FROM public.meetup_appointments
-          WHERE id = ${appointmentId}::uuid
-        `)
+  const stakedCamcoinEach = Number(row.appointment.stakedCamcoinEach ?? 0);
+  if (
+    isBuyer &&
+    row.appointment.status === 'CONFIRMED_RESERVED' &&
+    row.appointment.handoverPinEncrypted
+  ) {
+    try {
+      buyerHandoverPinToReadInPerson = decryptSensitiveText(
+        row.appointment.handoverPinEncrypted
       );
-      stakedCamcoinEach = Number(pinRes[0]?.staked_camcoin_each ?? 0);
-      if (
-        isBuyer &&
-        row.appointment.status === 'CONFIRMED_RESERVED' &&
-        pinRes[0]?.handover_pin_encrypted
-      ) {
-        buyerHandoverPinToReadInPerson = decryptSensitiveText(
-          pinRes[0].handover_pin_encrypted
-        );
-      }
+    } catch {
+      buyerHandoverPinToReadInPerson = null;
     }
-  } catch {
-    // Ignore prior to Phase 8
   }
 
   const involvesMinor1617 =
@@ -1130,7 +1304,13 @@ export async function getAppointmentDetailForParticipant(
     effectivePriceVnd > ONE_TAP_HANDOVER_MAX_PRICE_VND ||
     stakedCamcoinEach > 0;
 
-  return {
+  const buyerHandshakeQr = buildBuyerHandshakeQrForViewer({
+    viewerUserId,
+    appointment: row.appointment,
+    now,
+  });
+
+  return toAppointmentDetailActorDTO({
     appointment: row.appointment,
     listing: row.listing,
     landmark: row.landmark,
@@ -1156,7 +1336,8 @@ export async function getAppointmentDetailForParticipant(
     phoneRevealCount: Number(row.appointment.phoneRevealCount ?? 0),
     stakedCamcoinEach,
     buyerHandoverPinToReadInPerson,
-  };
+    buyerHandshakeQr,
+  });
 }
 
 export async function listAppointmentsForUser(
@@ -1188,5 +1369,6 @@ export async function listAppointmentsForUser(
         eq(meetupAppointments.sellerId, userId)
       )
     )
-    .orderBy(desc(meetupAppointments.createdAt));
+    .orderBy(desc(meetupAppointments.createdAt))
+    .limit(100);
 }

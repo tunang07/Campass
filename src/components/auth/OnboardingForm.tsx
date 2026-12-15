@@ -18,6 +18,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { completeOnboardingAction } from '@/actions/auth.actions';
+import { TurnstileWidget } from '@/components/security/TurnstileWidget';
 import { evaluateDynamicAgeTier } from '@/lib/age-guard';
 import {
   LOCAL_HANOI_SCHOOLS,
@@ -160,7 +161,11 @@ export function OnboardingForm({
   const [hanoiDistrict, setHanoiDistrict] =
     useState<HanoiDistrict>('HAI_BA_TRUNG');
   const [rawPhone, setRawPhone] = useState('');
-  const [acceptTerms, setAcceptTerms] = useState(true);
+  // Tuân thủ Luật BVDLCN 2025 (PDPL): Hộp kiểm đồng ý điều khoản bắt buộc khởi tạo ở trạng thái chưa tích (false)
+  const [acceptTerms, setAcceptTerms] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState<string | undefined>(
+    undefined
+  );
 
   const syncDobFromParts = (d: string, m: string, y: string) => {
     setDobDay(d);
@@ -283,6 +288,7 @@ export function OnboardingForm({
         primaryLandmarkId: resolvedPrimaryLandmarkId,
         rawPhone,
         acceptTerms: true,
+        turnstileToken,
       });
 
       if (!res.ok) {
@@ -688,6 +694,8 @@ export function OnboardingForm({
                     đồng CamPass.
                   </span>
                 </label>
+
+                <TurnstileWidget onTokenChange={setTurnstileToken} />
 
                 <div className="space-y-2.5 border-t border-slate-100 pt-3">
                   <div className="flex items-center justify-between gap-2 rounded-xl bg-[#ECFDF5]/80 px-3.5 py-2 text-xs text-[#065F46]">

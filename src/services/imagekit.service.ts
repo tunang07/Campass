@@ -1,3 +1,5 @@
+import 'server-only';
+
 import crypto from 'node:crypto';
 import { getEnv } from '@/lib/env';
 
@@ -20,7 +22,9 @@ export function clearDeletedImageKitAuditForTesting(): void {
 }
 
 /**
- * Tạo chữ ký upload trực tiếp từ trình duyệt lên ImageKit (HMAC-SHA1 chuẩn ImageKit).
+ * @deprecated Đã khóa khỏi mọi endpoint trình duyệt trong Giai đoạn 1B (Zero-Trust Media Pipeline).
+ * Mọi luồng upload mới bắt buộc đi qua `POST /api/media/upload` (lọc nhị phân WebP RIFF ở Server
+ * và đẩy qua `src/modules/media/storage.ts`). Giữ lại chỉ để tương thích unit test kế thừa.
  */
 export function createImageKitUploadSignature(params?: {
   token?: string;
@@ -88,6 +92,7 @@ export async function deleteImageKitFiles(fileIds: string[]): Promise<{
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ fileIds: remoteFileIds }),
+      signal: AbortSignal.timeout(3500),
     }
   );
 

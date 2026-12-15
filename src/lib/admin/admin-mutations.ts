@@ -8,6 +8,7 @@ import {
   hanoiLandmarks,
   listingBundles,
   listings,
+  meetupAppointments,
   reports,
   users,
 } from '@/db/schema';
@@ -24,7 +25,9 @@ import {
   buildDeliverabilityTestEmailHtml,
   sendTransactionalEmail,
 } from '@/lib/email';
+import { revokeSupabaseUserSessionsIfConfigured } from '@/lib/supabase/admin';
 import { captureServerException } from '@/lib/telemetry';
+import { refundAppointmentStakeIfAnyInTx } from '@/services/camcoin.service';
 import { deleteImageKitFiles } from '@/services/imagekit.service';
 import { dispatchUpcomingAppointmentReminders } from '@/services/reminder.service';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
@@ -45,13 +48,17 @@ const ADMIN_ONLY = ['ADMIN'] as const;
 
 type StaffActor = AuthenticatedDalUser & { role: 'ADMIN' | 'MODERATOR' };
 
+export interface AdminMutationOptions extends DalAuthContextOptions {
+  clientIp?: string;
+}
+
 type AuthOutcome<TRole extends UserRole> =
   | { ok: true; actor: AuthenticatedDalUser & { role: TRole }; database: AppDatabase }
   | { ok: false; result: ActionResult<never> };
 
 async function authorize<TRole extends UserRole>(
   roles: readonly TRole[],
-  options?: DalAuthContextOptions
+  options?: AdminMutationOptions
 ): Promise<AuthOutcome<TRole>> {
   try {
     const actor = await requireRole(roles, options);
@@ -74,19 +81,25 @@ async function authorize<TRole extends UserRole>(
   }
 }
 
-function deniedByMatrix(
+async function deniedByMatrix(
+  database: AppDatabase,
   actor: StaffActor,
   targetId: string,
-  message: string
-): ActionResult<never> {
-  writeAdminAuditLog({
-    action: 'ACCESS_DENIED',
-    actorId: actor.id,
-    actorRole: actor.role,
-    targetType: 'USER',
-    targetId,
-    reason: message,
-  });
+  message: string,
+  clientIp?: string
+): Promise<ActionResult<never>> {
+  await writeAdminAuditLog(
+    {
+      action: 'ACCESS_DENIED',
+      actorId: actor.id,
+      actorRole: actor.role,
+      targetType: 'USER',
+      targetId,
+      reason: message,
+      clientIp,
+    },
+    database
+  );
   return actionErr('FORBIDDEN', message);
 }
 
@@ -126,7 +139,7 @@ export const LAST_ADMIN_MESSAGE =
 /* Listing moderation                                                         */
 /* -------------------------------------------------------------------------- */
 
-const moderateListingSchema = z
+export const moderateListingSchema = z
   .object({
     listingId: z.string().uuid(),
     decision: z.enum(['APPROVE_RESTORE', 'REMOVE_VIOLATION', 'HIDE_LISTING']),
@@ -149,7 +162,7 @@ export type ModerateListingInput = z.input<typeof moderateListingSchema>;
 
 export async function moderateListingAsStaff(
   rawInput: ModerateListingInput,
-  options?: DalAuthContextOptions
+  options?: AdminMutationOptions
 ): Promise<ActionResult<{ listingId: string; newStatus: string; slug: string }>> {
   const auth = await authorize(STAFF_ROLES, options);
   if (!auth.ok) return auth.result;
@@ -194,6 +207,9 @@ export async function moderateListingAsStaff(
     const newStatus = wasFlagged ? 'ACTIVE' : item.status;
 
     await database.transaction(async (tx) => {
+      await tx.execute(
+        sql`SELECT set_config('campass.staff_moderation', 'on', true)`
+      );
       if (wasFlagged) {
         await tx
           .update(listings)
@@ -207,15 +223,19 @@ export async function moderateListingAsStaff(
     });
 
     invalidateListingCaches(item.slug);
-    writeAdminAuditLog({
-      action: 'LISTING_APPROVE_RESTORE',
-      actorId: actor.id,
-      actorRole: actor.role,
-      targetType: 'LISTING',
-      targetId: item.id,
-      reason: input.reason,
-      meta: { previousStatus: item.status, newStatus },
-    });
+    await writeAdminAuditLog(
+      {
+        action: 'LISTING_APPROVE_RESTORE',
+        actorId: actor.id,
+        actorRole: actor.role,
+        targetType: 'LISTING',
+        targetId: item.id,
+        reason: input.reason,
+        meta: { previousStatus: item.status, newStatus },
+        clientIp: options?.clientIp,
+      },
+      database
+    );
     return actionOk({ listingId: item.id, newStatus, slug: item.slug });
   }
 
@@ -226,21 +246,30 @@ export async function moderateListingAsStaff(
         'Chỉ có thể ẩn tin đang ACTIVE hoặc PENDING_REVIEW (tin đang giữ chỗ / đã pass cần xử lý ở Lịch hẹn).'
       );
     }
-    await database
-      .update(listings)
-      .set({ status: 'HIDDEN_REPORTED', updatedAt: now })
-      .where(eq(listings.id, item.id));
+    await database.transaction(async (tx) => {
+      await tx.execute(
+        sql`SELECT set_config('campass.staff_moderation', 'on', true)`
+      );
+      await tx
+        .update(listings)
+        .set({ status: 'HIDDEN_REPORTED', updatedAt: now })
+        .where(eq(listings.id, item.id));
+    });
 
     invalidateListingCaches(item.slug);
-    writeAdminAuditLog({
-      action: 'LISTING_HIDE',
-      actorId: actor.id,
-      actorRole: actor.role,
-      targetType: 'LISTING',
-      targetId: item.id,
-      reason: input.reason,
-      meta: { previousStatus: item.status },
-    });
+    await writeAdminAuditLog(
+      {
+        action: 'LISTING_HIDE',
+        actorId: actor.id,
+        actorRole: actor.role,
+        targetType: 'LISTING',
+        targetId: item.id,
+        reason: input.reason,
+        meta: { previousStatus: item.status },
+        clientIp: options?.clientIp,
+      },
+      database
+    );
     return actionOk({
       listingId: item.id,
       newStatus: 'HIDDEN_REPORTED',
@@ -248,10 +277,49 @@ export async function moderateListingAsStaff(
     });
   }
 
-  // REMOVE_VIOLATION: gỡ bài + xóa sạch ảnh gốc ImageKit + đóng mọi báo cáo mở
+  // REMOVE_VIOLATION: gỡ bài + hoàn cọc lịch hẹn mở (nếu có) + xóa sạch ảnh gốc ImageKit + đóng mọi báo cáo mở
   const fileIds = item.images.map((img) => img.fileId).filter(Boolean);
 
   await database.transaction(async (tx) => {
+    await tx.execute(
+      sql`SELECT set_config('campass.staff_moderation', 'on', true)`
+    );
+    const openAppts = await tx
+      .select()
+      .from(meetupAppointments)
+      .where(
+        and(
+          eq(meetupAppointments.listingId, item.id),
+          inArray(meetupAppointments.status, [
+            'PENDING_ACCEPT',
+            'CONFIRMED_RESERVED',
+          ])
+        )
+      )
+      .limit(50);
+
+    for (const appt of openAppts) {
+      if (appt.stakedCamcoinEach > 0) {
+        await refundAppointmentStakeIfAnyInTx(
+          tx,
+          appt.id,
+          'ADMIN_REMOVED_LISTING'
+        );
+      }
+    }
+
+    if (openAppts.length > 0) {
+      await tx
+        .update(meetupAppointments)
+        .set({ status: 'CANCELLED_EARLY', updatedAt: now })
+        .where(
+          inArray(
+            meetupAppointments.id,
+            openAppts.map((a) => a.id)
+          )
+        );
+    }
+
     await tx
       .update(listings)
       .set({ status: 'REMOVED', images: [], deletedAt: now, updatedAt: now })
@@ -264,15 +332,19 @@ export async function moderateListingAsStaff(
 
   await deleteImageKitFiles(fileIds);
   invalidateListingCaches(item.slug);
-  writeAdminAuditLog({
-    action: 'LISTING_REMOVE_VIOLATION',
-    actorId: actor.id,
-    actorRole: actor.role,
-    targetType: 'LISTING',
-    targetId: item.id,
-    reason: input.reason,
-    meta: { previousStatus: item.status, purgedImages: fileIds.length },
-  });
+  await writeAdminAuditLog(
+    {
+      action: 'LISTING_REMOVE_VIOLATION',
+      actorId: actor.id,
+      actorRole: actor.role,
+      targetType: 'LISTING',
+      targetId: item.id,
+      reason: input.reason,
+      meta: { previousStatus: item.status, purgedImages: fileIds.length },
+      clientIp: options?.clientIp,
+    },
+    database
+  );
   return actionOk({ listingId: item.id, newStatus: 'REMOVED', slug: item.slug });
 }
 
@@ -280,14 +352,14 @@ export async function moderateListingAsStaff(
 /* Bundle moderation                                                          */
 /* -------------------------------------------------------------------------- */
 
-const moderateBundleSchema = z.object({
+export const moderateBundleSchema = z.object({
   bundleId: z.string().uuid(),
   nextStatus: z.enum(['ACTIVE', 'CLOSED']),
 });
 
 export async function setBundleStatusAsStaff(
   rawInput: z.input<typeof moderateBundleSchema>,
-  options?: DalAuthContextOptions
+  options?: AdminMutationOptions
 ): Promise<
   ActionResult<{ bundleId: string; slug: string; status: 'ACTIVE' | 'CLOSED' }>
 > {
@@ -312,14 +384,18 @@ export async function setBundleStatusAsStaff(
   }
 
   invalidateListingCaches();
-  writeAdminAuditLog({
-    action: 'BUNDLE_SET_STATUS',
-    actorId: actor.id,
-    actorRole: actor.role,
-    targetType: 'BUNDLE',
-    targetId: row.id,
-    meta: { nextStatus: parsed.data.nextStatus },
-  });
+  await writeAdminAuditLog(
+    {
+      action: 'BUNDLE_SET_STATUS',
+      actorId: actor.id,
+      actorRole: actor.role,
+      targetType: 'BUNDLE',
+      targetId: row.id,
+      meta: { nextStatus: parsed.data.nextStatus },
+      clientIp: options?.clientIp,
+    },
+    database
+  );
   return actionOk({
     bundleId: row.id,
     slug: row.slug,
@@ -383,7 +459,7 @@ async function lockActorAndTarget(
   };
 }
 
-const warnUserSchema = z.object({
+export const warnUserSchema = z.object({
   targetUserId: z.string().uuid(),
   penaltyPoints: z.number().int().min(5).max(50).default(15),
   reason: z.string().trim().min(5, 'Lý do cảnh cáo tối thiểu 5 ký tự.').max(300),
@@ -392,7 +468,7 @@ const warnUserSchema = z.object({
 
 export async function warnUserAsStaff(
   rawInput: z.input<typeof warnUserSchema>,
-  options?: DalAuthContextOptions
+  options?: AdminMutationOptions
 ): Promise<
   ActionResult<{
     userId: string;
@@ -414,7 +490,13 @@ export async function warnUserAsStaff(
   const input = parsed.data;
 
   if (input.targetUserId === actor.id) {
-    return deniedByMatrix(actor, input.targetUserId, 'Bạn không thể tự cảnh cáo chính mình.');
+    return deniedByMatrix(
+      database,
+      actor,
+      input.targetUserId,
+      'Bạn không thể tự cảnh cáo chính mình.',
+      options?.clientIp
+    );
   }
 
   const outcome = await database.transaction(
@@ -422,6 +504,7 @@ export async function warnUserAsStaff(
       tx
     ): Promise<
       | { kind: 'ok'; previous: number; next: number }
+      | { kind: 'denied'; message: string }
       | { kind: 'error'; result: ActionResult<never> }
     > => {
       const locked = await lockActorAndTarget(tx, actor.id, input.targetUserId);
@@ -442,12 +525,9 @@ export async function warnUserAsStaff(
       }
       if (locked.actorRow.role === 'MODERATOR' && locked.targetRow.role !== 'USER') {
         return {
-          kind: 'error',
-          result: deniedByMatrix(
-            actor,
-            input.targetUserId,
-            'MODERATOR không được phép cảnh cáo tài khoản ADMIN hoặc MODERATOR khác.'
-          ),
+          kind: 'denied',
+          message:
+            'MODERATOR không được phép cảnh cáo tài khoản ADMIN hoặc MODERATOR khác.',
         };
       }
 
@@ -461,24 +541,37 @@ export async function warnUserAsStaff(
     }
   );
 
+  if (outcome.kind === 'denied') {
+    return deniedByMatrix(
+      database,
+      actor,
+      input.targetUserId,
+      outcome.message,
+      options?.clientIp
+    );
+  }
   if (outcome.kind === 'error') {
     return outcome.result;
   }
 
-  writeAdminAuditLog({
-    action: 'USER_WARN',
-    actorId: actor.id,
-    actorRole: actor.role,
-    targetType: 'USER',
-    targetId: input.targetUserId,
-    reason: input.reason,
-    meta: {
-      penaltyPoints: input.penaltyPoints,
-      previousTrustScore: outcome.previous,
-      newTrustScore: outcome.next,
-      ...(input.listingId ? { listingId: input.listingId } : {}),
+  await writeAdminAuditLog(
+    {
+      action: 'USER_WARN',
+      actorId: actor.id,
+      actorRole: actor.role,
+      targetType: 'USER',
+      targetId: input.targetUserId,
+      reason: input.reason,
+      meta: {
+        penaltyPoints: input.penaltyPoints,
+        previousTrustScore: outcome.previous,
+        newTrustScore: outcome.next,
+        ...(input.listingId ? { listingId: input.listingId } : {}),
+      },
+      clientIp: options?.clientIp,
     },
-  });
+    database
+  );
 
   return actionOk({
     userId: input.targetUserId,
@@ -487,7 +580,7 @@ export async function warnUserAsStaff(
   });
 }
 
-const banUserSchema = z.object({
+export const banUserSchema = z.object({
   targetUserId: z.string().uuid(),
   isBanned: z.boolean(),
   reason: z.string().trim().min(5, 'Lý do tối thiểu 5 ký tự.').max(300),
@@ -495,7 +588,7 @@ const banUserSchema = z.object({
 
 export async function setUserBanStatusAsStaff(
   rawInput: z.input<typeof banUserSchema>,
-  options?: DalAuthContextOptions
+  options?: AdminMutationOptions
 ): Promise<ActionResult<{ userId: string; isBanned: boolean }>> {
   const auth = await authorize(STAFF_ROLES, options);
   if (!auth.ok) return auth.result;
@@ -511,14 +604,22 @@ export async function setUserBanStatusAsStaff(
   const input = parsed.data;
 
   if (input.targetUserId === actor.id) {
-    return deniedByMatrix(actor, input.targetUserId, 'Bạn không thể tự khóa hoặc tự mở khóa chính mình.');
+    return deniedByMatrix(
+      database,
+      actor,
+      input.targetUserId,
+      'Bạn không thể tự khóa hoặc tự mở khóa chính mình.',
+      options?.clientIp
+    );
   }
 
   const outcome = await database.transaction(
     async (
       tx
     ): Promise<
-      { kind: 'ok'; targetRole: UserRole } | { kind: 'error'; result: ActionResult<never> }
+      | { kind: 'ok'; targetRole: UserRole }
+      | { kind: 'denied'; message: string }
+      | { kind: 'error'; result: ActionResult<never> }
     > => {
       const locked = await lockActorAndTarget(tx, actor.id, input.targetUserId);
       if (!locked) {
@@ -538,12 +639,9 @@ export async function setUserBanStatusAsStaff(
       }
       if (locked.actorRow.role === 'MODERATOR' && locked.targetRow.role !== 'USER') {
         return {
-          kind: 'error',
-          result: deniedByMatrix(
-            actor,
-            input.targetUserId,
-            'MODERATOR không được phép khóa / mở khóa tài khoản ADMIN hoặc MODERATOR khác.'
-          ),
+          kind: 'denied',
+          message:
+            'MODERATOR không được phép khóa / mở khóa tài khoản ADMIN hoặc MODERATOR khác.',
         };
       }
       if (
@@ -557,32 +655,135 @@ export async function setUserBanStatusAsStaff(
         };
       }
 
+      const now = new Date();
       await tx
         .update(users)
-        .set({ isBanned: input.isBanned, updatedAt: new Date() })
+        .set({ isBanned: input.isBanned, updatedAt: now })
         .where(eq(users.id, input.targetUserId));
+
+      if (input.isBanned) {
+        // Khi khóa tài khoản: tạm dừng mọi tin ACTIVE, đóng Combo ACTIVE, hủy lịch hẹn đang giữ & hoàn cọc đối phương
+        const activeAppts = await tx
+          .select()
+          .from(meetupAppointments)
+          .where(
+            and(
+              inArray(meetupAppointments.status, [
+                'PENDING_ACCEPT',
+                'CONFIRMED_RESERVED',
+              ]),
+              sql`(${meetupAppointments.buyerId} = ${input.targetUserId} OR ${meetupAppointments.sellerId} = ${input.targetUserId})`
+            )
+          )
+          .limit(100);
+
+        for (const appt of activeAppts) {
+          if (appt.stakedCamcoinEach > 0) {
+            await refundAppointmentStakeIfAnyInTx(
+              tx,
+              appt.id,
+              'USER_BANNED_CANCEL'
+            );
+          }
+        }
+
+        const reservedListingsHeldAsBuyer = activeAppts
+          .filter(
+            (a) =>
+              a.status === 'CONFIRMED_RESERVED' &&
+              a.buyerId === input.targetUserId &&
+              a.sellerId !== input.targetUserId
+          )
+          .map((a) => a.listingId);
+
+        if (reservedListingsHeldAsBuyer.length > 0) {
+          await tx
+            .update(listings)
+            .set({ status: 'ACTIVE', updatedAt: now })
+            .where(
+              and(
+                inArray(listings.id, reservedListingsHeldAsBuyer),
+                eq(listings.status, 'RESERVED'),
+                isNull(listings.deletedAt)
+              )
+            );
+        }
+
+        if (activeAppts.length > 0) {
+          await tx
+            .update(meetupAppointments)
+            .set({ status: 'CANCELLED_EARLY', updatedAt: now })
+            .where(
+              inArray(
+                meetupAppointments.id,
+                activeAppts.map((a) => a.id)
+              )
+            );
+        }
+
+        await tx
+          .update(listings)
+          .set({ status: 'PAUSED_EXPIRED', updatedAt: now })
+          .where(
+            and(
+              eq(listings.sellerId, input.targetUserId),
+              inArray(listings.status, ['ACTIVE', 'RESERVED']),
+              isNull(listings.deletedAt)
+            )
+          );
+
+        await tx
+          .update(listingBundles)
+          .set({ status: 'CLOSED', updatedAt: now })
+          .where(
+            and(
+              eq(listingBundles.sellerId, input.targetUserId),
+              eq(listingBundles.status, 'ACTIVE')
+            )
+          );
+      }
+
       return { kind: 'ok', targetRole: locked.targetRow.role };
     }
   );
 
+  if (outcome.kind === 'denied') {
+    return deniedByMatrix(
+      database,
+      actor,
+      input.targetUserId,
+      outcome.message,
+      options?.clientIp
+    );
+  }
   if (outcome.kind === 'error') {
     return outcome.result;
   }
 
-  writeAdminAuditLog({
-    action: input.isBanned ? 'USER_BAN' : 'USER_UNBAN',
-    actorId: actor.id,
-    actorRole: actor.role,
-    targetType: 'USER',
-    targetId: input.targetUserId,
-    reason: input.reason,
-    meta: { targetRole: outcome.targetRole },
-  });
+  if (input.isBanned) {
+    // Thu hồi phiên đăng nhập toàn cục trên Supabase Auth ngoài Transaction (không gọi HTTP bên trong DB Tx)
+    await revokeSupabaseUserSessionsIfConfigured(input.targetUserId);
+    invalidateListingCaches();
+  }
+
+  await writeAdminAuditLog(
+    {
+      action: input.isBanned ? 'USER_BAN' : 'USER_UNBAN',
+      actorId: actor.id,
+      actorRole: actor.role,
+      targetType: 'USER',
+      targetId: input.targetUserId,
+      reason: input.reason,
+      meta: { targetRole: outcome.targetRole },
+      clientIp: options?.clientIp,
+    },
+    database
+  );
 
   return actionOk({ userId: input.targetUserId, isBanned: input.isBanned });
 }
 
-const changeRoleSchema = z.object({
+export const changeRoleSchema = z.object({
   targetUserId: z.string().uuid(),
   // Chủ đích KHÔNG cho phép thăng cấp lên ADMIN qua giao diện (chống leo thang quyền).
   newRole: z.enum(['USER', 'MODERATOR']),
@@ -590,7 +791,7 @@ const changeRoleSchema = z.object({
 
 export async function changeUserRoleAsAdmin(
   rawInput: z.input<typeof changeRoleSchema>,
-  options?: DalAuthContextOptions
+  options?: AdminMutationOptions
 ): Promise<ActionResult<{ userId: string; role: UserRole }>> {
   const auth = await authorize(ADMIN_ONLY, options);
   if (!auth.ok) return auth.result;
@@ -603,7 +804,13 @@ export async function changeUserRoleAsAdmin(
   const input = parsed.data;
 
   if (input.targetUserId === actor.id) {
-    return deniedByMatrix(actor, input.targetUserId, 'ADMIN không thể tự hạ quyền chính mình.');
+    return deniedByMatrix(
+      database,
+      actor,
+      input.targetUserId,
+      'ADMIN không thể tự hạ quyền chính mình.',
+      options?.clientIp
+    );
   }
 
   const outcome = await database.transaction(
@@ -647,14 +854,18 @@ export async function changeUserRoleAsAdmin(
     return outcome.result;
   }
 
-  writeAdminAuditLog({
-    action: 'USER_ROLE_CHANGE',
-    actorId: actor.id,
-    actorRole: actor.role,
-    targetType: 'USER',
-    targetId: input.targetUserId,
-    meta: { previousRole: outcome.previousRole, newRole: input.newRole },
-  });
+  await writeAdminAuditLog(
+    {
+      action: 'USER_ROLE_CHANGE',
+      actorId: actor.id,
+      actorRole: actor.role,
+      targetType: 'USER',
+      targetId: input.targetUserId,
+      meta: { previousRole: outcome.previousRole, newRole: input.newRole },
+      clientIp: options?.clientIp,
+    },
+    database
+  );
 
   return actionOk({ userId: input.targetUserId, role: input.newRole });
 }
@@ -663,14 +874,14 @@ export async function changeUserRoleAsAdmin(
 /* Safe spots, email test, maintenance (ADMIN only)                           */
 /* -------------------------------------------------------------------------- */
 
-const toggleSafeSpotSchema = z.object({
+export const toggleSafeSpotSchema = z.object({
   landmarkId: z.number().int().positive(),
   isMinorSafeSpot: z.boolean(),
 });
 
 export async function toggleSafeSpotAsAdmin(
   rawInput: z.input<typeof toggleSafeSpotSchema>,
-  options?: DalAuthContextOptions
+  options?: AdminMutationOptions
 ): Promise<ActionResult<{ landmarkId: number; isMinorSafeSpot: boolean }>> {
   const auth = await authorize(ADMIN_ONLY, options);
   if (!auth.ok) return auth.result;
@@ -691,14 +902,18 @@ export async function toggleSafeSpotAsAdmin(
     return actionErr('VALIDATION_ERROR', 'Điểm hẹn không tồn tại.');
   }
 
-  writeAdminAuditLog({
-    action: 'SAFE_SPOT_TOGGLE',
-    actorId: actor.id,
-    actorRole: actor.role,
-    targetType: 'LANDMARK',
-    targetId: String(parsed.data.landmarkId),
-    meta: { isMinorSafeSpot: parsed.data.isMinorSafeSpot },
-  });
+  await writeAdminAuditLog(
+    {
+      action: 'SAFE_SPOT_TOGGLE',
+      actorId: actor.id,
+      actorRole: actor.role,
+      targetType: 'LANDMARK',
+      targetId: String(parsed.data.landmarkId),
+      meta: { isMinorSafeSpot: parsed.data.isMinorSafeSpot },
+      clientIp: options?.clientIp,
+    },
+    database
+  );
 
   return actionOk({
     landmarkId: parsed.data.landmarkId,
@@ -716,7 +931,7 @@ export interface AdminTestEmailResult {
 
 export async function sendDeliverabilityTestEmailAsAdmin(
   targetEmailRaw: string,
-  options?: DalAuthContextOptions
+  options?: AdminMutationOptions
 ): Promise<ActionResult<AdminTestEmailResult>> {
   const auth = await authorize(ADMIN_ONLY, options);
   if (!auth.ok) return auth.result;
@@ -750,17 +965,21 @@ export async function sendDeliverabilityTestEmailAsAdmin(
       );
     }
 
-    writeAdminAuditLog({
-      action: 'EMAIL_TEST_SENT',
-      actorId: actor.id,
-      actorRole: actor.role,
-      targetType: 'SYSTEM',
-      targetId: 'email-deliverability',
-      meta: {
-        targetDomain: targetEmail.split('@')[1] ?? 'unknown',
-        mode: res.mode,
+    await writeAdminAuditLog(
+      {
+        action: 'EMAIL_TEST_SENT',
+        actorId: actor.id,
+        actorRole: actor.role,
+        targetType: 'SYSTEM',
+        targetId: 'email-deliverability',
+        meta: {
+          targetDomain: targetEmail.split('@')[1] ?? 'unknown',
+          mode: res.mode,
+        },
+        clientIp: options?.clientIp,
       },
-    });
+      database
+    );
 
     return actionOk({
       targetEmail,
@@ -776,7 +995,7 @@ export async function sendDeliverabilityTestEmailAsAdmin(
 }
 
 export async function runMaintenanceAsAdmin(
-  options?: DalAuthContextOptions
+  options?: AdminMutationOptions
 ): Promise<
   ActionResult<{
     expiredPendingCount: number;
@@ -798,13 +1017,17 @@ export async function runMaintenanceAsAdmin(
   await database.execute(sql`SELECT public.campass_nightly_cleanup()`);
   const reminderRes = await dispatchUpcomingAppointmentReminders(database);
 
-  writeAdminAuditLog({
-    action: 'MAINTENANCE_RUN',
-    actorId: actor.id,
-    actorRole: actor.role,
-    targetType: 'SYSTEM',
-    targetId: 'maintenance',
-  });
+  await writeAdminAuditLog(
+    {
+      action: 'MAINTENANCE_RUN',
+      actorId: actor.id,
+      actorRole: actor.role,
+      targetType: 'SYSTEM',
+      targetId: 'maintenance',
+      clientIp: options?.clientIp,
+    },
+    database
+  );
 
   return actionOk({
     expiredPendingCount: Number(expiryRows[0]?.res?.expired_pending_count ?? 0),

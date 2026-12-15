@@ -8,6 +8,7 @@ import {
   requestEduVerificationOtpAction,
   verifyEduVerificationOtpAction,
 } from '@/actions/auth.actions';
+import { TurnstileWidget } from '@/components/security/TurnstileWidget';
 import { Button } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -30,11 +31,17 @@ export function EduVerificationForm({
   const [otpCode, setOtpCode] = useState('');
   const [otpRequested, setOtpRequested] = useState(false);
   const [consolePreviewOtp, setConsolePreviewOtp] = useState<string | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState<string | undefined>(
+    undefined
+  );
 
   const handleRequestOtp = (e: React.FormEvent) => {
     e.preventDefault();
     startTransition(async () => {
-      const res = await requestEduVerificationOtpAction(eduEmail);
+      const res = await requestEduVerificationOtpAction(
+        eduEmail,
+        turnstileToken
+      );
       if (!res.ok) {
         toast.error(res.message);
         return;
@@ -112,6 +119,7 @@ export function EduVerificationForm({
                     onChange={(e) => setEduEmail(e.target.value)}
                   />
                 </div>
+                <TurnstileWidget onTokenChange={setTurnstileToken} />
                 <Button type="submit" disabled={isPending}>
                   <MailCheck className="h-4 w-4" />
                   Gửi mã OTP 6 số tới hộp thư .edu.vn

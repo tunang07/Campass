@@ -13,7 +13,10 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import type { AdminBundleRow, AdminListingRow } from '@/lib/dal/admin-types';
 import { HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
-import { formatReferencePriceVnd } from '@/lib/utils';
+import {
+  formatListingStatusVi,
+  formatReferencePriceVnd,
+} from '@/lib/utils';
 
 function statusVariant(status: string): 'default' | 'warning' | 'danger' | 'neutral' {
   switch (status) {
@@ -101,7 +104,9 @@ export function AdminListingsTable({
                     <span className="text-[11px] text-zinc-500">@{row.sellerUsername}</span>
                   </td>
                   <td className="px-2 py-2">
-                    <Badge variant={statusVariant(row.status)}>{row.status}</Badge>
+                    <Badge variant={statusVariant(row.status)}>
+                      {formatListingStatusVi(row.status)}
+                    </Badge>
                   </td>
                   <td className="px-2 py-2">{HANOI_DISTRICT_LABELS[row.hanoiDistrict]}</td>
                   <td className="px-2 py-2 text-right">
@@ -163,7 +168,7 @@ export function AdminListingsTable({
         description={
           dialog?.decision === 'REMOVE_VIOLATION'
             ? `Gỡ vĩnh viễn "${dialog.listing.title}" và xóa toàn bộ ảnh gốc. Không thể hoàn tác.`
-            : `Tạm ẩn "${dialog?.listing.title ?? ''}" (HIDDEN_REPORTED). Có thể khôi phục sau.`
+            : `Tạm ẩn "${dialog?.listing.title ?? ''}" để rà soát an toàn. Có thể khôi phục sau.`
         }
         confirmLabel={dialog?.decision === 'REMOVE_VIOLATION' ? 'Xác nhận gỡ' : 'Xác nhận ẩn'}
         destructive={dialog?.decision === 'REMOVE_VIOLATION'}

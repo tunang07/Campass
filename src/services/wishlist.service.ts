@@ -1,3 +1,5 @@
+import 'server-only';
+
 import { and, eq, isNull, ne } from 'drizzle-orm';
 import { db, type AppDatabase } from '@/db';
 import { listingWishlists, users } from '@/db/schema';
@@ -26,14 +28,29 @@ export interface NewListingMatchCandidate {
   hanoiDistrict: HanoiDistrict;
 }
 
+export const WISHLIST_MATCH_BATCH_LIMIT = 50;
+
+export interface NotifyMatchingWishlistsOptions {
+  limit?: number;
+  emailSender?: typeof sendTransactionalEmail;
+}
+
 /**
  * Quét các đăng ký Wishlist Giáo trình đang hoạt động và gửi thông báo tự động qua EmailProvider
  * (EMAIL_MODE=console | brevo_live) khi có người đăng đúng sách/đồ cần tìm.
+ * Giới hạn tối đa 50 wishlist mỗi lượt để không bao giờ giữ lâu tiến trình Worker/Cron.
  */
 export async function notifyMatchingWishlistsForNewListing(
   candidate: NewListingMatchCandidate,
-  database: AppDatabase = db
+  database: AppDatabase = db,
+  options?: NotifyMatchingWishlistsOptions
 ): Promise<number> {
+  const effectiveLimit = Math.min(
+    Math.max(1, Math.trunc(options?.limit ?? WISHLIST_MATCH_BATCH_LIMIT)),
+    WISHLIST_MATCH_BATCH_LIMIT
+  );
+  const emailSender = options?.emailSender ?? sendTransactionalEmail;
+
   const activeRows = await database
     .select({
       wishlist: listingWishlists,
@@ -49,7 +66,8 @@ export async function notifyMatchingWishlistsForNewListing(
         isNull(users.deletedAt),
         eq(users.isBanned, false)
       )
-    );
+    )
+    .limit(effectiveLimit);
 
   const env = getEnv();
   let notifiedCount = 0;
@@ -85,29 +103,34 @@ export async function notifyMatchingWishlistsForNewListing(
     }
 
     const listingUrl = `${env.NEXT_PUBLIC_APP_URL}/items/${candidate.slug}`;
-    await sendTransactionalEmail({
-      to: row.recipientEmail,
-      tag: 'WISHLIST_MATCH',
-      subject: `[CamPass Wishlist] Đã có người đăng "${candidate.title}"`,
-      html: buildWishlistMatchEmailHtml({
-        recipientName: row.recipientName,
-        keyword: wl.courseCode ? `${wl.keyword} (${wl.courseCode})` : wl.keyword,
-        listingTitle: candidate.title,
-        priceText: formatReferencePriceVnd(
-          candidate.priceVnd,
-          candidate.isGiveaway
-        ),
-        districtLabel: HANOI_DISTRICT_LABELS[candidate.hanoiDistrict],
-        listingUrl,
-      }),
-    });
+    const mailRes = await emailSender(
+      {
+        to: row.recipientEmail,
+        tag: 'WISHLIST_MATCH',
+        subject: `[CamPass Wishlist] Đã có người đăng "${candidate.title}"`,
+        html: buildWishlistMatchEmailHtml({
+          recipientName: row.recipientName,
+          keyword: wl.courseCode ? `${wl.keyword} (${wl.courseCode})` : wl.keyword,
+          listingTitle: candidate.title,
+          priceText: formatReferencePriceVnd(
+            candidate.priceVnd,
+            candidate.isGiveaway
+          ),
+          districtLabel: HANOI_DISTRICT_LABELS[candidate.hanoiDistrict],
+          listingUrl,
+        }),
+      },
+      { database, maxAttempts: 1 }
+    );
 
-    await database
-      .update(listingWishlists)
-      .set({ lastNotifiedAt: new Date() })
-      .where(eq(listingWishlists.id, wl.id));
+    if (mailRes.delivered) {
+      await database
+        .update(listingWishlists)
+        .set({ lastNotifiedAt: new Date() })
+        .where(eq(listingWishlists.id, wl.id));
 
-    notifiedCount += 1;
+      notifiedCount += 1;
+    }
   }
 
   return notifiedCount;

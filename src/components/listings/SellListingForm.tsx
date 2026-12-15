@@ -20,9 +20,16 @@ import {
   type CompressedPhotoCallbackPayload,
 } from '@/components/upload/ImageUploader';
 import { ListingCard } from '@/components/listings/ListingCard';
+import { PriceBandChips } from '@/components/listings/PriceBandChips';
 import { CategorySquircleIcon } from '@/components/shared/CategoryIcon';
-import type { ListingImageItem } from '@/db/schema';
+import type { AcademicTerm, ListingImageItem } from '@/db/schema';
 import { MINOR_MAX_LISTING_PRICE_VND, type AgeTier } from '@/lib/age-guard';
+import {
+  ACADEMIC_TERM_OPTIONS,
+  HANOI_UNIVERSITIES,
+  normalizeCourseCode,
+  type HanoiUniversityCode,
+} from '@/lib/constants/academics';
 import { getCategoryLabel } from '@/lib/constants/categories';
 import {
   HANOI_DISTRICTS,
@@ -111,6 +118,8 @@ export function SellListingForm({
   const [isGiveaway, setIsGiveaway] = useState(false);
   const [priceVnd, setPriceVnd] = useState<string>('50000');
   const [originalPriceVnd, setOriginalPriceVnd] = useState<string>('');
+  const [autoAcceptFloorPriceVnd, setAutoAcceptFloorPriceVnd] =
+    useState<string>('');
   const [condition, setCondition] = useState<
     'LIKE_NEW' | 'GOOD' | 'FAIR' | 'WELL_USED'
   >('LIKE_NEW');
@@ -133,7 +142,10 @@ export function SellListingForm({
   const [meetupNote, setMeetupNote] = useState('');
   const [description, setDescription] = useState('');
   const [courseCode, setCourseCode] = useState('');
-  const [universityShortName, setUniversityShortName] = useState('');
+  const [universityCode, setUniversityCode] = useState<
+    '' | HanoiUniversityCode
+  >('');
+  const [academicTerm, setAcademicTerm] = useState<'' | AcademicTerm>('');
   const [examTag, setExamTag] = useState<
     '' | 'THPTQG' | 'HSA' | 'TSA' | 'IELTS' | 'TOEIC' | 'OTHER'
   >('');
@@ -264,13 +276,21 @@ export function SellListingForm({
         isNegotiable: !isGiveaway,
         priceVnd: numericPrice,
         originalPriceVnd: originalPriceVnd ? Number(originalPriceVnd) : null,
+        autoAcceptFloorPriceVnd:
+          !isGiveaway &&
+          numericPrice >= 20_000 &&
+          autoAcceptFloorPriceVnd.trim().length > 0
+            ? Number(autoAcceptFloorPriceVnd)
+            : null,
         condition,
         hanoiDistrict,
         landmarkId,
         preferredMetroStationId: null,
         meetupNote,
-        courseCode,
-        universityShortName,
+        universityCode,
+        courseCode: normalizeCourseCode(courseCode) ?? '',
+        academicTerm,
+        universityShortName: universityCode,
         examTag,
         images,
         bundleId: bundleId || null,
@@ -315,10 +335,12 @@ export function SellListingForm({
       status: 'ACTIVE',
       hanoiDistrict,
       academicMeta:
-        courseCode || universityShortName || examTag
+        courseCode || universityCode || academicTerm || examTag
           ? {
-              courseCode: courseCode || undefined,
-              universityShortName: universityShortName || undefined,
+              courseCode: normalizeCourseCode(courseCode) ?? undefined,
+              universityCode: universityCode || undefined,
+              universityShortName: universityCode || undefined,
+              academicTerm: academicTerm || undefined,
               examTag: examTag || undefined,
             }
           : null,
@@ -354,7 +376,8 @@ export function SellListingForm({
       condition,
       hanoiDistrict,
       courseCode,
-      universityShortName,
+      universityCode,
+      academicTerm,
       examTag,
       meetupNote,
       images,
@@ -657,6 +680,40 @@ export function SellListingForm({
                     );
                   })}
                 </div>
+
+                <PriceBandChips
+                  categorySlug={selectedCategory?.slug}
+                  condition={condition}
+                  selectedPriceVnd={Number(priceVnd || '0')}
+                  maxPriceVnd={isMinor ? MINOR_MAX_LISTING_PRICE_VND : undefined}
+                  onSelectPrice={(val) => setPriceVnd(String(val))}
+                />
+
+                {Number(priceVnd || '0') >= 20_000 ? (
+                  <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                    <Label htmlFor="sell-secret-floor" className="text-xs">
+                      Giá sàn tự chốt bí mật (tùy chọn — ẩn hoàn toàn với người mua)
+                    </Label>
+                    <Input
+                      id="sell-secret-floor"
+                      type="number"
+                      min={Math.ceil(Number(priceVnd || '0') * 0.5)}
+                      max={Math.max(0, Number(priceVnd || '0') - 1000)}
+                      step={5000}
+                      value={autoAcceptFloorPriceVnd}
+                      onChange={(e) => setAutoAcceptFloorPriceVnd(e.target.value)}
+                      placeholder={`VD: ${Math.max(
+                        Math.ceil(Number(priceVnd || '0') * 0.5),
+                        Math.round((Number(priceVnd || '0') * 0.9) / 5000) * 5000
+                      )}`}
+                      className="bg-white tabular-nums"
+                    />
+                    <p className="text-[11px] text-slate-500">
+                      Khi người mua bấm trả giá 1 chạm (-5% / -10% / -15%) đạt từ mức này trở lên,
+                      hệ thống tự chốt hẹn ngay (50% đến &lt; 100% giá niêm yết).
+                    </p>
+                  </div>
+                ) : null}
               </div>
             ) : null}
 
@@ -686,59 +743,102 @@ export function SellListingForm({
               </div>
             </div>
 
-            {/* Thông tin học thuật */}
+            {/* Thông tin học thuật cho Đổi Giáo Trình theo mã môn & kỳ học */}
             {selectedCategory?.isAcademic ? (
-              <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-3">
-                <div className="space-y-1">
-                  <Label htmlFor="sell-course" className="text-xs">
-                    Mã học phần (VD: MI1111)
-                  </Label>
-                  <Input
-                    id="sell-course"
-                    value={courseCode}
-                    onChange={(e) => setCourseCode(e.target.value.toUpperCase())}
-                    placeholder="MI1111"
-                  />
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <p className="text-xs font-semibold text-slate-900">
+                    Ngữ cảnh học thuật (tùy chọn — giúp khóa dưới gom sách theo mã môn)
+                  </p>
                 </div>
-                <div className="space-y-1">
-                  <Label htmlFor="sell-uni" className="text-xs">
-                    Trường sử dụng
-                  </Label>
-                  <Input
-                    id="sell-uni"
-                    value={universityShortName}
-                    onChange={(e) => setUniversityShortName(e.target.value)}
-                    placeholder="BKHN / NEU / ĐHQG"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="sell-exam" className="text-xs">
-                    Kỳ thi liên quan
-                  </Label>
-                  <select
-                    id="sell-exam"
-                    value={examTag}
-                    onChange={(e) =>
-                      setExamTag(
-                        e.target.value as
-                          | ''
-                          | 'THPTQG'
-                          | 'HSA'
-                          | 'TSA'
-                          | 'IELTS'
-                          | 'TOEIC'
-                          | 'OTHER'
-                      )
-                    }
-                    className="flex min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
-                  >
-                    <option value="">Không chọn</option>
-                    <option value="THPTQG">Kỳ thi THPTQG</option>
-                    <option value="HSA">Đánh giá năng lực HSA</option>
-                    <option value="TSA">Đánh giá tư duy TSA</option>
-                    <option value="IELTS">Luyện thi IELTS</option>
-                    <option value="TOEIC">Luyện thi TOEIC</option>
-                  </select>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <Label htmlFor="sell-uni" className="text-xs">
+                      Trường Đại học
+                    </Label>
+                    <select
+                      id="sell-uni"
+                      value={universityCode}
+                      onChange={(e) =>
+                        setUniversityCode(
+                          e.target.value as '' | HanoiUniversityCode
+                        )
+                      }
+                      className="flex min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
+                    >
+                      <option value="">Chọn trường ĐH (tùy chọn)</option>
+                      {HANOI_UNIVERSITIES.map((uni) => (
+                        <option key={uni.code} value={uni.code}>
+                          {uni.shortName}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="sell-course" className="text-xs">
+                      Mã môn học (tự chuẩn hóa in hoa)
+                    </Label>
+                    <Input
+                      id="sell-course"
+                      maxLength={32}
+                      value={courseCode}
+                      onChange={(e) => setCourseCode(e.target.value.toUpperCase())}
+                      onBlur={(e) =>
+                        setCourseCode(normalizeCourseCode(e.target.value) ?? '')
+                      }
+                      placeholder="VD: MI1111, PRF192, INT2204"
+                      className="bg-white font-mono uppercase"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="sell-term" className="text-xs">
+                      Kỳ học
+                    </Label>
+                    <select
+                      id="sell-term"
+                      value={academicTerm}
+                      onChange={(e) =>
+                        setAcademicTerm(e.target.value as '' | AcademicTerm)
+                      }
+                      className="flex min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
+                    >
+                      <option value="">Không chọn</option>
+                      {ACADEMIC_TERM_OPTIONS.map((term) => (
+                        <option key={term.value} value={term.value}>
+                          {term.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="sell-exam" className="text-xs">
+                      Kỳ thi liên quan
+                    </Label>
+                    <select
+                      id="sell-exam"
+                      value={examTag}
+                      onChange={(e) =>
+                        setExamTag(
+                          e.target.value as
+                            | ''
+                            | 'THPTQG'
+                            | 'HSA'
+                            | 'TSA'
+                            | 'IELTS'
+                            | 'TOEIC'
+                            | 'OTHER'
+                        )
+                      }
+                      className="flex min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
+                    >
+                      <option value="">Không chọn</option>
+                      <option value="THPTQG">Kỳ thi THPTQG</option>
+                      <option value="HSA">Đánh giá năng lực HSA</option>
+                      <option value="TSA">Đánh giá tư duy TSA</option>
+                      <option value="IELTS">Luyện thi IELTS</option>
+                      <option value="TOEIC">Luyện thi TOEIC</option>
+                    </select>
+                  </div>
                 </div>
               </div>
             ) : null}

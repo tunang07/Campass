@@ -26,8 +26,6 @@ import {
 import type { AdminStaffRole } from '@/lib/dal/admin-types';
 import { cn } from '@/lib/utils';
 
-export const dynamic = 'force-dynamic';
-
 const fieldClass =
   'h-9 rounded-md border border-zinc-200 bg-white px-2.5 text-[13px] text-zinc-900 outline-none focus:border-[#047857]';
 

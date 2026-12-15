@@ -1,12 +1,14 @@
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { and, eq } from 'drizzle-orm';
+import { z } from 'zod';
 import {
   AlertTriangle,
   MapPin,
   MessageSquare,
 } from 'lucide-react';
 import { AppointmentActionPanel } from '@/components/appointments/AppointmentActionPanel';
+import { MeetupVietQrPanel } from '@/components/appointments/MeetupVietQrPanel';
 import { RevealPhonePanel } from '@/components/appointments/RevealPhonePanel';
 import { LegalNoticeBanner } from '@/components/layout/LegalNoticeBanner';
 import { AppointmentReviewBox } from '@/components/reviews/AppointmentReviewBox';
@@ -19,6 +21,10 @@ import {
   formatUsernameHandle,
   stripGiveawayTitlePrefix,
 } from '@/lib/utils';
+import {
+  getBuyerMeetupVietQrForUser,
+  type MeetupVietQrDto,
+} from '@/modules/payments';
 import { getAppointmentDetailForParticipant } from '@/services/appointment.service';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -30,6 +36,10 @@ export default async function AppointmentDetailPage({
   params: Promise<{ id: string }>;
 }): Promise<React.JSX.Element> {
   const { id } = await params;
+  const parsedId = z.string().uuid().safeParse(id);
+  if (!parsedId.success) {
+    notFound();
+  }
 
   let profile: Awaited<ReturnType<typeof requireUser>>;
   try {
@@ -67,6 +77,22 @@ export default async function AppointmentDetailPage({
   }
 
   const { appointment, listing, landmark, buyer, seller } = detail;
+
+  let initialVietQr: MeetupVietQrDto | null = null;
+  if (
+    appointment.status === 'CONFIRMED_RESERVED' &&
+    !listing.isGiveaway &&
+    appointment.agreedReferencePriceVnd > 0
+  ) {
+    const qrRes = await getBuyerMeetupVietQrForUser({
+      actorUserId: profile.id,
+      appointmentId: appointment.id,
+      database: db,
+    });
+    if (qrRes.ok) {
+      initialVietQr = qrRes.data;
+    }
+  }
 
   return (
     <div className="mx-auto w-full max-w-3xl space-y-6 px-4 py-6 sm:px-6">
@@ -195,6 +221,16 @@ export default async function AppointmentDetailPage({
             hasCounterpartyPhone={detail.hasCounterpartyPhone}
           />
 
+          {/* Thanh toán VietQR P2P trực tiếp tại điểm hẹn (Khóa T-2h chống gạ chuyển cọc sớm) */}
+          <MeetupVietQrPanel
+            appointmentId={appointment.id}
+            viewerRole={detail.viewerRole}
+            status={appointment.status}
+            agreedReferencePriceVnd={appointment.agreedReferencePriceVnd}
+            isGiveaway={listing.isGiveaway}
+            initialVietQr={initialVietQr}
+          />
+
           {/* Bảng nút chuyển trạng thái State Machine + Phân tầng xác nhận */}
           <AppointmentActionPanel
             appointmentId={appointment.id}
@@ -203,6 +239,7 @@ export default async function AppointmentDetailPage({
             scheduledAtIso={appointment.meetupScheduledAt.toISOString()}
             stakedCamcoinEach={detail.stakedCamcoinEach}
             buyerHandoverPinToReadInPerson={detail.buyerHandoverPinToReadInPerson}
+            buyerHandshakeQr={detail.buyerHandshakeQr ?? null}
             requiresPinForCompletion={detail.requiresPinForCompletion}
             involvesMinor1617={involvesMinor1617}
             buyerConfirmedAtIso={

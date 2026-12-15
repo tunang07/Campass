@@ -15,6 +15,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { signInLocalDemoAccountAction } from '@/actions/auth.actions';
+import { TurnstileWidget } from '@/components/security/TurnstileWidget';
 import { WebViewGuideSheet } from '@/components/shared/WebViewGuardBanner';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import {
@@ -64,6 +65,9 @@ export function LoginForm({
   const [isSignUp, setIsSignUp] = useState(false);
   const [webViewInfo, setWebViewInfo] = useState<WebViewDetection | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState<string | undefined>(
+    undefined
+  );
 
   useEffect(() => {
     const info = detectInAppWebView(window.navigator.userAgent);
@@ -77,7 +81,10 @@ export function LoginForm({
     if (!supabaseConfigured) {
       if (allowLocalDemo) {
         startTransition(async () => {
-          const res = await signInLocalDemoAccountAction({ customEmail: email });
+          const res = await signInLocalDemoAccountAction({
+            customEmail: email,
+            turnstileToken,
+          });
           if (!res.ok) {
             toast.error(res.message);
             return;
@@ -294,6 +301,8 @@ export function LoginForm({
                 />
               </div>
             ) : null}
+
+            <TurnstileWidget onTokenChange={setTurnstileToken} />
 
             <Button type="submit" size="lg" className="w-full" disabled={isPending}>
               <Mail className="h-4 w-4" />

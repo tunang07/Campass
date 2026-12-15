@@ -8,8 +8,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   getOrCreateConversationForBuyer,
   sendChatMessageForUser,
-} from '@/actions/chat.actions';
-import { submitListingReportForUser } from '@/actions/listing.actions';
+} from '@/modules/messaging';
+import { dispatchPendingOutboxBatch } from '@/modules/outbox';
+import { submitListingReportForUser } from '@/modules/catalog';
 import { GET as getHealth } from '@/app/api/health/route';
 import type { AppDatabase } from '@/db';
 import { applyMigrationsToPglite } from '@/db/migrate-runner';
@@ -35,6 +36,7 @@ import {
 } from '@/lib/webview';
 import {
   createAppointmentInDatabase,
+  getAppointmentDetailForParticipant,
   transitionAppointmentState,
 } from '@/services/appointment.service';
 import { recommendMidpointSafeSpots } from '@/services/metro-midpoint.service';
@@ -169,11 +171,22 @@ describe('Audit Panel Hardening — P0 Security, WebView/HEIC/ImageKit, DB Quota
         database: testDb,
         now: baseNow,
       });
-      if (!accepted.ok || !accepted.data.generatedHandoverPin) {
-        throw new Error('Expected staked appointment with generated PIN');
+      if (!accepted.ok) {
+        throw new Error('Expected staked appointment');
       }
-      const correctPin = accepted.data.generatedHandoverPin;
+      expect('generatedHandoverPin' in accepted.data).toBe(false);
+
+      const buyerApptDetail = await getAppointmentDetailForParticipant(
+        DEMO_USERS.linhFpt.id,
+        created.data.appointmentId,
+        testDb
+      );
+      const correctPin = buyerApptDetail?.buyerHandoverPinToReadInPerson;
+      if (!correctPin) {
+        throw new Error('Expected Buyer PIN in getAppointmentDetailForParticipant');
+      }
       const wrongPin = correctPin === '000000' ? '111111' : '000000';
+      const handoverNow = new Date('2026-12-12T07:00:00.000Z');
 
       // Fire 5 wrong PIN guesses
       for (let attempt = 1; attempt <= 5; attempt += 1) {
@@ -183,7 +196,7 @@ describe('Audit Panel Hardening — P0 Security, WebView/HEIC/ImageKit, DB Quota
           transition: 'COMPLETE_PASSED',
           handoverPinInput: wrongPin,
           database: testDb,
-          now: baseNow,
+          now: handoverNow,
         });
         expect(res.ok).toBe(false);
         if (!res.ok) {
@@ -198,7 +211,7 @@ describe('Audit Panel Hardening — P0 Security, WebView/HEIC/ImageKit, DB Quota
         transition: 'COMPLETE_PASSED',
         handoverPinInput: correctPin,
         database: testDb,
-        now: baseNow,
+        now: handoverNow,
       });
       expect(lockedRes.ok).toBe(false);
       if (!lockedRes.ok) {
@@ -321,6 +334,8 @@ describe('Audit Panel Hardening — P0 Security, WebView/HEIC/ImageKit, DB Quota
         { conversationId: conv.data.conversationId, content: 'Chiều nay 4h xem ở cổng Parabol được không?', messageType: 'TEXT' },
         testDb
       );
+
+      await dispatchPendingOutboxBatch(testDb);
 
       const chatEmails = getRecentConsoleEmailsForInspection().filter(
         (e) => e.tag === 'NEW_CHAT_INQUIRY'

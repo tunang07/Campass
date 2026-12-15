@@ -1,42 +1,97 @@
 /**
- * Canonical Cloudflare & Custom Domain Topology for CamPass v4.1.
- * Owner controls `doantunanghy.dpdns.org` via Cloudflare DNS, WAF, and Email Routing.
+ * Canonical Domain & Origin Guard for CamPass v5.1 Lean-Production.
+ * Không hardcode email chưa sở hữu (`hotro@campass.vn`); tự động suy diễn từ biến môi trường chuẩn.
  */
-export const CAMPASS_VERSION = '4.1.0' as const;
+export const CAMPASS_VERSION = '5.1.0' as const;
 export const CAMPASS_RELEASE = `campass@${CAMPASS_VERSION}` as const;
 
+const DEFAULT_ROOT_DOMAIN = 'doantunanghy.dpdns.org';
+const DEFAULT_PROD_HOST = `campass.${DEFAULT_ROOT_DOMAIN}`;
+
+function extractHostnameSafe(rawUrl: string | undefined, fallbackHost: string): string {
+  if (!rawUrl) return fallbackHost;
+  try {
+    return new URL(rawUrl).hostname.toLowerCase();
+  } catch {
+    return fallbackHost;
+  }
+}
+
 export const DOMAIN_TOPOLOGY = {
-  rootDomain: 'doantunanghy.dpdns.org',
-  wildcardOrigin: 'https://*.doantunanghy.dpdns.org',
-  productionHost: 'campass.doantunanghy.dpdns.org',
-  productionUrl: 'https://campass.doantunanghy.dpdns.org',
-  stagingHost: 'staging.campass.doantunanghy.dpdns.org',
-  stagingUrl: 'https://staging.campass.doantunanghy.dpdns.org',
-  transactionalSenderEmail: 'noreply@doantunanghy.dpdns.org',
+  rootDomain: DEFAULT_ROOT_DOMAIN,
+  wildcardOrigin: `https://*.${DEFAULT_ROOT_DOMAIN}`,
+  productionHost: DEFAULT_PROD_HOST,
+  productionUrl: `https://${DEFAULT_PROD_HOST}`,
+  stagingHost: `staging.${DEFAULT_PROD_HOST}`,
+  stagingUrl: `https://staging.${DEFAULT_PROD_HOST}`,
+  transactionalSenderEmail: `noreply@${DEFAULT_ROOT_DOMAIN}`,
   transactionalSenderName: 'CamPass Cong Dong Sinh Vien Ha Noi',
-  supportEmail: 'support@doantunanghy.dpdns.org',
-  /** Email hỗ trợ thương hiệu hiển thị trên mặt tiền UI (Footer, trang lỗi, chính sách) */
-  brandSupportEmail: 'hotro@campass.vn',
+  supportEmail: `support@${DEFAULT_ROOT_DOMAIN}`,
   timezone: 'Asia/Ho_Chi_Minh',
 } as const;
 
 export const PUBLIC_SUPPORT_EMAIL: string =
-  process.env.NEXT_PUBLIC_BRAND_SUPPORT_EMAIL?.trim() ||
-  DOMAIN_TOPOLOGY.brandSupportEmail;
+  process.env.NEXT_PUBLIC_SUPPORT_EMAIL?.trim() || DOMAIN_TOPOLOGY.supportEmail;
 
-export function isTrustedCamPassOrigin(originUrl: string): boolean {
+export function getActiveCanonicalHost(appUrl?: string): string {
+  return extractHostnameSafe(
+    appUrl ?? process.env.NEXT_PUBLIC_APP_URL,
+    DOMAIN_TOPOLOGY.productionHost
+  );
+}
+
+export function isTrustedCamPassOrigin(
+  originUrl: string,
+  configuredAppUrl?: string
+): boolean {
   try {
     const parsed = new URL(originUrl);
-    if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1') {
       return parsed.protocol === 'http:' || parsed.protocol === 'https:';
     }
+    if (parsed.protocol !== 'https:') {
+      return false;
+    }
+    const activeHost = getActiveCanonicalHost(configuredAppUrl);
     return (
-      parsed.protocol === 'https:' &&
-      (parsed.hostname === DOMAIN_TOPOLOGY.productionHost ||
-        parsed.hostname === DOMAIN_TOPOLOGY.stagingHost ||
-        parsed.hostname.endsWith(`.${DOMAIN_TOPOLOGY.rootDomain}`))
+      host === activeHost ||
+      host === DOMAIN_TOPOLOGY.productionHost ||
+      host === DOMAIN_TOPOLOGY.stagingHost ||
+      host.endsWith(`.${DOMAIN_TOPOLOGY.rootDomain}`)
     );
   } catch {
     return false;
   }
+}
+
+/**
+ * Kiểm tra request có đang cố tình đánh thẳng vào `*.vercel.app` để né tên miền chính thức trên Production hay không.
+ */
+export function isDirectVercelOriginBypass(params: {
+  requestHost: string | null | undefined;
+  configuredAppUrl?: string;
+  vercelEnv?: string;
+}): boolean {
+  const rawHost = (params.requestHost ?? '').trim().toLowerCase().split(':')[0] ?? '';
+  if (!rawHost || !rawHost.endsWith('.vercel.app')) {
+    return false;
+  }
+
+  // Chỉ chặn trên Vercel Production thật — TUYỆT ĐỐI không dùng NODE_ENV để tránh tự chặn Vercel Preview.
+  if (params.vercelEnv !== 'production') {
+    return false;
+  }
+
+  const canonicalHost = getActiveCanonicalHost(params.configuredAppUrl);
+  if (
+    !canonicalHost ||
+    canonicalHost === 'localhost' ||
+    canonicalHost === '127.0.0.1' ||
+    canonicalHost.endsWith('.vercel.app')
+  ) {
+    return false;
+  }
+
+  return rawHost !== canonicalHost;
 }

@@ -1,48 +1,73 @@
 import React, { Suspense } from 'react';
 import Link from 'next/link';
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import { ArrowRight, BellPlus, MapPin, RotateCcw, SearchX } from 'lucide-react';
 import { ListingCard } from '@/components/listings/ListingCard';
 import {
   FacetedSearchSidebar,
   MobileSearchFilterBar,
+  RadiusQuickFilterBar,
   SearchResultsHeaderBar,
 } from '@/components/search/SearchFilterPanels';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
-import { db } from '@/db';
-import { categories, listings } from '@/db/schema';
 import { getCategoryLabel } from '@/lib/constants/categories';
 import {
   HANOI_DISTRICTS,
   HANOI_DISTRICT_LABELS,
   type HanoiDistrict,
 } from '@/lib/constants/locations';
+import {
+  getCachedDistrictActiveCounts,
+  getCachedReferenceData,
+} from '@/lib/dal/cached-storefront';
 import { searchListings } from '@/services/search.service';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 
 const VALID_CONDITIONS = new Set(['LIKE_NEW', 'GOOD', 'FAIR', 'WELL_USED']);
-const VALID_SORTS = new Set(['newest', 'price_asc', 'price_desc']);
+const VALID_SORTS = new Set(['newest', 'price_asc', 'price_desc', 'nearest']);
 
-export default async function SearchPage({
+type SearchPageParams = Promise<{
+  q?: string;
+  district?: string;
+  origin?: string;
+  radius?: string;
+  category?: string;
+  giveaway?: string;
+  minPrice?: string;
+  maxPrice?: string;
+  condition?: string;
+  exam?: string;
+  edu?: string;
+  sort?: string;
+  cursor?: string;
+}>;
+
+function SearchPageSkeleton(): React.JSX.Element {
+  return (
+    <div className="mx-auto max-w-7xl space-y-5 px-3.5 py-5 sm:px-6 sm:py-6">
+      <div className="space-y-1.5">
+        <Skeleton className="h-7 w-64" />
+        <Skeleton className="h-4 w-96 max-w-full" />
+      </div>
+      <Skeleton className="h-14 w-full" />
+      <div className="flex items-start gap-6">
+        <Skeleton className="hidden h-[560px] w-[240px] shrink-0 lg:block" />
+        <div className="grid min-w-0 flex-1 grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
+          <Skeleton className="h-60 w-full rounded-xl" />
+          <Skeleton className="h-60 w-full rounded-xl" />
+          <Skeleton className="h-60 w-full rounded-xl" />
+          <Skeleton className="h-60 w-full rounded-xl" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+async function SearchResultsContent({
   searchParams,
 }: {
-  searchParams: Promise<{
-    q?: string;
-    district?: string;
-    category?: string;
-    giveaway?: string;
-    minPrice?: string;
-    maxPrice?: string;
-    condition?: string;
-    exam?: string;
-    edu?: string;
-    sort?: string;
-    cursor?: string;
-  }>;
+  searchParams: SearchPageParams;
 }): Promise<React.JSX.Element> {
   const params = await searchParams;
-  await ensureDatabaseReady();
 
   const validDistrict = HANOI_DISTRICTS.includes(params.district as HanoiDistrict)
     ? (params.district as HanoiDistrict)
@@ -53,25 +78,32 @@ export default async function SearchPage({
     : undefined;
 
   const validSort = VALID_SORTS.has(params.sort ?? '')
-    ? (params.sort as 'newest' | 'price_asc' | 'price_desc')
+    ? (params.sort as 'newest' | 'price_asc' | 'price_desc' | 'nearest')
     : 'newest';
 
   const minPriceNum = params.minPrice ? Number(params.minPrice) : undefined;
   const maxPriceNum = params.maxPrice ? Number(params.maxPrice) : undefined;
+  const parsedRadiusKm = params.radius ? Number(params.radius) : undefined;
+  const validOrigin = params.origin?.trim() || undefined;
+  const validRadiusKm =
+    validOrigin &&
+    typeof parsedRadiusKm === 'number' &&
+    Number.isFinite(parsedRadiusKm) &&
+    parsedRadiusKm >= 0.5 &&
+    parsedRadiusKm <= 25
+      ? parsedRadiusKm
+      : validOrigin
+        ? 3
+        : undefined;
 
-  const [allCategories, districtCountRows, result] = await Promise.all([
-    db.select().from(categories).orderBy(asc(categories.sortOrder)),
-    db
-      .select({
-        district: listings.hanoiDistrict,
-        count: sql<number>`count(*)::int`,
-      })
-      .from(listings)
-      .where(and(eq(listings.status, 'ACTIVE'), isNull(listings.deletedAt)))
-      .groupBy(listings.hanoiDistrict),
+  const [referenceData, districtCounts, result] = await Promise.all([
+    getCachedReferenceData(),
+    getCachedDistrictActiveCounts(),
     searchListings({
       query: params.q,
       district: validDistrict,
+      originLandmarkId: validOrigin,
+      radiusKm: validRadiusKm,
       categorySlug: params.category || undefined,
       onlyGiveaway: params.giveaway === '1',
       onlyEduVerified: params.edu === '1',
@@ -91,12 +123,7 @@ export default async function SearchPage({
     }),
   ]);
 
-  const districtCounts: Record<string, number> = {};
-  for (const row of districtCountRows) {
-    districtCounts[row.district] = Number(row.count ?? 0);
-  }
-
-  const categoryFacets = allCategories.map((c) => ({
+  const categoryFacets = referenceData.categories.map((c) => ({
     slug: c.slug,
     name: getCategoryLabel(c.slug, c.name),
   }));
@@ -104,6 +131,10 @@ export default async function SearchPage({
   const nextCursorParams = new URLSearchParams();
   if (params.q) nextCursorParams.set('q', params.q);
   if (validDistrict) nextCursorParams.set('district', validDistrict);
+  if (validOrigin) nextCursorParams.set('origin', validOrigin);
+  if (validRadiusKm !== undefined) {
+    nextCursorParams.set('radius', String(validRadiusKm));
+  }
   if (params.category) nextCursorParams.set('category', params.category);
   if (params.giveaway === '1') nextCursorParams.set('giveaway', '1');
   if (params.minPrice) nextCursorParams.set('minPrice', params.minPrice);
@@ -127,11 +158,14 @@ export default async function SearchPage({
             : `Tìm đồ sinh viên tại ${scopeLabel}`}
         </h1>
         <p className="text-xs text-slate-600">
-          Hỗ trợ gõ không dấu và mã học phần (ví dụ: giai tich 1 bk, casio 580, quat senko).
+          Hỗ trợ tiếng lóng sinh viên Hà Nội &amp; mã học phần (VD: gt1 bk, ca nau mi, casio 580, prf192).
         </p>
       </div>
 
-      {/* Mobile Chips + Bottom Sheet Filter (wrapped in Suspense for nuqs) */}
+      <Suspense fallback={<Skeleton className="h-14 w-full" />}>
+        <RadiusQuickFilterBar />
+      </Suspense>
+
       <Suspense fallback={<Skeleton className="h-24 w-full lg:hidden" />}>
         <MobileSearchFilterBar
           categories={categoryFacets}
@@ -139,7 +173,6 @@ export default async function SearchPage({
         />
       </Suspense>
 
-      {/* Desktop 2-Column Layout: 240px Sidebar + Results Grid */}
       <div className="flex items-start gap-6">
         <Suspense
           fallback={
@@ -223,5 +256,17 @@ export default async function SearchPage({
         </div>
       </div>
     </div>
+  );
+}
+
+export default function SearchPage({
+  searchParams,
+}: {
+  searchParams: SearchPageParams;
+}): React.JSX.Element {
+  return (
+    <Suspense fallback={<SearchPageSkeleton />}>
+      <SearchResultsContent searchParams={searchParams} />
+    </Suspense>
   );
 }

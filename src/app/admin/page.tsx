@@ -8,8 +8,6 @@ import { resolveAdminPageAccess } from '@/lib/admin/page-guard';
 import { getAdminOverviewData, getAdminSystemHealth } from '@/lib/dal/admin';
 import { formatReferencePriceVnd } from '@/lib/utils';
 
-export const dynamic = 'force-dynamic';
-
 function KpiCard({
   label,
   value,

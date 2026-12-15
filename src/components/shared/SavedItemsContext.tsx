@@ -21,17 +21,21 @@ const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface SavedItemsContextValue {
+  isAuthenticated: boolean;
   savedIds: ReadonlySet<string>;
   savedCount: number;
   isSaved: (listingId: string) => boolean;
   toggleSave: (listingId: string, title?: string) => void;
+  hydrateAuthState: (authenticated: boolean, serverSavedIds: string[]) => void;
 }
 
 const SavedItemsContext = createContext<SavedItemsContextValue>({
+  isAuthenticated: false,
   savedIds: new Set<string>(),
   savedCount: 0,
   isSaved: () => false,
   toggleSave: () => undefined,
+  hydrateAuthState: () => undefined,
 });
 
 function readGuestSavedUuids(): string[] {
@@ -54,17 +58,29 @@ function readGuestSavedUuids(): string[] {
 
 export function SavedItemsProvider({
   initialSavedIds = [],
-  isAuthenticated,
+  isAuthenticated: initialAuthenticated = false,
   children,
 }: {
   initialSavedIds?: string[];
-  isAuthenticated: boolean;
+  isAuthenticated?: boolean;
   children: React.ReactNode;
 }): React.JSX.Element {
+  const [isAuthenticated, setIsAuthenticated] =
+    useState<boolean>(initialAuthenticated);
+  const [serverSavedIds, setServerSavedIds] =
+    useState<string[]>(initialSavedIds);
   const [savedIds, setSavedIds] = useState<Set<string>>(
-    () => new Set(isAuthenticated ? initialSavedIds : [])
+    () => new Set(initialAuthenticated ? initialSavedIds : [])
   );
   const hasSyncedGuestRef = useRef(false);
+
+  const hydrateAuthState = useCallback(
+    (authenticated: boolean, nextSavedIds: string[]) => {
+      setIsAuthenticated(authenticated);
+      setServerSavedIds(nextSavedIds);
+    },
+    []
+  );
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -73,13 +89,16 @@ export function SavedItemsProvider({
       return;
     }
 
-    const baseSet = new Set(initialSavedIds);
+    const baseSet = new Set(serverSavedIds);
     const guestIds = readGuestSavedUuids();
 
     if (guestIds.length === 0 || hasSyncedGuestRef.current) {
       setSavedIds(baseSet);
       try {
-        if (window.localStorage.getItem(GUEST_SAVED_KEY) !== null && guestIds.length === 0) {
+        if (
+          window.localStorage.getItem(GUEST_SAVED_KEY) !== null &&
+          guestIds.length === 0
+        ) {
           window.localStorage.removeItem(GUEST_SAVED_KEY);
         }
       } catch {
@@ -110,7 +129,7 @@ export function SavedItemsProvider({
         );
       }
     });
-  }, [isAuthenticated, initialSavedIds]);
+  }, [isAuthenticated, serverSavedIds]);
 
   const toggleSave = useCallback(
     (listingId: string, title?: string) => {
@@ -156,12 +175,14 @@ export function SavedItemsProvider({
 
   const value = useMemo<SavedItemsContextValue>(
     () => ({
+      isAuthenticated,
       savedIds,
       savedCount: savedIds.size,
       isSaved: (id) => savedIds.has(id),
       toggleSave,
+      hydrateAuthState,
     }),
-    [savedIds, toggleSave]
+    [isAuthenticated, savedIds, toggleSave, hydrateAuthState]
   );
 
   return (

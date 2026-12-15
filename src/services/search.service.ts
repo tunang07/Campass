@@ -1,4 +1,18 @@
-import { and, asc, desc, eq, gte, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
+import 'server-only';
+
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  isNull,
+  lte,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
+import { z } from 'zod';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { db, type AppDatabase } from '@/db';
 import {
@@ -10,26 +24,36 @@ import {
   type ListingImageItem,
 } from '@/db/schema';
 import type { HanoiDistrict } from '@/lib/constants/hanoi';
+import { hmacSha256Hex, timingSafeEqualStrings } from '@/lib/crypto';
 import {
   escapeSqlLikeToken,
-  normalizeVietnameseSearch,
-  tokenizeVietnameseSearchQuery,
+  stripVietnameseAccents,
 } from '@/lib/search/normalize-vi';
+import {
+  expandHanoiSearchQuery,
+  type HanoiSearchTokenGroup,
+} from '@/modules/search';
+
+export type SearchSortMode = 'newest' | 'price_asc' | 'price_desc' | 'nearest';
 
 export interface SearchListingsFilter {
   query?: string;
   sellerId?: string;
   district?: HanoiDistrict;
   landmarkId?: number;
+  originLandmarkId?: number | string;
+  originLat?: number;
+  originLng?: number;
+  radiusKm?: number;
   categorySlug?: string;
   onlyGiveaway?: boolean;
   onlyEduVerified?: boolean;
   condition?: 'LIKE_NEW' | 'GOOD' | 'FAIR' | 'WELL_USED';
-  sort?: 'newest' | 'price_asc' | 'price_desc';
+  sort?: SearchSortMode;
   minPriceVnd?: number;
   maxPriceVnd?: number;
   examTag?: string;
-  cursor?: string; // encoded "<isoTimestamp>|<uuid>"
+  cursor?: string; // HMAC-signed composite keyset cursor "<base64url>.<hmac32>"
   limit?: number;
 }
 
@@ -68,6 +92,8 @@ export interface ListingCardDto {
   sellerFullName: string;
   sellerIsEduVerified: boolean;
   sellerTrustScore: number;
+  sellerMannerTempCelsius?: number;
+  distanceKm?: number | null;
 }
 
 export interface SearchListingsResult {
@@ -77,6 +103,97 @@ export interface SearchListingsResult {
 }
 
 const EARLY_ACCESS_WINDOW_MS = 15 * 60 * 1000;
+const CURSOR_HMAC_CONTEXT = 'search_keyset_cursor_v51';
+const EARTH_RADIUS_KM = 6371.0;
+const MIN_RADIUS_KM = 0.5;
+const MAX_RADIUS_KM = 25;
+
+type CursorOrderShape =
+  | 'newest_feed'
+  | 'newest_query'
+  | 'price_asc'
+  | 'price_desc'
+  | 'nearest';
+
+const keysetCursorPayloadSchema = z.object({
+  v: z.literal(1),
+  shape: z.enum([
+    'newest_feed',
+    'newest_query',
+    'price_asc',
+    'price_desc',
+    'nearest',
+  ]),
+  snapIso: z.string().min(10).max(40),
+  boost: z.union([z.literal(0), z.literal(1)]),
+  phrase: z.union([z.literal(0), z.literal(1)]),
+  edu: z.union([z.literal(0), z.literal(1)]),
+  priceVnd: z.number().int().min(0).max(100_000_000),
+  distanceMeters: z.number().int().min(0).max(50_000_000).optional(),
+  createdAtIso: z.string().min(10).max(40),
+  id: z.string().uuid(),
+});
+
+export type SearchKeysetCursorPayload = z.infer<
+  typeof keysetCursorPayloadSchema
+>;
+
+export function encodeSearchKeysetCursor(
+  payload: SearchKeysetCursorPayload
+): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString(
+    'base64url'
+  );
+  const sig = hmacSha256Hex(encoded, CURSOR_HMAC_CONTEXT).slice(0, 32);
+  return `${encoded}.${sig}`;
+}
+
+export function decodeSearchKeysetCursor(
+  rawCursor: string | undefined,
+  expectedShape: CursorOrderShape
+): SearchKeysetCursorPayload | null {
+  if (!rawCursor) return null;
+  const parts = rawCursor.trim().split('.');
+  if (parts.length !== 2) {
+    return null;
+  }
+  const [encoded, sig] = parts;
+  if (!encoded || !sig || sig.length !== 32) {
+    return null;
+  }
+  const expectedSig = hmacSha256Hex(encoded, CURSOR_HMAC_CONTEXT).slice(0, 32);
+  if (!timingSafeEqualStrings(sig, expectedSig)) {
+    return null;
+  }
+
+  try {
+    const rawJson = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8')
+    ) as unknown;
+    const parsed = keysetCursorPayloadSchema.safeParse(rawJson);
+    if (!parsed.success) {
+      return null;
+    }
+    if (parsed.data.shape !== expectedShape) {
+      return null;
+    }
+    if (
+      parsed.data.shape === 'nearest' &&
+      typeof parsed.data.distanceMeters !== 'number'
+    ) {
+      return null;
+    }
+    if (
+      Number.isNaN(new Date(parsed.data.createdAtIso).getTime()) ||
+      Number.isNaN(new Date(parsed.data.snapIso).getTime())
+    ) {
+      return null;
+    }
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
 
 const VN_SHORT_DATE_FORMATTER = new Intl.DateTimeFormat('vi-VN', {
   day: '2-digit',
@@ -103,19 +220,195 @@ function formatRelativeFromServerNow(createdAt: Date, nowMs: number): string {
   return VN_SHORT_DATE_FORMATTER.format(createdAt);
 }
 
-function parseCursor(cursor?: string): { createdAt: Date; id: string } | null {
-  if (!cursor) return null;
-  const [iso, id] = cursor.split('|');
-  if (!iso || !id) return null;
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return null;
-  return { createdAt: dt, id };
+function computeBoundingBox(
+  originLat: number,
+  originLng: number,
+  radiusKm: number
+): { minLat: number; maxLat: number; minLng: number; maxLng: number } {
+  // Dùng hệ số an toàn 110.574 km/độ vĩ để Bounding-Box không bao giờ cắt nhầm biên
+  const latDelta = radiusKm / 110.574;
+  const cosLat = Math.max(0.01, Math.cos((originLat * Math.PI) / 180));
+  const lngDelta = radiusKm / (111.32 * cosLat);
+  return {
+    minLat: originLat - latDelta,
+    maxLat: originLat + latDelta,
+    minLng: originLng - lngDelta,
+    maxLng: originLng + lngDelta,
+  };
+}
+
+function buildHaversineKmSql(originLat: number, originLng: number): SQL<number> {
+  return sql<number>`(
+    2.0 * ${EARTH_RADIUS_KM} * ASIN(
+      SQRT(
+        LEAST(
+          1.0,
+          GREATEST(
+            0.0,
+            POWER(SIN(RADIANS(${hanoiLandmarks.lat} - ${originLat}) / 2.0), 2) +
+            COS(RADIANS(${originLat})) * COS(RADIANS(${hanoiLandmarks.lat})) *
+            POWER(SIN(RADIANS(${hanoiLandmarks.lng} - ${originLng}) / 2.0), 2)
+          )
+        )
+      )
+    )
+  )`;
+}
+
+function buildTokenGroupCondition(group: HanoiSearchTokenGroup): SQL {
+  const matchAllTokens = (tokens: readonly string[]): SQL => {
+    const tokenConds = tokens.map((token) => {
+      const pattern = `%${escapeSqlLikeToken(token)}%`;
+      return sql`${listings.searchText} ILIKE ${pattern}`;
+    });
+    return tokenConds.length === 1 ? tokenConds[0]! : and(...tokenConds)!;
+  };
+
+  const branches: SQL[] = [matchAllTokens(group.originalTokens)];
+  if (group.isExpanded) {
+    branches.push(matchAllTokens(group.expandedTokens));
+  }
+  if (group.courseCode) {
+    branches.push(eq(listings.courseCode, group.courseCode));
+  }
+
+  return branches.length === 1 ? branches[0]! : or(...branches)!;
+}
+
+async function resolveOriginCoordinates(
+  filter: SearchListingsFilter,
+  database: AppDatabase
+): Promise<{ lat: number; lng: number } | null> {
+  if (
+    typeof filter.originLat === 'number' &&
+    typeof filter.originLng === 'number' &&
+    Number.isFinite(filter.originLat) &&
+    Number.isFinite(filter.originLng) &&
+    filter.originLat >= -90 &&
+    filter.originLat <= 90 &&
+    filter.originLng >= -180 &&
+    filter.originLng <= 180
+  ) {
+    return { lat: filter.originLat, lng: filter.originLng };
+  }
+
+  const rawOrigin = filter.originLandmarkId;
+  if (rawOrigin === undefined || rawOrigin === null || rawOrigin === '') {
+    return null;
+  }
+
+  if (typeof rawOrigin === 'number' && Number.isInteger(rawOrigin) && rawOrigin > 0) {
+    const rows = await database
+      .select({ lat: hanoiLandmarks.lat, lng: hanoiLandmarks.lng })
+      .from(hanoiLandmarks)
+      .where(eq(hanoiLandmarks.id, rawOrigin))
+      .limit(1);
+    return rows[0] ?? null;
+  }
+
+  if (typeof rawOrigin === 'string') {
+    const trimmed = rawOrigin.trim();
+    if (!trimmed) return null;
+    if (/^\d+$/.test(trimmed)) {
+      const numericId = Number(trimmed);
+      if (numericId > 0) {
+        const rows = await database
+          .select({ lat: hanoiLandmarks.lat, lng: hanoiLandmarks.lng })
+          .from(hanoiLandmarks)
+          .where(eq(hanoiLandmarks.id, numericId))
+          .limit(1);
+        return rows[0] ?? null;
+      }
+    }
+    const rows = await database
+      .select({ lat: hanoiLandmarks.lat, lng: hanoiLandmarks.lng })
+      .from(hanoiLandmarks)
+      .where(eq(hanoiLandmarks.slug, trimmed))
+      .limit(1);
+    return rows[0] ?? null;
+  }
+
+  return null;
+}
+
+function buildCompositeKeysetCondition(params: {
+  cursor: SearchKeysetCursorPayload;
+  boostRankExpr: SQL<number>;
+  exactPhraseRankExpr: SQL<number>;
+  eduVerifiedRankExpr: SQL<number>;
+  distanceMetersExpr?: SQL<number>;
+}): SQL {
+  const {
+    cursor,
+    boostRankExpr,
+    exactPhraseRankExpr,
+    eduVerifiedRankExpr,
+    distanceMetersExpr,
+  } = params;
+  const cCreated = sql`${cursor.createdAtIso}::timestamptz`;
+  const cId = sql`${cursor.id}::uuid`;
+
+  if (
+    cursor.shape === 'nearest' &&
+    distanceMetersExpr &&
+    typeof cursor.distanceMeters === 'number'
+  ) {
+    return or(
+      sql`${distanceMetersExpr} > ${cursor.distanceMeters}`,
+      and(
+        sql`${distanceMetersExpr} = ${cursor.distanceMeters}`,
+        sql`${listings.id} > ${cId}`
+      )
+    )!;
+  }
+
+  const createdAndIdTail = or(
+    sql`${listings.createdAt} < ${cCreated}`,
+    and(sql`${listings.createdAt} = ${cCreated}`, sql`${listings.id} < ${cId}`)
+  )!;
+
+  if (cursor.shape === 'price_asc') {
+    return or(
+      sql`${listings.priceVnd} > ${cursor.priceVnd}`,
+      and(eq(listings.priceVnd, cursor.priceVnd), createdAndIdTail)
+    )!;
+  }
+
+  if (cursor.shape === 'price_desc') {
+    return or(
+      sql`${listings.priceVnd} < ${cursor.priceVnd}`,
+      and(eq(listings.priceVnd, cursor.priceVnd), createdAndIdTail)
+    )!;
+  }
+
+  const eduAndTail = or(
+    sql`${eduVerifiedRankExpr} < ${cursor.edu}`,
+    and(sql`${eduVerifiedRankExpr} = ${cursor.edu}`, createdAndIdTail)
+  )!;
+
+  if (cursor.shape === 'newest_feed') {
+    return or(
+      sql`${boostRankExpr} < ${cursor.boost}`,
+      and(sql`${boostRankExpr} = ${cursor.boost}`, eduAndTail)
+    )!;
+  }
+
+  // newest_query: (boost DESC, exactPhrase DESC, edu DESC, createdAt DESC, id DESC)
+  const phraseAndTail = or(
+    sql`${exactPhraseRankExpr} < ${cursor.phrase}`,
+    and(sql`${exactPhraseRankExpr} = ${cursor.phrase}`, eduAndTail)
+  )!;
+
+  return or(
+    sql`${boostRankExpr} < ${cursor.boost}`,
+    and(sql`${boostRankExpr} = ${cursor.boost}`, phraseAndTail)
+  )!;
 }
 
 /**
- * Component [7] Full-Text Search Service:
- * Sử dụng PostgreSQL unaccent + pg_trgm + GIN Index (idx_listings_search_trgm) cho tốc độ < 4ms.
- * Có thể thay Adapter sang Meilisearch / Typesense khi vượt 50.000+ tin đăng.
+ * Full-Text & Hyperlocal Search Service (CamPass v5.1):
+ * - PostgreSQL unaccent + pg_trgm + GIN Index (`idx_listings_search_trgm`)
+ * - Composite Tuple Keyset Cursor ký HMAC-SHA256 khớp 100% với mọi chế độ `ORDER BY` (0 sót bài, 0 lặp trang)
  */
 export async function searchListings(
   filter: SearchListingsFilter,
@@ -127,12 +420,57 @@ export async function searchListings(
   }
 
   const pageSize = Math.min(Math.max(filter.limit ?? 12, 1), 80);
-  const normalizedQuery = filter.query
-    ? normalizeVietnameseSearch(filter.query)
+  const expandedQuery = filter.query
+    ? expandHanoiSearchQuery(filter.query)
+    : null;
+  const normalizedQuery = expandedQuery?.normalized ?? '';
+  const tokenGroups = expandedQuery?.tokenGroups ?? [];
+
+  const originCoords = await resolveOriginCoordinates(filter, database);
+  const effectiveRadiusKm =
+    originCoords &&
+    typeof filter.radiusKm === 'number' &&
+    Number.isFinite(filter.radiusKm)
+      ? Math.min(MAX_RADIUS_KM, Math.max(MIN_RADIUS_KM, filter.radiusKm))
+      : null;
+
+  const haversineKmExpr = originCoords
+    ? buildHaversineKmSql(originCoords.lat, originCoords.lng)
+    : null;
+  const distanceMetersExpr = haversineKmExpr
+    ? sql<number>`ROUND((${haversineKmExpr} * 1000.0)::numeric)::int`
+    : null;
+
+  const orderShape: CursorOrderShape =
+    filter.sort === 'nearest' && distanceMetersExpr
+      ? 'nearest'
+      : filter.sort === 'price_asc'
+        ? 'price_asc'
+        : filter.sort === 'price_desc'
+          ? 'price_desc'
+          : tokenGroups.length > 0
+            ? 'newest_query'
+            : 'newest_feed';
+
+  const decodedCursor = decodeSearchKeysetCursor(filter.cursor, orderShape);
+  const snapshotNowIso = decodedCursor?.snapIso ?? new Date().toISOString();
+
+  const boostRankExpr = sql<number>`CASE WHEN ${listings.boostedUntil} IS NOT NULL AND ${listings.boostedUntil} > ${snapshotNowIso}::timestamptz THEN 1 ELSE 0 END`;
+  const eduVerifiedRankExpr = sql<number>`CASE WHEN ${users.isEduVerified} = true THEN 1 ELSE 0 END`;
+  const rawAsciiPhrase = filter.query
+    ? stripVietnameseAccents(filter.query)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim()
     : '';
-  const queryTokens = filter.query
-    ? tokenizeVietnameseSearchQuery(filter.query)
-    : [];
+  const exactExpandedPattern = `%${escapeSqlLikeToken(normalizedQuery)}%`;
+  const exactRawPattern = `%${escapeSqlLikeToken(rawAsciiPhrase)}%`;
+  const exactPhraseRankExpr =
+    tokenGroups.length > 0
+      ? rawAsciiPhrase && rawAsciiPhrase !== normalizedQuery
+        ? sql<number>`CASE WHEN ${listings.searchText} ILIKE ${exactExpandedPattern} OR ${listings.searchText} ILIKE ${exactRawPattern} THEN 1 ELSE 0 END`
+        : sql<number>`CASE WHEN ${listings.searchText} ILIKE ${exactExpandedPattern} THEN 1 ELSE 0 END`
+      : sql<number>`0`;
 
   const conditions: SQL[] = [
     eq(listings.status, 'ACTIVE'),
@@ -149,6 +487,20 @@ export async function searchListings(
   }
   if (filter.landmarkId) {
     conditions.push(eq(listings.landmarkId, filter.landmarkId));
+  }
+  if (originCoords && effectiveRadiusKm !== null && haversineKmExpr) {
+    // 1) Bounding-Box pre-filter tận dụng idx_landmarks_lat_lng
+    const bbox = computeBoundingBox(
+      originCoords.lat,
+      originCoords.lng,
+      effectiveRadiusKm
+    );
+    conditions.push(gte(hanoiLandmarks.lat, bbox.minLat));
+    conditions.push(lte(hanoiLandmarks.lat, bbox.maxLat));
+    conditions.push(gte(hanoiLandmarks.lng, bbox.minLng));
+    conditions.push(lte(hanoiLandmarks.lng, bbox.maxLng));
+    // 2) Haversine thuần SQL lọc chính xác ngay trong WHERE trước ORDER BY & LIMIT
+    conditions.push(sql`${haversineKmExpr} <= ${effectiveRadiusKm}`);
   }
   if (filter.categorySlug) {
     conditions.push(eq(categories.slug, filter.categorySlug));
@@ -174,55 +526,52 @@ export async function searchListings(
     );
   }
 
-  if (queryTokens.length > 0) {
-    // Khớp AND toàn bộ token đã chuẩn hóa không dấu + mở rộng alias cụm trường:
-    // Chạy đồng nhất 100% trên cả PGlite local và PostgreSQL 16 (tự động tận dụng GIN pg_trgm trên Postgres).
-    for (const token of queryTokens) {
-      const pattern = `%${escapeSqlLikeToken(token)}%`;
-      conditions.push(sql`${listings.searchText} ILIKE ${pattern}`);
+  if (tokenGroups.length > 0) {
+    for (const group of tokenGroups) {
+      conditions.push(buildTokenGroupCondition(group));
     }
   }
 
-  const parsedCursor = parseCursor(filter.cursor);
-  if (parsedCursor && (!filter.sort || filter.sort === 'newest')) {
-    const cursorCond = or(
-      sql`${listings.createdAt} < ${parsedCursor.createdAt.toISOString()}::timestamptz`,
-      and(
-        sql`${listings.createdAt} = ${parsedCursor.createdAt.toISOString()}::timestamptz`,
-        sql`${listings.id} < ${parsedCursor.id}::uuid`
-      )
+  if (decodedCursor) {
+    conditions.push(
+      buildCompositeKeysetCondition({
+        cursor: decodedCursor,
+        boostRankExpr,
+        exactPhraseRankExpr,
+        eduVerifiedRankExpr,
+        distanceMetersExpr: distanceMetersExpr ?? undefined,
+      })
     );
-    if (cursorCond) {
-      conditions.push(cursorCond);
-    }
   }
-
-  const nowIso = new Date().toISOString();
-  const boostRankExpr = sql<number>`CASE WHEN ${listings.boostedUntil} IS NOT NULL AND ${listings.boostedUntil} > ${nowIso}::timestamptz THEN 1 ELSE 0 END`;
-  // Huy hiệu Sinh viên .edu.vn tự nguyện được ưu tiên hiển thị tự nhiên trên trang tìm kiếm
-  const eduVerifiedRankExpr = sql<number>`CASE WHEN ${users.isEduVerified} = true THEN 1 ELSE 0 END`;
-  const exactPhrasePattern = `%${escapeSqlLikeToken(normalizedQuery)}%`;
-  const exactPhraseRankExpr = sql<number>`CASE WHEN ${listings.searchText} ILIKE ${exactPhrasePattern} THEN 1 ELSE 0 END`;
 
   const orderClauses =
-    filter.sort === 'price_asc'
-      ? [asc(listings.priceVnd), desc(listings.createdAt), desc(listings.id)]
-      : filter.sort === 'price_desc'
-        ? [desc(listings.priceVnd), desc(listings.createdAt), desc(listings.id)]
-        : queryTokens.length > 0
+    orderShape === 'nearest' && distanceMetersExpr
+      ? [asc(distanceMetersExpr), asc(listings.id)]
+      : orderShape === 'price_asc'
+        ? [asc(listings.priceVnd), desc(listings.createdAt), desc(listings.id)]
+        : orderShape === 'price_desc'
           ? [
-              desc(boostRankExpr),
-              desc(exactPhraseRankExpr),
-              desc(eduVerifiedRankExpr),
+              desc(listings.priceVnd),
               desc(listings.createdAt),
               desc(listings.id),
             ]
-          : [
-              desc(boostRankExpr),
-              desc(eduVerifiedRankExpr),
-              desc(listings.createdAt),
-              desc(listings.id),
-            ];
+          : orderShape === 'newest_query'
+            ? [
+                desc(boostRankExpr),
+                desc(exactPhraseRankExpr),
+                desc(eduVerifiedRankExpr),
+                desc(listings.createdAt),
+                desc(listings.id),
+              ]
+            : [
+                desc(boostRankExpr),
+                desc(eduVerifiedRankExpr),
+                desc(listings.createdAt),
+                desc(listings.id),
+              ];
+
+  const selectDistanceMetersExpr =
+    distanceMetersExpr ?? sql<number | null>`NULL::int`;
 
   const rows = await database
     .select({
@@ -256,6 +605,11 @@ export async function searchListings(
       sellerFullName: users.fullName,
       sellerIsEduVerified: users.isEduVerified,
       sellerTrustScore: users.trustScore,
+      sellerMannerTempCelsius: users.mannerTempCelsius,
+      cursorBoostRank: boostRankExpr,
+      cursorPhraseRank: exactPhraseRankExpr,
+      cursorEduRank: eduVerifiedRankExpr,
+      distanceMeters: selectDistanceMetersExpr,
     })
     .from(listings)
     .innerJoin(users, eq(listings.sellerId, users.id))
@@ -275,8 +629,31 @@ export async function searchListings(
       r.isGiveaway && r.status === 'ACTIVE' && unlockMs > nowMs;
     const unlockDate = isInEarlyAccess ? new Date(unlockMs) : null;
 
+    const {
+      cursorBoostRank: _b,
+      cursorPhraseRank: _p,
+      cursorEduRank: _e,
+      distanceMeters: rawDistanceMeters,
+      sellerMannerTempCelsius: rawMannerTemp,
+      ...publicFields
+    } = r;
+    void _b;
+    void _p;
+    void _e;
+    const parsedTemp = Number(rawMannerTemp);
+    const parsedDistMeters =
+      rawDistanceMeters !== null && rawDistanceMeters !== undefined
+        ? Number(rawDistanceMeters)
+        : null;
+    const distanceKm =
+      parsedDistMeters !== null && Number.isFinite(parsedDistMeters)
+        ? Number((parsedDistMeters / 1000).toFixed(2))
+        : null;
+
     return {
-      ...r,
+      ...publicFields,
+      sellerMannerTempCelsius: Number.isFinite(parsedTemp) ? parsedTemp : 36.5,
+      distanceKm,
       isBoosted: Boolean(r.boostedUntil && r.boostedUntil.getTime() > nowMs),
       earlyAccessEndsAt: unlockDate ? unlockDate.toISOString() : null,
       earlyAccessUnlockTimeVi: unlockDate
@@ -286,9 +663,32 @@ export async function searchListings(
     };
   });
 
-  const last = items[items.length - 1];
+  const lastRow = slice[slice.length - 1];
+  const lastDistanceMeters =
+    lastRow &&
+    lastRow.distanceMeters !== null &&
+    lastRow.distanceMeters !== undefined
+      ? Number(lastRow.distanceMeters)
+      : undefined;
+
   const nextCursor =
-    hasMore && last ? `${last.createdAt.toISOString()}|${last.id}` : null;
+    hasMore && lastRow
+      ? encodeSearchKeysetCursor({
+          v: 1,
+          shape: orderShape,
+          snapIso: snapshotNowIso,
+          boost: Number(lastRow.cursorBoostRank) === 1 ? 1 : 0,
+          phrase: Number(lastRow.cursorPhraseRank) === 1 ? 1 : 0,
+          edu: Number(lastRow.cursorEduRank) === 1 ? 1 : 0,
+          priceVnd: lastRow.priceVnd,
+          distanceMeters:
+            orderShape === 'nearest' && typeof lastDistanceMeters === 'number'
+              ? lastDistanceMeters
+              : undefined,
+          createdAtIso: lastRow.createdAt.toISOString(),
+          id: lastRow.id,
+        })
+      : null;
 
   return {
     items,
@@ -316,6 +716,7 @@ export async function getListingDetailBySlug(
       priceVnd: listings.priceVnd,
       originalPriceVnd: listings.originalPriceVnd,
       isGiveaway: listings.isGiveaway,
+      flashDropStartsAt: listings.flashDropStartsAt,
       isNegotiable: listings.isNegotiable,
       condition: listings.condition,
       status: listings.status,
@@ -327,6 +728,7 @@ export async function getListingDetailBySlug(
       favoritesCount: listings.favoritesCount,
       boostedUntil: listings.boostedUntil,
       createdAt: listings.createdAt,
+      updatedAt: listings.updatedAt,
       categoryId: categories.id,
       categoryName: categories.name,
       categorySlug: categories.slug,
@@ -343,6 +745,7 @@ export async function getListingDetailBySlug(
       sellerAvatarUrl: users.avatarUrl,
       sellerIsEduVerified: users.isEduVerified,
       sellerTrustScore: users.trustScore,
+      sellerMannerTempCelsius: users.mannerTempCelsius,
       sellerCompletedPasses: users.completedPassesCount,
       sellerDateOfBirth: users.dateOfBirth,
     })
@@ -354,10 +757,19 @@ export async function getListingDetailBySlug(
       and(
         eq(listings.slug, slug),
         isNull(listings.deletedAt),
-        isNull(users.deletedAt)
+        isNull(users.deletedAt),
+        eq(users.isBanned, false)
       )
     )
     .limit(1);
 
-  return rows[0] ?? null;
+  const row = rows[0];
+  if (!row) return null;
+  const parsedMannerTemp = Number(row.sellerMannerTempCelsius);
+  return {
+    ...row,
+    sellerMannerTempCelsius: Number.isFinite(parsedMannerTemp)
+      ? parsedMannerTemp
+      : 36.5,
+  };
 }

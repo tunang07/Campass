@@ -7,7 +7,8 @@ import { describe, expect, it } from 'vitest';
 import {
   completeOnboardingForIdentity,
   eraseAccountPiiInDatabase,
-} from '@/actions/auth.actions';
+} from '@/modules/identity';
+import { dispatchPendingOutboxBatch } from '@/modules/outbox';
 import type { AppDatabase } from '@/db';
 import { applyMigrationsToPglite } from '@/db/migrate-runner';
 import * as schema from '@/db/schema';
@@ -140,6 +141,7 @@ describe('Phase 3 DoD — Dynamic Age Gate (Asia/Ho_Chi_Minh), v1: Phone Encrypt
       clearDeletedImageKitAuditForTesting();
       const eraseRes = await eraseAccountPiiInDatabase(validId, testDb);
       expect(eraseRes.deletedImageCount).toBe(1);
+      await dispatchPendingOutboxBatch(testDb);
       expect(getDeletedImageKitFileIdsForTesting()).toContain('ik_file_orphan_001');
 
       const afterErase = (

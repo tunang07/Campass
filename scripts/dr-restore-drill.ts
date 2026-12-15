@@ -10,7 +10,7 @@
  *   DR_TARGET_DIRECT_URL="postgresql://..." \
  *   pnpm run verify:dr-drill
  */
-import { execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,6 +19,96 @@ import postgres from 'postgres';
 
 dotenv.config({ path: '.env.local' });
 dotenv.config();
+
+async function runGpgDecryptViaStdin(params: {
+  gpgFile: string;
+  outputFile: string;
+  passphrase: string;
+}): Promise<void> {
+  const childEnv: NodeJS.ProcessEnv = { ...process.env };
+  delete childEnv.BACKUP_GPG_PASSPHRASE;
+  delete childEnv.DR_TARGET_DIRECT_URL;
+
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(
+      'gpg',
+      [
+        '--batch',
+        '--yes',
+        '--pinentry-mode',
+        'loopback',
+        '--passphrase-fd',
+        '0',
+        '--decrypt',
+        '--output',
+        params.outputFile,
+        params.gpgFile,
+      ],
+      {
+        stdio: ['pipe', 'inherit', 'inherit'],
+        env: childEnv,
+      }
+    );
+
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(`gpg exited with code ${String(code)}`));
+      }
+    });
+
+    child.stdin.on('error', reject);
+    child.stdin.write(params.passphrase, 'utf8');
+    child.stdin.end();
+  });
+}
+
+async function runPgRestoreWithIsolatedEnv(params: {
+  targetUrl: string;
+  dumpFile: string;
+}): Promise<void> {
+  const parsedUrl = new URL(params.targetUrl);
+  const PGPASSWORD = decodeURIComponent(parsedUrl.password);
+  parsedUrl.password = '';
+  const sanitizedTargetUrl = parsedUrl.toString();
+
+  const childEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    PGPASSWORD,
+  };
+  delete childEnv.BACKUP_GPG_PASSPHRASE;
+  delete childEnv.DR_TARGET_DIRECT_URL;
+
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(
+      'pg_restore',
+      [
+        '--clean',
+        '--if-exists',
+        '--no-owner',
+        '--no-privileges',
+        '--dbname',
+        sanitizedTargetUrl,
+        params.dumpFile,
+      ],
+      {
+        stdio: 'inherit',
+        env: childEnv,
+      }
+    );
+
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(`pg_restore exited with code ${String(code)}`));
+      }
+    });
+  });
+}
 
 async function main(): Promise<void> {
   const gpgFile = process.env.BACKUP_GPG_FILE ?? '';
@@ -45,35 +135,17 @@ async function main(): Promise<void> {
 
   try {
     console.log(`[DR Drill] 1. Decrypting GPG AES-256 archive: ${gpgFile}`);
-    execFileSync(
-      'gpg',
-      [
-        '--batch',
-        '--yes',
-        '--passphrase',
-        passphrase,
-        '--decrypt',
-        '--output',
-        tempDump,
-        gpgFile,
-      ],
-      { stdio: 'inherit' }
-    );
+    await runGpgDecryptViaStdin({
+      gpgFile,
+      outputFile: tempDump,
+      passphrase,
+    });
 
     console.log('[DR Drill] 2. Restoring into target PostgreSQL via pg_restore...');
-    execFileSync(
-      'pg_restore',
-      [
-        '--clean',
-        '--if-exists',
-        '--no-owner',
-        '--no-privileges',
-        '--dbname',
-        targetUrl,
-        tempDump,
-      ],
-      { stdio: 'inherit' }
-    );
+    await runPgRestoreWithIsolatedEnv({
+      targetUrl,
+      dumpFile: tempDump,
+    });
 
     console.log('[DR Drill] 3. Verifying restored tables & immutable ledger trigger...');
     const client = postgres(targetUrl, { max: 1, prepare: false });

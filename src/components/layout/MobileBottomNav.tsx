@@ -5,13 +5,16 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Home, PackageOpen, PlusCircle, Search, User } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useSavedItems } from '@/components/shared/SavedItemsContext';
 
 export function MobileBottomNav({
-  isAuthenticated,
+  isAuthenticated: explicitAuthenticated,
 }: {
-  isAuthenticated: boolean;
-}): React.JSX.Element | null {
+  isAuthenticated?: boolean;
+} = {}): React.JSX.Element | null {
   const pathname = usePathname();
+  const { isAuthenticated: contextAuthenticated } = useSavedItems();
+  const isAuthenticated = explicitAuthenticated ?? contextAuthenticated;
 
   // Ẩn MobileBottomNav trên trang chi tiết sản phẩm để nhường đáy cho Sticky Bottom Action Bar
   if (pathname.startsWith('/items/')) {

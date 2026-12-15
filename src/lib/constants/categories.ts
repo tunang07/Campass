@@ -24,7 +24,7 @@ export interface CategoryDefinition {
  * toàn bộ nhãn <= 22 ký tự để không bao giờ bị cắt cụt trên Sidebar Tìm kiếm
  * và hiển thị cân đối dạng lưới 2 cột (5x2 cho 18+, 4x2 cho 16–17) trên Form Đăng tin.
  */
-export const CAMPASS_CATEGORIES: readonly CategoryDefinition[] = [
+export const CAMPASS_CATEGORIES = [
   {
     slug: 'giao-trinh-dai-hoc',
     name: 'Giáo trình ĐH',
@@ -175,7 +175,17 @@ export const CAMPASS_CATEGORIES: readonly CategoryDefinition[] = [
       ringActive: 'ring-slate-500/30 border-slate-500 bg-slate-100',
     },
   },
-] as const;
+] as const satisfies readonly CategoryDefinition[];
+
+export type ValidCategorySlug = (typeof CAMPASS_CATEGORIES)[number]['slug'];
+
+export const VALID_CATEGORY_SLUGS: readonly [
+  ValidCategorySlug,
+  ...ValidCategorySlug[],
+] = [
+  CAMPASS_CATEGORIES[0].slug,
+  ...CAMPASS_CATEGORIES.slice(1).map((cat) => cat.slug),
+];
 
 export const CATEGORY_BY_SLUG: Readonly<Record<string, CategoryDefinition>> =
   Object.fromEntries(CAMPASS_CATEGORIES.map((cat) => [cat.slug, cat]));

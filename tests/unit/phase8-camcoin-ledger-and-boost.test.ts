@@ -10,6 +10,7 @@ import * as schema from '@/db/schema';
 import { DEMO_USERS, seedDatabase } from '@/db/seed';
 import {
   createAppointmentInDatabase,
+  getAppointmentDetailForParticipant,
   transitionAppointmentState,
 } from '@/services/appointment.service';
 import {
@@ -112,7 +113,21 @@ describe('Phase 8 DoD — Immutable CamCoin Ledger Trigger, 5x Concurrent Boost 
       });
       expect(acceptStaked.ok).toBe(true);
       if (!acceptStaked.ok) throw new Error('Expected staked accept');
-      const pin = acceptStaked.data.generatedHandoverPin!;
+      expect('generatedHandoverPin' in acceptStaked.data).toBe(false);
+
+      // Seller CANNOT see PIN, only Buyer (Linh) sees buyerHandoverPinToReadInPerson
+      const buyerDetail = await getAppointmentDetailForParticipant(
+        DEMO_USERS.linhFpt.id,
+        appt1.data.appointmentId,
+        testDb
+      );
+      const sellerDetail = await getAppointmentDetailForParticipant(
+        DEMO_USERS.minhHust.id,
+        appt1.data.appointmentId,
+        testDb
+      );
+      expect(sellerDetail?.buyerHandoverPinToReadInPerson).toBeNull();
+      const pin = buyerDetail?.buyerHandoverPinToReadInPerson ?? '';
       expect(pin).toMatch(/^\d{6}$/);
 
       // Wrong 6-digit PIN is rejected
@@ -122,7 +137,7 @@ describe('Phase 8 DoD — Immutable CamCoin Ledger Trigger, 5x Concurrent Boost 
         transition: 'COMPLETE_PASSED',
         handoverPinInput: '000000',
         database: testDb,
-        now,
+        now: meetupAt,
       });
       expect(wrongPinAttempt.ok).toBe(false);
 
@@ -133,7 +148,7 @@ describe('Phase 8 DoD — Immutable CamCoin Ledger Trigger, 5x Concurrent Boost 
         transition: 'COMPLETE_PASSED',
         handoverPinInput: pin,
         database: testDb,
-        now,
+        now: meetupAt,
       });
       expect(rightPinAttempt.ok).toBe(true);
 
@@ -159,6 +174,7 @@ describe('Phase 8 DoD — Immutable CamCoin Ledger Trigger, 5x Concurrent Boost 
       );
       if (!appt2.ok) throw new Error('Expected appt2');
 
+      const appt2MeetupAt = new Date('2026-12-17T03:00:00.000Z');
       await transitionAppointmentState({
         actorUserId: DEMO_USERS.minhHust.id,
         appointmentId: appt2.data.appointmentId,
@@ -171,7 +187,14 @@ describe('Phase 8 DoD — Immutable CamCoin Ledger Trigger, 5x Concurrent Boost 
         appointmentId: appt2.data.appointmentId,
         transition: 'COMPLETE_PASSED',
         database: testDb,
-        now: new Date('2026-12-16T07:00:00.000Z'),
+        now: appt2MeetupAt,
+      });
+      await transitionAppointmentState({
+        actorUserId: DEMO_USERS.linhFpt.id,
+        appointmentId: appt2.data.appointmentId,
+        transition: 'COMPLETE_PASSED',
+        database: testDb,
+        now: appt2MeetupAt,
       });
 
       const minhAfterSybilAttempt = (

@@ -7,8 +7,6 @@ import { timingSafeEqualStrings } from '@/lib/crypto';
 import { CAMPASS_VERSION, DOMAIN_TOPOLOGY } from '@/lib/domain';
 import { getEnv } from '@/lib/env';
 
-export const dynamic = 'force-dynamic';
-
 let lastPublicDeepProbeAtMs = 0;
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
@@ -64,7 +62,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   return NextResponse.json(
     {
       status: databaseProbe.alive ? 'ok' : 'degraded',
-      service: 'campass-hn-v4',
+      service: 'campass-hn-v5',
       version: CAMPASS_VERSION,
       edition: 'cloudflare-custom-domain',
       legalPositioning: 'NON_COMMERCIAL_COMMUNITY_BULLETIN',
@@ -76,15 +74,15 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       },
       edge: {
         cloudflareProxied: ipResolution.isCloudflareProxied,
+        vercelEdgeVerified: ipResolution.isVercelEdgeVerified,
         clientIpSource: ipResolution.source,
       },
       database: databaseProbe,
       emailMode: env.EMAIL_MODE,
       emailSender: env.BREVO_SENDER_EMAIL,
       featureFlags: {
-        camcoinEconomyEnabled: env.ENABLE_CAMCOIN_ECONOMY,
         wishlistEmailsEnabled: env.ENABLE_WISHLIST_EMAILS,
-        fullHanoiExpansionEnabled: env.ENABLE_FULL_HANOI_EXPANSION,
+        eduOtpUiEnabled: env.ENABLE_EDU_OTP_UI,
       },
       sentryConfigured: Boolean(env.SENTRY_DSN || env.NEXT_PUBLIC_SENTRY_DSN),
       timestamp: new Date().toISOString(),

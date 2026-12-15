@@ -1,0 +1,820 @@
+import 'server-only';
+
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { db, type AppDatabase } from '@/db';
+import {
+  hanoiLandmarks,
+  listings,
+  mediaAssets,
+  meetupAppointments,
+  outboxEvents,
+  priceOffers,
+  reviews,
+  users,
+  wantedPitches,
+  wantedRequests,
+} from '@/db/schema';
+import { HANOI_DISTRICTS } from '@/lib/constants/hanoi';
+import {
+  buildAppointmentReminderEmailHtml,
+  buildNewChatInquiryEmailHtml,
+  sendTransactionalEmail,
+} from '@/lib/email';
+import { getEnv } from '@/lib/env';
+import { releaseExpiredGiveawayHoldInDb } from '@/modules/catalog';
+import {
+  defaultMediaStorageAdapter,
+  type MediaStorageAdapter,
+} from '@/modules/media';
+import {
+  routeUserNotification,
+  type TelegramMessageSender,
+} from '@/modules/notifications';
+import {
+  claimPendingOutboxBatch,
+  computeOutboxBackoffSeconds,
+  OUTBOX_DEFAULT_BATCH_LIMIT,
+  OUTBOX_TOPICS,
+  type ClaimedOutboxEvent,
+} from '@/modules/outbox/service';
+import { deleteImageKitFiles } from '@/services/imagekit.service';
+import {
+  notifyMatchingWishlistsForNewListing,
+  WISHLIST_MATCH_BATCH_LIMIT,
+} from '@/services/wishlist.service';
+
+export const OUTBOX_EXTERNAL_FETCH_TIMEOUT_MS = 3500;
+const MAX_ERROR_LENGTH = 500;
+
+export interface OutboxHandlerContext {
+  db: AppDatabase;
+  event: ClaimedOutboxEvent;
+  signal: AbortSignal;
+}
+
+export type OutboxTopicHandler = (ctx: OutboxHandlerContext) => Promise<void>;
+
+export interface DispatchOutboxBatchOptions {
+  limit?: number;
+  handlers?: Partial<Record<string, OutboxTopicHandler>>;
+  emailSender?: typeof sendTransactionalEmail;
+  telegramSender?: TelegramMessageSender;
+  storageAdapter?: MediaStorageAdapter;
+  now?: Date;
+}
+
+export interface DispatchOutboxBatchStats {
+  claimed: number;
+  processed: number;
+  retried: number;
+  deadLettered: number;
+}
+
+const listingPublishedWishlistPayloadSchema = z.object({
+  listingId: z.string().uuid(),
+  slug: z.string().min(1),
+  sellerId: z.string().uuid(),
+  title: z.string().min(1),
+  searchText: z.string(),
+  priceVnd: z.number().int().min(0),
+  isGiveaway: z.boolean(),
+  hanoiDistrict: z.enum(HANOI_DISTRICTS),
+});
+
+const appointmentReminderPayloadSchema = z.object({
+  appointmentId: z.string().uuid(),
+});
+
+const appointmentNotifyPayloadSchema = z.object({
+  appointmentId: z.string().uuid(),
+  eventType: z.enum(['CREATED', 'CONFIRMED_RESERVED', 'CANCELLED_EARLY']),
+});
+
+const mediaStoragePurgePayloadSchema = z
+  .object({
+    assetId: z.string().uuid().optional(),
+    storageKey: z.string().min(1).optional(),
+    legacyFileIds: z.array(z.string().min(1)).optional(),
+  })
+  .refine(
+    (p) =>
+      Boolean(
+        p.assetId ||
+          p.storageKey ||
+          (p.legacyFileIds && p.legacyFileIds.length > 0)
+      ),
+    'MEDIA_STORAGE_PURGE payload thiếu assetId, storageKey hoặc legacyFileIds.'
+  );
+
+const priceOfferReceivedPayloadSchema = z.object({
+  offerId: z.string().uuid(),
+  listingId: z.string().uuid(),
+  buyerId: z.string().uuid(),
+  sellerId: z.string().uuid(),
+  offeredPriceVnd: z.number().int().positive(),
+  discountPercent: z.union([z.literal(5), z.literal(10), z.literal(15)]),
+});
+
+const reviewBlindWindowPublishPayloadSchema = z.object({
+  appointmentId: z.string().uuid(),
+});
+
+const wantedPitchReceivedPayloadSchema = z.object({
+  pitchId: z.string().uuid(),
+  wantedRequestId: z.string().uuid(),
+  buyerId: z.string().uuid(),
+  sellerId: z.string().uuid(),
+  listingId: z.string().uuid(),
+  listingTitle: z.string().min(1),
+  listingPriceVnd: z.number().int().min(0),
+});
+
+const newChatMessageNotifyPayloadSchema = z.object({
+  messageId: z.string().uuid(),
+  conversationId: z.string().uuid(),
+  listingId: z.string().uuid(),
+  senderId: z.string().uuid(),
+  recipientId: z.string().uuid(),
+  messagePreview: z.string().min(1).max(300),
+});
+
+const giveawayHoldExpireCheckPayloadSchema = z.object({
+  claimId: z.string().uuid(),
+  listingId: z.string().uuid(),
+});
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatVietnamDateTime(date: Date): string {
+  return new Intl.DateTimeFormat('vi-VN', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    dateStyle: 'short',
+    timeStyle: 'short',
+  }).format(date);
+}
+
+function formatErrorMessage(err: unknown): string {
+  if (err instanceof Error) {
+    return err.message.slice(0, MAX_ERROR_LENGTH);
+  }
+  return String(err).slice(0, MAX_ERROR_LENGTH);
+}
+
+function buildAppointmentNotifyEmailHtml(params: {
+  recipientName: string;
+  eventType: 'CREATED' | 'CONFIRMED_RESERVED' | 'CANCELLED_EARLY';
+  listingTitle: string;
+  landmarkName: string;
+  scheduledAtText: string;
+  appointmentCode: string;
+}): string {
+  const safeRecipient = escapeHtml(params.recipientName);
+  const safeTitle = escapeHtml(params.listingTitle);
+  const safeLandmark = escapeHtml(params.landmarkName);
+  const safeScheduledAt = escapeHtml(params.scheduledAtText);
+  const safeCode = escapeHtml(params.appointmentCode);
+
+  const headline =
+    params.eventType === 'CONFIRMED_RESERVED'
+      ? `Lịch hẹn #${safeCode} đã được xác nhận giữ chỗ`
+      : params.eventType === 'CANCELLED_EARLY'
+        ? `Lịch hẹn #${safeCode} đã được hủy sớm`
+        : `Bạn có yêu cầu hẹn xem đồ mới #${safeCode}`;
+
+  return `
+    <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
+      <h2 style="color:#065f46;margin:0 0 12px;">${headline}</h2>
+      <p>Chào <strong>${safeRecipient}</strong>,</p>
+      <p>Thông tin lịch hẹn cho món đồ <strong>${safeTitle}</strong>:</p>
+      <ul>
+        <li><strong>Điểm hẹn an toàn:</strong> ${safeLandmark}</li>
+        <li><strong>Thời gian:</strong> ${safeScheduledAt}</li>
+      </ul>
+    </div>
+  `.trim();
+}
+
+export function createDefaultOutboxHandlers(deps?: {
+  emailSender?: typeof sendTransactionalEmail;
+  telegramSender?: TelegramMessageSender;
+  storageAdapter?: MediaStorageAdapter;
+  now?: Date;
+}): Record<string, OutboxTopicHandler> {
+  const emailSender = deps?.emailSender ?? sendTransactionalEmail;
+  const telegramSender = deps?.telegramSender;
+  const storageAdapter = deps?.storageAdapter ?? defaultMediaStorageAdapter;
+  const referenceNow = deps?.now;
+
+  return {
+    [OUTBOX_TOPICS.LISTING_PUBLISHED_MATCH_WISHLIST]: async ({
+      db: database,
+      event,
+    }) => {
+      const payload = listingPublishedWishlistPayloadSchema.parse(
+        event.payload
+      );
+
+      // Kiểm tra lại tin vẫn còn ACTIVE trước khi gửi thông báo Wishlist
+      const currentRows = await database
+        .select({
+          id: listings.id,
+          status: listings.status,
+          deletedAt: listings.deletedAt,
+        })
+        .from(listings)
+        .where(eq(listings.id, payload.listingId))
+        .limit(1);
+
+      const currentListing = currentRows[0];
+      if (
+        !currentListing ||
+        currentListing.deletedAt !== null ||
+        currentListing.status !== 'ACTIVE'
+      ) {
+        return;
+      }
+
+      await notifyMatchingWishlistsForNewListing(payload, database, {
+        limit: WISHLIST_MATCH_BATCH_LIMIT,
+        emailSender,
+      });
+    },
+
+    [OUTBOX_TOPICS.APPOINTMENT_REMINDER_2H]: async ({
+      db: database,
+      event,
+      signal,
+    }) => {
+      const { appointmentId } = appointmentReminderPayloadSchema.parse(
+        event.payload
+      );
+
+      // Bắt buộc kiểm tra lại trạng thái mới nhất trong DB tại thời điểm dispatch
+      const apptRows = await database
+        .select({
+          id: meetupAppointments.id,
+          appointmentCode: meetupAppointments.appointmentCode,
+          status: meetupAppointments.status,
+          buyerId: meetupAppointments.buyerId,
+          sellerId: meetupAppointments.sellerId,
+          meetupScheduledAt: meetupAppointments.meetupScheduledAt,
+          listingTitle: listings.title,
+          landmarkName: hanoiLandmarks.name,
+        })
+        .from(meetupAppointments)
+        .innerJoin(listings, eq(meetupAppointments.listingId, listings.id))
+        .innerJoin(
+          hanoiLandmarks,
+          eq(meetupAppointments.meetupLandmarkId, hanoiLandmarks.id)
+        )
+        .where(eq(meetupAppointments.id, appointmentId))
+        .limit(1);
+
+      const appt = apptRows[0];
+      if (!appt || appt.status !== 'CONFIRMED_RESERVED') {
+        // Lịch hẹn đã hủy/hoàn tất -> bỏ qua nhẹ nhàng và đánh dấu PROCESSED
+        return;
+      }
+
+      const partyRows = await database
+        .select({
+          id: users.id,
+          email: users.email,
+          fullName: users.fullName,
+          isBanned: users.isBanned,
+          deletedAt: users.deletedAt,
+        })
+        .from(users)
+        .where(
+          and(
+            inArray(users.id, [appt.buyerId, appt.sellerId]),
+            isNull(users.deletedAt),
+            eq(users.isBanned, false)
+          )
+        );
+
+      const scheduledAtText = formatVietnamDateTime(appt.meetupScheduledAt);
+
+      for (const recipient of partyRows) {
+        await routeUserNotification(
+          {
+            recipientUserId: recipient.id,
+            topic: OUTBOX_TOPICS.APPOINTMENT_REMINDER_2H,
+            telegramText: `[CamPass] Nhắc lịch hẹn #${appt.appointmentCode} sau 2 giờ:\n• Món đồ: ${appt.listingTitle}\n• Điểm hẹn: ${appt.landmarkName}\n• Thời gian: ${scheduledAtText}\nLưu ý: Không chuyển khoản cọc trước khi gặp mặt.`,
+            email: {
+              to: recipient.email,
+              tag: 'APPOINTMENT_REMINDER',
+              subject: `[CamPass] Nhắc lịch hẹn xem đồ sau 2 giờ — #${appt.appointmentCode}`,
+              html: buildAppointmentReminderEmailHtml({
+                recipientName: recipient.fullName,
+                listingTitle: appt.listingTitle,
+                landmarkName: appt.landmarkName,
+                scheduledAtText,
+                appointmentCode: appt.appointmentCode,
+              }),
+            },
+          },
+          {
+            database,
+            emailSender,
+            telegramSender,
+            signal,
+            now: referenceNow,
+          }
+        );
+      }
+    },
+
+    [OUTBOX_TOPICS.APPOINTMENT_NOTIFY]: async ({ db: database, event }) => {
+      const { appointmentId, eventType } = appointmentNotifyPayloadSchema.parse(
+        event.payload
+      );
+
+      const apptRows = await database
+        .select({
+          id: meetupAppointments.id,
+          appointmentCode: meetupAppointments.appointmentCode,
+          status: meetupAppointments.status,
+          buyerId: meetupAppointments.buyerId,
+          sellerId: meetupAppointments.sellerId,
+          meetupScheduledAt: meetupAppointments.meetupScheduledAt,
+          listingTitle: listings.title,
+          landmarkName: hanoiLandmarks.name,
+        })
+        .from(meetupAppointments)
+        .innerJoin(listings, eq(meetupAppointments.listingId, listings.id))
+        .innerJoin(
+          hanoiLandmarks,
+          eq(meetupAppointments.meetupLandmarkId, hanoiLandmarks.id)
+        )
+        .where(eq(meetupAppointments.id, appointmentId))
+        .limit(1);
+
+      const appt = apptRows[0];
+      if (!appt) {
+        return;
+      }
+
+      // Chống gửi thông báo lỗi thời nếu trạng thái lịch hẹn đã thay đổi
+      if (
+        (eventType === 'CONFIRMED_RESERVED' &&
+          appt.status !== 'CONFIRMED_RESERVED') ||
+        (eventType === 'CREATED' && appt.status !== 'PENDING_ACCEPT')
+      ) {
+        return;
+      }
+
+      const targetUserIds =
+        eventType === 'CREATED'
+          ? [appt.sellerId]
+          : eventType === 'CONFIRMED_RESERVED'
+            ? [appt.buyerId]
+            : [appt.buyerId, appt.sellerId];
+
+      const recipients = await database
+        .select({
+          id: users.id,
+          email: users.email,
+          fullName: users.fullName,
+        })
+        .from(users)
+        .where(
+          and(
+            inArray(users.id, targetUserIds),
+            isNull(users.deletedAt),
+            eq(users.isBanned, false)
+          )
+        );
+
+      const scheduledAtText = formatVietnamDateTime(appt.meetupScheduledAt);
+
+      for (const recipient of recipients) {
+        await emailSender(
+          {
+            to: recipient.email,
+            tag: 'APPOINTMENT_REMINDER',
+            subject: `[CamPass] Cập nhật lịch hẹn #${appt.appointmentCode}`,
+            html: buildAppointmentNotifyEmailHtml({
+              recipientName: recipient.fullName,
+              eventType,
+              listingTitle: appt.listingTitle,
+              landmarkName: appt.landmarkName,
+              scheduledAtText,
+              appointmentCode: appt.appointmentCode,
+            }),
+          },
+          { database, maxAttempts: 1 }
+        );
+      }
+    },
+
+    [OUTBOX_TOPICS.MEDIA_STORAGE_PURGE]: async ({ db: database, event }) => {
+      const payload = mediaStoragePurgePayloadSchema.parse(event.payload);
+
+      if (payload.assetId) {
+        const rows = await database
+          .select({
+            id: mediaAssets.id,
+            storageKey: mediaAssets.storageKey,
+            status: mediaAssets.status,
+          })
+          .from(mediaAssets)
+          .where(eq(mediaAssets.id, payload.assetId))
+          .limit(1);
+
+        const asset = rows[0];
+        if (!asset || asset.status === 'DELETED' || asset.status === 'ATTACHED') {
+          return;
+        }
+
+        await storageAdapter.deleteByStorageKeys([asset.storageKey]);
+
+        await database
+          .update(mediaAssets)
+          .set({
+            status: 'DELETED',
+            deletedAt: sql`NOW()`,
+          })
+          .where(
+            and(
+              eq(mediaAssets.id, asset.id),
+              inArray(mediaAssets.status, ['PENDING_DELETE', 'STAGED'])
+            )
+          );
+        return;
+      }
+
+      if (payload.storageKey) {
+        await storageAdapter.deleteByStorageKeys([payload.storageKey]);
+        await database
+          .update(mediaAssets)
+          .set({
+            status: 'DELETED',
+            deletedAt: sql`NOW()`,
+          })
+          .where(
+            and(
+              eq(mediaAssets.storageKey, payload.storageKey),
+              inArray(mediaAssets.status, ['PENDING_DELETE', 'STAGED'])
+            )
+          );
+        return;
+      }
+
+      if (payload.legacyFileIds && payload.legacyFileIds.length > 0) {
+        await deleteImageKitFiles(payload.legacyFileIds);
+      }
+    },
+
+    [OUTBOX_TOPICS.PRICE_OFFER_RECEIVED]: async ({
+      db: database,
+      event,
+      signal,
+    }) => {
+      const payload = priceOfferReceivedPayloadSchema.parse(event.payload);
+
+      const offerRows = await database
+        .select({
+          id: priceOffers.id,
+          status: priceOffers.status,
+          sellerId: priceOffers.sellerId,
+          listingTitle: listings.title,
+          sellerEmail: users.email,
+          sellerFullName: users.fullName,
+          sellerIsBanned: users.isBanned,
+          sellerDeletedAt: users.deletedAt,
+        })
+        .from(priceOffers)
+        .innerJoin(listings, eq(priceOffers.listingId, listings.id))
+        .innerJoin(users, eq(priceOffers.sellerId, users.id))
+        .where(eq(priceOffers.id, payload.offerId))
+        .limit(1);
+
+      const row = offerRows[0];
+      if (
+        !row ||
+        row.status !== 'PENDING' ||
+        row.sellerIsBanned ||
+        row.sellerDeletedAt !== null
+      ) {
+        return;
+      }
+
+      const formattedOffer = `${new Intl.NumberFormat('vi-VN').format(payload.offeredPriceVnd)}đ`;
+      await routeUserNotification(
+        {
+          recipientUserId: row.sellerId,
+          topic: OUTBOX_TOPICS.PRICE_OFFER_RECEIVED,
+          telegramText: `[CamPass] Đề nghị trả giá mới (-${payload.discountPercent}%):\n• Món: ${row.listingTitle}\n• Giá đề xuất: ${formattedOffer}\nMở CamPass để Đồng ý hoặc Từ chối 1 chạm!`,
+          email: {
+            to: row.sellerEmail,
+            tag: 'NEW_CHAT_INQUIRY',
+            subject: `[CamPass] Có đề nghị trả giá văn minh -${payload.discountPercent}% (${formattedOffer})`,
+            html: `
+            <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
+              <h2 style="color:#065f46;margin:0 0 12px;">Đề nghị trả giá mới (-${payload.discountPercent}%)</h2>
+              <p>Chào <strong>${escapeHtml(row.sellerFullName)}</strong>,</p>
+              <p>Một thành viên vừa gửi đề nghị mức giá <strong>${escapeHtml(formattedOffer)}</strong> cho món <strong>${escapeHtml(row.listingTitle)}</strong>.</p>
+              <p>Mở CamPass để Đồng ý hoặc Từ chối 1 chạm ngay!</p>
+            </div>
+          `.trim(),
+          },
+        },
+        {
+          database,
+          emailSender,
+          telegramSender,
+          signal,
+          now: referenceNow,
+        }
+      );
+    },
+
+    [OUTBOX_TOPICS.REVIEW_BLIND_WINDOW_PUBLISH]: async ({
+      db: database,
+      event,
+    }) => {
+      const { appointmentId } = reviewBlindWindowPublishPayloadSchema.parse(
+        event.payload
+      );
+
+      await database
+        .update(reviews)
+        .set({
+          publishedAt: sql`NOW()`,
+        })
+        .where(
+          and(
+            eq(reviews.appointmentId, appointmentId),
+            isNull(reviews.publishedAt)
+          )
+        );
+    },
+
+    [OUTBOX_TOPICS.WANTED_PITCH_RECEIVED]: async ({
+      db: database,
+      event,
+      signal,
+    }) => {
+      const payload = wantedPitchReceivedPayloadSchema.parse(event.payload);
+
+      const rows = await database
+        .select({
+          pitchId: wantedPitches.id,
+          buyerId: wantedRequests.buyerId,
+          requestStatus: wantedRequests.status,
+          requestTitle: wantedRequests.title,
+          buyerEmail: users.email,
+          buyerFullName: users.fullName,
+          buyerIsBanned: users.isBanned,
+          buyerDeletedAt: users.deletedAt,
+        })
+        .from(wantedPitches)
+        .innerJoin(
+          wantedRequests,
+          eq(wantedPitches.wantedRequestId, wantedRequests.id)
+        )
+        .innerJoin(users, eq(wantedRequests.buyerId, users.id))
+        .where(eq(wantedPitches.id, payload.pitchId))
+        .limit(1);
+
+      const row = rows[0];
+      if (
+        !row ||
+        row.requestStatus !== 'OPEN' ||
+        row.buyerIsBanned ||
+        row.buyerDeletedAt !== null
+      ) {
+        return;
+      }
+
+      const formattedPrice =
+        payload.listingPriceVnd === 0
+          ? '0đ (Tặng miễn phí)'
+          : `${new Intl.NumberFormat('vi-VN').format(payload.listingPriceVnd)}đ`;
+
+      await routeUserNotification(
+        {
+          recipientUserId: row.buyerId,
+          topic: OUTBOX_TOPICS.WANTED_PITCH_RECEIVED,
+          telegramText: `[CamPass] Có bạn chào món cho yêu cầu "${row.requestTitle}":\n• Món: ${payload.listingTitle}\n• Giá: ${formattedPrice}\nMở mục Cần tìm trên CamPass để xem và chốt lịch hẹn!`,
+          email: {
+            to: row.buyerEmail,
+            tag: 'WISHLIST_MATCH',
+            subject: `[CamPass] Có bạn chào món cho yêu cầu "${row.requestTitle}"`,
+            html: `
+            <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
+              <h2 style="color:#065f46;margin:0 0 12px;">Có sinh viên vừa chào món khớp yêu cầu của bạn!</h2>
+              <p>Chào <strong>${escapeHtml(row.buyerFullName)}</strong>,</p>
+              <p>Yêu cầu cần tìm <strong>${escapeHtml(row.requestTitle)}</strong> vừa nhận được 1 lượt chào món:</p>
+              <ul>
+                <li><strong>Món đồ:</strong> ${escapeHtml(payload.listingTitle)}</li>
+                <li><strong>Giá tham khảo:</strong> ${escapeHtml(formattedPrice)}</li>
+              </ul>
+              <p>Mở mục Cần tìm trên CamPass để xem chi tiết và hẹn gặp tại điểm an toàn.</p>
+            </div>
+          `.trim(),
+          },
+        },
+        {
+          database,
+          emailSender,
+          telegramSender,
+          signal,
+          now: referenceNow,
+        }
+      );
+    },
+
+    [OUTBOX_TOPICS.NEW_CHAT_MESSAGE_NOTIFY]: async ({
+      db: database,
+      event,
+      signal,
+    }) => {
+      const payload = newChatMessageNotifyPayloadSchema.parse(event.payload);
+
+      const [recipientRows, senderRows, listingRows] = await Promise.all([
+        database
+          .select({
+            id: users.id,
+            email: users.email,
+            fullName: users.fullName,
+            isBanned: users.isBanned,
+            deletedAt: users.deletedAt,
+          })
+          .from(users)
+          .where(eq(users.id, payload.recipientId))
+          .limit(1),
+        database
+          .select({
+            fullName: users.fullName,
+          })
+          .from(users)
+          .where(eq(users.id, payload.senderId))
+          .limit(1),
+        database
+          .select({
+            title: listings.title,
+          })
+          .from(listings)
+          .where(eq(listings.id, payload.listingId))
+          .limit(1),
+      ]);
+
+      const recipient = recipientRows[0];
+      const sender = senderRows[0];
+      const listing = listingRows[0];
+
+      if (
+        !recipient ||
+        recipient.isBanned ||
+        recipient.deletedAt !== null ||
+        !sender ||
+        !listing
+      ) {
+        return;
+      }
+
+      const env = getEnv();
+      const conversationUrl = `${env.NEXT_PUBLIC_APP_URL}/messages?conversationId=${payload.conversationId}`;
+      const preview = payload.messagePreview.slice(0, 180);
+
+      await routeUserNotification(
+        {
+          recipientUserId: recipient.id,
+          topic: OUTBOX_TOPICS.NEW_CHAT_MESSAGE_NOTIFY,
+          telegramText: `[CamPass] ${sender.fullName} vừa nhắn hỏi về "${listing.title}":\n"${preview}"\nTrả lời ngay: ${conversationUrl}`,
+          email: {
+            to: recipient.email,
+            tag: 'NEW_CHAT_INQUIRY',
+            subject: `[CamPass] ${sender.fullName} vừa nhắn hỏi về "${listing.title}"`,
+            html: buildNewChatInquiryEmailHtml({
+              recipientName: recipient.fullName,
+              senderName: sender.fullName,
+              listingTitle: listing.title,
+              messagePreview: preview,
+              conversationUrl,
+            }),
+          },
+        },
+        {
+          database,
+          emailSender,
+          telegramSender,
+          signal,
+          now: referenceNow,
+        }
+      );
+    },
+
+    [OUTBOX_TOPICS.GIVEAWAY_HOLD_EXPIRE_CHECK]: async ({
+      db: database,
+      event,
+    }) => {
+      const payload = giveawayHoldExpireCheckPayloadSchema.parse(event.payload);
+      await releaseExpiredGiveawayHoldInDb(database, {
+        claimId: payload.claimId,
+        listingId: payload.listingId,
+        now: referenceNow,
+      });
+    },
+  };
+}
+
+/**
+ * Dispatcher xử lý lô Outbox ngoài DB Transaction:
+ * 1. Claim <= 50 sự kiện bằng `claimPendingOutboxBatch` (đã đóng Transaction).
+ * 2. Gọi từng handler tương ứng (mỗi HTTP call ngoài gắn `AbortSignal.timeout(3500)`).
+ * 3. Thành công -> `PROCESSED` + `processed_at = NOW()`.
+ * 4. Thất bại -> Backoff lũy tiến `15s -> 60s -> 240s -> 960s -> 3840s`, vượt `max_attempts` -> `DEAD_LETTER`.
+ */
+export async function dispatchPendingOutboxBatch(
+  database: AppDatabase = db,
+  options?: DispatchOutboxBatchOptions
+): Promise<DispatchOutboxBatchStats> {
+  const limit = options?.limit ?? OUTBOX_DEFAULT_BATCH_LIMIT;
+  const claimedEvents = await claimPendingOutboxBatch(database, limit);
+
+  const stats: DispatchOutboxBatchStats = {
+    claimed: claimedEvents.length,
+    processed: 0,
+    retried: 0,
+    deadLettered: 0,
+  };
+
+  if (claimedEvents.length === 0) {
+    return stats;
+  }
+
+  const defaultHandlers = createDefaultOutboxHandlers({
+    emailSender: options?.emailSender,
+    telegramSender: options?.telegramSender,
+    storageAdapter: options?.storageAdapter,
+    now: options?.now,
+  });
+
+  const mergedHandlers: Record<string, OutboxTopicHandler | undefined> = {
+    ...defaultHandlers,
+    ...(options?.handlers ?? {}),
+  };
+
+  for (const event of claimedEvents) {
+    const handler = mergedHandlers[event.topic];
+
+    try {
+      if (!handler) {
+        throw new Error(`No outbox handler registered for topic "${event.topic}"`);
+      }
+
+      const signal = AbortSignal.timeout(OUTBOX_EXTERNAL_FETCH_TIMEOUT_MS);
+      await handler({ db: database, event, signal });
+
+      await database
+        .update(outboxEvents)
+        .set({
+          status: 'PROCESSED',
+          processedAt: sql`NOW()`,
+          lastError: null,
+        })
+        .where(eq(outboxEvents.id, event.id));
+
+      stats.processed += 1;
+    } catch (error) {
+      const errorMessage = formatErrorMessage(error);
+
+      if (event.attempts >= event.maxAttempts) {
+        await database
+          .update(outboxEvents)
+          .set({
+            status: 'DEAD_LETTER',
+            lastError: errorMessage,
+          })
+          .where(eq(outboxEvents.id, event.id));
+
+        stats.deadLettered += 1;
+      } else {
+        const backoffSeconds = computeOutboxBackoffSeconds(event.attempts);
+        await database
+          .update(outboxEvents)
+          .set({
+            status: 'PENDING',
+            lastError: errorMessage,
+            nextRetryAt: sql`NOW() + make_interval(secs => ${backoffSeconds})`,
+          })
+          .where(eq(outboxEvents.id, event.id));
+
+        stats.retried += 1;
+      }
+    }
+  }
+
+  return stats;
+}

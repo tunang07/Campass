@@ -13,6 +13,7 @@ import {
 } from '@/lib/utils';
 import type { ListingCardDto } from '@/services/search.service';
 import { FavoriteHeartButton } from '@/components/listings/FavoriteHeartButton';
+import { MannerTempBadge } from '@/components/shared/MannerTempBadge';
 import {
   Tooltip,
   TooltipContent,
@@ -127,26 +128,35 @@ export function ListingCard({
         <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
           <div className="flex min-w-0 items-center gap-1">
             <span className="truncate">{shortLandmark}</span>
-            {postedLabel ? (
+            {typeof item.distanceKm === 'number' ? (
+              <span className="shrink-0 font-semibold text-[#047857] tabular-nums">
+                • {item.distanceKm < 1 ? `${Math.round(item.distanceKm * 1000)}m` : `${item.distanceKm.toFixed(1)}km`}
+              </span>
+            ) : postedLabel ? (
               <span className="shrink-0">• {postedLabel}</span>
             ) : null}
           </div>
 
-          {item.sellerIsEduVerified ? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span
-                  aria-label="Người đăng đã xác thực email sinh viên .edu.vn"
-                  className="inline-flex shrink-0 items-center text-[#047857]"
-                >
-                  <ShieldCheck className="h-3.5 w-3.5" strokeWidth={2.1} />
-                </span>
-              </TooltipTrigger>
-              <TooltipContent side="top">
-                Người đăng đã xác thực email sinh viên .edu.vn
-              </TooltipContent>
-            </Tooltip>
-          ) : null}
+          <div className="flex shrink-0 items-center gap-1.5">
+            {item.sellerMannerTempCelsius !== undefined ? (
+              <MannerTempBadge celsius={item.sellerMannerTempCelsius} size="xs" />
+            ) : null}
+            {item.sellerIsEduVerified ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span
+                    aria-label="Người đăng đã xác thực email sinh viên .edu.vn"
+                    className="inline-flex shrink-0 items-center text-[#047857]"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" strokeWidth={2.1} />
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  Người đăng đã xác thực email sinh viên .edu.vn
+                </TooltipContent>
+              </Tooltip>
+            ) : null}
+          </div>
         </div>
       </div>
     </>

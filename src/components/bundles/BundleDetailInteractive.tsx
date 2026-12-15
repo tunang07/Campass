@@ -11,12 +11,11 @@ import {
   CheckCircle2,
   Copy,
   Download,
-  Image as ImageIcon,
+  Link2,
   MapPin,
   MessageSquare,
   PackageOpen,
   RotateCcw,
-  Share2,
   Sparkles,
 } from 'lucide-react';
 import { toggleBundleItemPassedAction } from '@/actions/bundle.actions';
@@ -62,6 +61,7 @@ export function BundleDetailInteractive({
     description: string;
     moveOutDeadlineIso: string;
     bundleDiscountNote: string | null;
+    updatedAtMs?: number;
   };
   seller: {
     username: string;
@@ -83,6 +83,10 @@ export function BundleDetailInteractive({
   const [items, setItems] = useState<BundleItemView[]>(initialItems);
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
   const [copiedCaption, setCopiedCaption] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [versionStamp, setVersionStamp] = useState<number>(
+    () => bundle.updatedAtMs ?? Date.now()
+  );
   const [pendingItemId, setPendingItemId] = useState<string | null>(null);
   const [, startTransition] = useTransition();
 
@@ -120,40 +124,62 @@ export function BundleDetailInteractive({
 
   const firstActiveItem = activeItems[0] ?? items[0] ?? null;
 
-  const buildShareCaption = (): string => {
-    const shareUrl =
-      typeof window !== 'undefined'
-        ? `${window.location.origin}/bundles/${bundle.slug}`
-        : `/bundles/${bundle.slug}`;
-
-    const lines = activeItems.map(
-      (it, idx) =>
-        `${idx + 1}. ${it.title} — ${formatReferencePriceVnd(it.priceVnd, it.isGiveaway)}`
-    );
+  const buildCleanShareCaption = (): string => {
+    const lines = items.map((it, idx) => {
+      const num = `#${String(idx + 1).padStart(2, '0')}`;
+      const priceStr = formatReferencePriceVnd(it.priceVnd, it.isGiveaway);
+      const cleanTitle = stripGiveawayTitlePrefix(it.title);
+      if (it.status === 'PASSED') {
+        return `${num} [ĐÃ PASS] ${cleanTitle} — ${priceStr}`;
+      }
+      if (it.status === 'RESERVED') {
+        return `${num} [ĐANG GIỮ HẸN] ${cleanTitle} — ${priceStr}`;
+      }
+      return `${num} ${cleanTitle} — ${priceStr}`;
+    });
 
     const parts = [
       `🔥 ${bundle.title}`,
-      `📍 Điểm hẹn an toàn: ${location.landmarkShortName} (${location.districtLabel})`,
-      `✅ Hiện còn ${remainingActiveCount}/${totalCount} món (cập nhật tự động khi pass xong):`,
+      `📍 Khu vực: ${location.landmarkShortName} (${location.districtLabel})`,
+      `✅ Hiện còn ${remainingActiveCount}/${totalCount} món:`,
       ...lines,
       bundle.bundleDiscountNote ? `🎁 ${bundle.bundleDiscountNote}` : '',
-      `Xem ảnh thật và hẹn xem trực tiếp tại: ${shareUrl}`,
+      'Mình để link cập nhật món còn/hết real-time dưới bình luận nhé!',
     ].filter(Boolean);
 
     return parts.join('\n');
   };
 
-  const handleShareBundle = async () => {
-    const caption = buildShareCaption();
+  const handleCopyCleanCaption = async () => {
+    const caption = buildCleanShareCaption();
     try {
       await navigator.clipboard.writeText(caption);
       setCopiedCaption(true);
       toast.success(
-        'Đã sao chép mẫu bài viết kèm danh sách món còn lại! Chỉ cần Dán (Paste) vào nhóm Facebook / Zalo.'
+        'Đã sao chép Caption sạch (không dính link)! Dán thẳng lên Facebook không lo bóp reach.'
       );
       window.setTimeout(() => setCopiedCaption(false), 3000);
     } catch {
-      toast.info('Không thể tự động sao chép — bạn hãy copy đường dẫn trên thanh địa chỉ.');
+      toast.info(
+        'Trình duyệt chặn tự động sao chép — bạn hãy thử lại hoặc copy thủ công.'
+      );
+    }
+  };
+
+  const handleCopyCommentLink = async () => {
+    const shareUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}/bundles/${bundle.slug}?v=${versionStamp}`
+        : `/bundles/${bundle.slug}?v=${versionStamp}`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedLink(true);
+      toast.success(
+        'Đã sao chép Link real-time! Dán dưới bình luận Facebook hoặc gửi qua Zalo.'
+      );
+      window.setTimeout(() => setCopiedLink(false), 3000);
+    } catch {
+      toast.info('Không thể tự động sao chép — bạn hãy copy link trên thanh địa chỉ.');
     }
   };
 
@@ -188,6 +214,7 @@ export function BundleDetailInteractive({
         return;
       }
 
+      setVersionStamp(Date.now());
       if (markAsPassed) {
         toast.success(`Đã gạch ngang "${item.title.slice(0, 36)}" khỏi danh sách còn hàng`, {
           action: {
@@ -310,43 +337,52 @@ export function BundleDetailInteractive({
             </Link>
 
             <div className="flex flex-wrap gap-2">
+              <Button asChild variant="outline" className="flex-1 sm:flex-none">
+                <a
+                  href={`/api/og/bundle-poster/${bundle.slug}?v=${versionStamp}&download=1`}
+                  download={`campass-${bundle.slug}.png`}
+                >
+                  <Download className="h-4 w-4 text-[#047857]" />
+                  Tải ảnh Poster 4:5 đăng Facebook
+                </a>
+              </Button>
+
               <Button
                 type="button"
                 variant="outline"
-                onClick={handleShareBundle}
+                onClick={handleCopyCleanCaption}
                 className="flex-1 sm:flex-none"
               >
                 {copiedCaption ? (
                   <>
                     <Check className="h-4 w-4 text-[#047857]" />
-                    Đã copy bài đăng!
+                    Đã copy Caption sạch!
                   </>
                 ) : (
                   <>
-                    <Share2 className="h-4 w-4 text-[#047857]" />
-                    Copy bài dán Facebook / Zalo
+                    <Copy className="h-4 w-4 text-[#047857]" />
+                    Copy Caption sạch (không dính link)
                   </>
                 )}
               </Button>
 
-              <Button asChild variant="outline" className="flex-1 sm:flex-none">
-                <a
-                  href={`/api/og/bundle/${bundle.slug}?format=square&download=1`}
-                  download={`campass-combo-${bundle.slug}-square.png`}
-                >
-                  <Download className="h-4 w-4 text-[#047857]" />
-                  Poster 1:1 (Facebook)
-                </a>
-              </Button>
-
-              <Button asChild variant="outline" className="flex-1 sm:flex-none">
-                <a
-                  href={`/api/og/bundle/${bundle.slug}?format=story&download=1`}
-                  download={`campass-combo-${bundle.slug}-story.png`}
-                >
-                  <ImageIcon className="h-4 w-4 text-[#047857]" />
-                  Poster Story 9:16
-                </a>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleCopyCommentLink}
+                className="flex-1 sm:flex-none"
+              >
+                {copiedLink ? (
+                  <>
+                    <Check className="h-4 w-4 text-[#047857]" />
+                    Đã copy Link!
+                  </>
+                ) : (
+                  <>
+                    <Link2 className="h-4 w-4 text-[#047857]" />
+                    Copy Link dán bình luận / Zalo
+                  </>
+                )}
               </Button>
 
               {!isOwner && firstActiveItem ? (
@@ -570,9 +606,9 @@ export function BundleDetailInteractive({
               Pass xong món nào chỉ cần bấm <strong>&ldquo;Đánh dấu đã pass&rdquo;</strong> — bạn
               không cần phải trả lời &ldquo;món này còn không?&rdquo; nữa!
             </p>
-            <Button type="button" size="sm" variant="edu" onClick={handleShareBundle}>
+            <Button type="button" size="sm" variant="edu" onClick={handleCopyCleanCaption}>
               <Copy className="h-3.5 w-3.5" />
-              Copy mẫu bài dán Facebook
+              Copy Caption sạch đăng Facebook
             </Button>
           </div>
         ) : null}

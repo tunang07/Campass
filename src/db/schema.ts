@@ -1,18 +1,22 @@
 import { sql } from 'drizzle-orm';
 import {
+  bigserial,
   boolean,
+  char,
   check,
   date,
   doublePrecision,
   index,
   integer,
   jsonb,
+  numeric,
   pgEnum,
   pgTable,
   primaryKey,
   serial,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
   varchar,
@@ -91,9 +95,13 @@ export const reportStatusEnum = pgEnum('report_status', [
   'DISMISSED',
 ]);
 
+export type AcademicTerm = 'KY_1' | 'KY_2' | 'KY_HE' | 'ON_THI';
+
 export interface AcademicMeta {
   courseCode?: string;
   universityShortName?: string;
+  universityCode?: string;
+  academicTerm?: AcademicTerm;
   examTag?: 'THPTQG' | 'HSA' | 'TSA' | 'IELTS' | 'TOEIC' | 'OTHER';
 }
 
@@ -102,6 +110,8 @@ export interface ListingImageItem {
   fileId: string;
   width: number;
   height: number;
+  assetId?: string;
+  storageKey?: string;
 }
 
 export interface PhoneRevealAuditEntry {
@@ -112,47 +122,66 @@ export interface PhoneRevealAuditEntry {
 }
 
 // 2. hanoi_landmarks
-export const hanoiLandmarks = pgTable('hanoi_landmarks', {
-  id: serial('id').primaryKey(),
-  slug: text('slug').notNull().unique(),
-  name: text('name').notNull(),
-  shortName: text('short_name').notNull(),
-  district: hanoiDistrictEnum('district').notNull(),
-  landmarkType: landmarkTypeEnum('landmark_type').notNull(),
-  metroLine: metroLineEnum('metro_line'),
-  isMinorSafeSpot: boolean('is_minor_safe_spot').notNull().default(true),
-  safeSpotHint: text('safe_spot_hint').notNull(),
-  lat: doublePrecision('lat').notNull(),
-  lng: doublePrecision('lng').notNull(),
-});
+export const hanoiLandmarks = pgTable(
+  'hanoi_landmarks',
+  {
+    id: serial('id').primaryKey(),
+    slug: text('slug').notNull().unique(),
+    name: text('name').notNull(),
+    shortName: text('short_name').notNull(),
+    district: hanoiDistrictEnum('district').notNull(),
+    landmarkType: landmarkTypeEnum('landmark_type').notNull(),
+    metroLine: metroLineEnum('metro_line'),
+    isMinorSafeSpot: boolean('is_minor_safe_spot').notNull().default(true),
+    safeSpotHint: text('safe_spot_hint').notNull(),
+    lat: doublePrecision('lat').notNull(),
+    lng: doublePrecision('lng').notNull(),
+  },
+  (table) => [index('idx_landmarks_lat_lng').on(table.lat, table.lng)]
+);
 
 // 1. users (NO static is_minor_16_17 column — dynamic age guard per Law #4)
-export const users = pgTable('users', {
-  id: uuid('id').primaryKey(),
-  username: varchar('username', { length: 32 }).notNull().unique(),
-  email: text('email').notNull().unique(),
-  eduEmail: text('edu_email').unique(),
-  fullName: text('full_name').notNull(),
-  dateOfBirth: date('date_of_birth').notNull(),
-  avatarUrl: text('avatar_url'),
-  avatarFileId: text('avatar_file_id'),
-  phoneEncrypted: text('phone_encrypted'),
-  role: userRoleEnum('role').notNull().default('USER'),
-  persona: personaEnum('persona').notNull().default('UNIVERSITY_STUDENT'),
-  isEduVerified: boolean('is_edu_verified').notNull().default(false),
-  hanoiDistrict: hanoiDistrictEnum('hanoi_district').notNull(),
-  primaryLandmarkId: integer('primary_landmark_id').references(() => hanoiLandmarks.id),
-  trustScore: integer('trust_score').notNull().default(100),
-  noShowFlags: integer('no_show_flags').notNull().default(0),
-  completedPassesCount: integer('completed_passes_count').notNull().default(0),
-  camcoinBalance: integer('camcoin_balance').notNull().default(100),
-  camcoinStaked: integer('camcoin_staked').notNull().default(0),
-  termsAcceptedAt: timestamp('terms_accepted_at', { withTimezone: true }),
-  isBanned: boolean('is_banned').notNull().default(false),
-  deletedAt: timestamp('deleted_at', { withTimezone: true }),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const users = pgTable(
+  'users',
+  {
+    id: uuid('id').primaryKey(),
+    username: varchar('username', { length: 32 }).notNull().unique(),
+    email: text('email').notNull().unique(),
+    eduEmail: text('edu_email').unique(),
+    fullName: text('full_name').notNull(),
+    dateOfBirth: date('date_of_birth').notNull(),
+    avatarUrl: text('avatar_url'),
+    avatarFileId: text('avatar_file_id'),
+    phoneEncrypted: text('phone_encrypted'),
+    bankBin: varchar('bank_bin', { length: 6 }),
+    bankAccountEncrypted: text('bank_account_encrypted'),
+    bankAccountHolderName: varchar('bank_account_holder_name', { length: 80 }),
+    role: userRoleEnum('role').notNull().default('USER'),
+    persona: personaEnum('persona').notNull().default('UNIVERSITY_STUDENT'),
+    isEduVerified: boolean('is_edu_verified').notNull().default(false),
+    hanoiDistrict: hanoiDistrictEnum('hanoi_district').notNull(),
+    primaryLandmarkId: integer('primary_landmark_id').references(() => hanoiLandmarks.id),
+    trustScore: integer('trust_score').notNull().default(100),
+    mannerTempCelsius: numeric('manner_temp_celsius', { precision: 4, scale: 1 })
+      .notNull()
+      .default('36.5'),
+    noShowFlags: integer('no_show_flags').notNull().default(0),
+    completedPassesCount: integer('completed_passes_count').notNull().default(0),
+    camcoinBalance: integer('camcoin_balance').notNull().default(100),
+    camcoinStaked: integer('camcoin_staked').notNull().default(0),
+    termsAcceptedAt: timestamp('terms_accepted_at', { withTimezone: true }),
+    isBanned: boolean('is_banned').notNull().default(false),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check(
+      'chk_users_bank_bin_format',
+      sql`${table.bankBin} IS NULL OR ${table.bankBin} ~ '^[0-9]{6}$'`
+    ),
+  ]
+);
 
 // 3. categories
 export const categories = pgTable('categories', {
@@ -183,10 +212,15 @@ export const listings = pgTable(
     description: text('description').notNull(),
     priceVnd: integer('price_vnd').notNull().default(0),
     originalPriceVnd: integer('original_price_vnd'),
+    autoAcceptFloorPriceVnd: integer('auto_accept_floor_price_vnd'),
     isGiveaway: boolean('is_giveaway').notNull().default(false),
+    flashDropStartsAt: timestamp('flash_drop_starts_at', { withTimezone: true }),
     isNegotiable: boolean('is_negotiable').notNull().default(true),
     condition: listingConditionEnum('condition').notNull().default('GOOD'),
     academicMeta: jsonb('academic_meta').$type<AcademicMeta | null>(),
+    universityCode: varchar('university_code', { length: 24 }),
+    courseCode: varchar('course_code', { length: 32 }),
+    academicTerm: varchar('academic_term', { length: 24 }).$type<AcademicTerm | null>(),
     hanoiDistrict: hanoiDistrictEnum('hanoi_district').notNull(),
     landmarkId: integer('landmark_id')
       .notNull()
@@ -206,12 +240,61 @@ export const listings = pgTable(
   },
   (table) => [
     check('chk_listings_price_non_negative', sql`${table.priceVnd} >= 0`),
+    check(
+      'chk_listings_auto_accept_floor_positive',
+      sql`${table.autoAcceptFloorPriceVnd} IS NULL OR ${table.autoAcceptFloorPriceVnd} > 0`
+    ),
+    check(
+      'chk_listings_academic_term',
+      sql`${table.academicTerm} IS NULL OR ${table.academicTerm} IN ('KY_1', 'KY_2', 'KY_HE', 'ON_THI')`
+    ),
     index('idx_listings_feed').on(
       table.status,
       table.hanoiDistrict,
       table.boostedUntil,
       table.createdAt
     ),
+    index('idx_listings_seller_status_created')
+      .on(table.sellerId, table.status, table.createdAt.desc())
+      .where(sql`${table.deletedAt} IS NULL`),
+    index('idx_listings_seller_status_created_all').on(
+      table.sellerId,
+      table.status,
+      table.createdAt.desc()
+    ),
+    index('idx_listings_category_status').on(table.categoryId, table.status),
+    index('idx_listings_status_district_created_id')
+      .on(
+        table.status,
+        table.hanoiDistrict,
+        table.createdAt.desc(),
+        table.id.desc()
+      )
+      .where(sql`${table.deletedAt} IS NULL`),
+    index('idx_listings_status_price_created_id')
+      .on(
+        table.status,
+        table.priceVnd.asc(),
+        table.createdAt.desc(),
+        table.id.desc()
+      )
+      .where(sql`${table.deletedAt} IS NULL`),
+    index('idx_listings_course_active')
+      .on(
+        table.universityCode,
+        table.courseCode,
+        table.status,
+        table.createdAt.desc()
+      )
+      .where(sql`${table.deletedAt} IS NULL AND ${table.courseCode} IS NOT NULL`),
+    index('idx_listings_seller_course')
+      .on(table.sellerId, table.universityCode, table.status)
+      .where(sql`${table.deletedAt} IS NULL AND ${table.courseCode} IS NOT NULL`),
+    index('idx_listings_giveaway_flash_drop')
+      .on(table.flashDropStartsAt.asc())
+      .where(
+        sql`${table.status} = 'ACTIVE' AND ${table.isGiveaway} = true AND ${table.deletedAt} IS NULL`
+      ),
   ]
 );
 
@@ -232,10 +315,30 @@ export const conversations = pgTable(
     lastMessageAt: timestamp('last_message_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
+    unreadCountBuyer: integer('unread_count_buyer').notNull().default(0),
+    unreadCountSeller: integer('unread_count_seller').notNull().default(0),
+    lastMessagePreview: varchar('last_message_preview', { length: 140 }),
+    lastMessageSenderId: uuid('last_message_sender_id').references(() => users.id),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
+    check(
+      'chk_conversations_unread_buyer_non_negative',
+      sql`${table.unreadCountBuyer} >= 0`
+    ),
+    check(
+      'chk_conversations_unread_seller_non_negative',
+      sql`${table.unreadCountSeller} >= 0`
+    ),
     uniqueIndex('uniq_conversations_listing_buyer').on(table.listingId, table.buyerId),
+    index('idx_conversations_buyer_last_message').on(
+      table.buyerId,
+      table.lastMessageAt.desc()
+    ),
+    index('idx_conversations_seller_last_message').on(
+      table.sellerId,
+      table.lastMessageAt.desc()
+    ),
   ]
 );
 
@@ -259,6 +362,11 @@ export const messages = pgTable(
     index('idx_messages_conversation_created').on(
       table.conversationId,
       table.createdAt
+    ),
+    index('idx_messages_conversation_created_id').on(
+      table.conversationId,
+      table.createdAt.desc(),
+      table.id.desc()
     ),
   ]
 );
@@ -318,6 +426,17 @@ export const meetupAppointments = pgTable(
     uniqueIndex('uniq_active_reserved_listing')
       .on(table.listingId)
       .where(sql`${table.status} = 'CONFIRMED_RESERVED'`),
+    index('idx_appointments_buyer_created').on(
+      table.buyerId,
+      table.createdAt.desc()
+    ),
+    index('idx_appointments_seller_created').on(
+      table.sellerId,
+      table.createdAt.desc()
+    ),
+    index('idx_appointments_confirmed_scheduled')
+      .on(table.meetupScheduledAt.asc())
+      .where(sql`${table.status} = 'CONFIRMED_RESERVED'`),
   ]
 );
 
@@ -344,6 +463,7 @@ export const reports = pgTable(
       table.listingId,
       table.reporterId
     ),
+    index('idx_reports_status_created').on(table.status, table.createdAt.desc()),
   ]
 );
 
@@ -411,6 +531,7 @@ export const reviews = pgTable(
     rating: integer('rating').notNull(),
     isOnTime: boolean('is_on_time').notNull().default(true),
     comment: text('comment').notNull(),
+    publishedAt: timestamp('published_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -419,6 +540,9 @@ export const reviews = pgTable(
       table.appointmentId,
       table.reviewerId
     ),
+    index('idx_reviews_reviewee_published')
+      .on(table.revieweeId, table.publishedAt.desc())
+      .where(sql`${table.publishedAt} IS NOT NULL`),
   ]
 );
 
@@ -488,5 +612,425 @@ export const camcoinLedgerEntries = pgTable(
   (table) => [
     check('chk_camcoin_balance_after_non_negative', sql`${table.balanceAfter} >= 0`),
     index('idx_camcoin_ledger_user_created').on(table.userId, table.createdAt),
+  ]
+);
+
+// 16. edu_verification_tombstones (Chống tái sử dụng email .edu.vn cày điểm sau khi xóa tài khoản theo Luật BVDLCN 2025)
+export const eduVerificationTombstones = pgTable(
+  'edu_verification_tombstones',
+  {
+    emailHmacSha256: varchar('email_hmac_sha256', { length: 64 }).primaryKey(),
+    erasedAt: timestamp('erased_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  }
+);
+
+// ==================== PHASE 1A: AUDIT LOGS, MEDIA ASSETS, OUTBOX & NOTIFICATION CHANNELS ====================
+
+// 17. admin_audit_logs (Append-Only — Khóa bằng Trigger trg_admin_audit_logs_immutable ERRCODE 42501)
+export const adminAuditLogs = pgTable(
+  'admin_audit_logs',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    actorId: uuid('actor_id')
+      .notNull()
+      .references(() => users.id),
+    action: varchar('action', { length: 80 }).notNull(),
+    targetType: varchar('target_type', { length: 40 }).notNull(),
+    targetId: varchar('target_id', { length: 128 }).notNull(),
+    reason: text('reason'),
+    diffJsonb: jsonb('diff_jsonb').$type<Record<string, unknown> | null>(),
+    ipHash: char('ip_hash', { length: 64 }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index('idx_admin_audit_logs_created').on(table.createdAt.desc()),
+    index('idx_admin_audit_logs_target_created').on(
+      table.targetType,
+      table.targetId,
+      table.createdAt.desc()
+    ),
+  ]
+);
+
+export type MediaAssetStatus =
+  | 'STAGED'
+  | 'ATTACHED'
+  | 'PENDING_DELETE'
+  | 'DELETED';
+
+// 18. media_assets (Đăng ký tài nguyên WebP đã tách EXIF — chuẩn bị bước 1B)
+export const mediaAssets = pgTable(
+  'media_assets',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    ownerId: uuid('owner_id')
+      .notNull()
+      .references(() => users.id),
+    provider: varchar('provider', { length: 24 }).notNull(),
+    storageKey: varchar('storage_key', { length: 255 }).notNull().unique(),
+    publicUrl: text('public_url'),
+    byteSize: integer('byte_size').notNull(),
+    mimeType: varchar('mime_type', { length: 32 }).notNull(),
+    width: integer('width'),
+    height: integer('height'),
+    exifStripped: boolean('exif_stripped').notNull(),
+    status: varchar('status', { length: 24 })
+      .$type<MediaAssetStatus>()
+      .notNull()
+      .default('STAGED'),
+    attachedEntityType: varchar('attached_entity_type', { length: 32 }),
+    attachedEntityId: uuid('attached_entity_id'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  },
+  (table) => [
+    check(
+      'chk_media_assets_byte_size',
+      sql`${table.byteSize} > 0 AND ${table.byteSize} <= 524288`
+    ),
+    check('chk_media_assets_mime_type', sql`${table.mimeType} = 'image/webp'`),
+    check('chk_media_assets_exif_stripped', sql`${table.exifStripped} = true`),
+    check(
+      'chk_media_assets_status',
+      sql`${table.status} IN ('STAGED', 'ATTACHED', 'PENDING_DELETE', 'DELETED')`
+    ),
+    index('idx_media_assets_owner_status_created').on(
+      table.ownerId,
+      table.status,
+      table.createdAt.desc()
+    ),
+    index('idx_media_assets_gc_queue')
+      .on(table.createdAt.asc())
+      .where(sql`${table.status} IN ('STAGED', 'PENDING_DELETE')`),
+  ]
+);
+
+export type OutboxEventStatus =
+  | 'PENDING'
+  | 'PROCESSING'
+  | 'PROCESSED'
+  | 'DEAD_LETTER';
+
+// 19. outbox_events (Transactional Outbox — chuẩn bị bước 1C & GĐ2)
+export const outboxEvents = pgTable(
+  'outbox_events',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    topic: varchar('topic', { length: 80 }).notNull(),
+    aggregateId: varchar('aggregate_id', { length: 128 }).notNull(),
+    idempotencyKey: varchar('idempotency_key', { length: 160 }).unique(),
+    payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
+    status: varchar('status', { length: 24 })
+      .$type<OutboxEventStatus>()
+      .notNull()
+      .default('PENDING'),
+    attempts: integer('attempts').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(5),
+    lastError: text('last_error'),
+    nextRetryAt: timestamp('next_retry_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    processedAt: timestamp('processed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check(
+      'chk_outbox_events_status',
+      sql`${table.status} IN ('PENDING', 'PROCESSING', 'PROCESSED', 'DEAD_LETTER')`
+    ),
+    index('idx_outbox_events_pending_retry')
+      .on(table.nextRetryAt.asc())
+      .where(sql`${table.status} = 'PENDING'`),
+  ]
+);
+
+export type NotificationChannelType = 'TELEGRAM' | 'WEB_PUSH' | 'EMAIL_PREFS';
+
+// 20. notification_channels (Kênh nhận thông báo của người dùng — chuẩn bị bước 1C & GĐ2)
+export const notificationChannels = pgTable(
+  'notification_channels',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    channelType: varchar('channel_type', { length: 24 })
+      .$type<NotificationChannelType>()
+      .notNull(),
+    destination: text('destination').notNull(),
+    keysJsonb: jsonb('keys_jsonb').$type<Record<string, unknown> | null>(),
+    isActive: boolean('is_active').notNull().default(true),
+    lastNotifiedAt: timestamp('last_notified_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check(
+      'chk_notification_channels_type',
+      sql`${table.channelType} IN ('TELEGRAM', 'WEB_PUSH', 'EMAIL_PREFS')`
+    ),
+    unique('uniq_notification_channels_user_type_dest').on(
+      table.userId,
+      table.channelType,
+      table.destination
+    ),
+  ]
+);
+
+// ==================== PHASE E2: MANNER TEMP TRUST EVENTS & 1-TAP PRICE OFFERS ====================
+
+// 21. user_trust_events (Nhật ký biến động nhiệt độ uy tín 36.5°C chống Sybil Ring)
+export const userTrustEvents = pgTable(
+  'user_trust_events',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    counterpartyId: uuid('counterparty_id').references(() => users.id),
+    appointmentId: uuid('appointment_id').references(() => meetupAppointments.id),
+    eventType: varchar('event_type', { length: 40 }).notNull(),
+    deltaCelsius: numeric('delta_celsius', { precision: 4, scale: 1 }).notNull(),
+    resultingTempCelsius: numeric('resulting_temp_celsius', {
+      precision: 4,
+      scale: 1,
+    }).notNull(),
+    reason: text('reason'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index('idx_user_trust_events_user_created').on(
+      table.userId,
+      table.createdAt.desc()
+    ),
+    index('idx_user_trust_events_user_counterparty_created').on(
+      table.userId,
+      table.counterpartyId,
+      table.createdAt.desc()
+    ),
+  ]
+);
+
+export type PriceOfferStatus =
+  | 'PENDING'
+  | 'AUTO_ACCEPTED'
+  | 'ACCEPTED'
+  | 'REJECTED'
+  | 'EXPIRED';
+
+// 22. price_offers (Trả giá văn minh 1 chạm -5% / -10% / -15%)
+export const priceOffers = pgTable(
+  'price_offers',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    listingId: uuid('listing_id')
+      .notNull()
+      .references(() => listings.id, { onDelete: 'cascade' }),
+    buyerId: uuid('buyer_id')
+      .notNull()
+      .references(() => users.id),
+    sellerId: uuid('seller_id')
+      .notNull()
+      .references(() => users.id),
+    listPriceVnd: integer('list_price_vnd').notNull(),
+    discountPercent: integer('discount_percent').notNull(),
+    offeredPriceVnd: integer('offered_price_vnd').notNull(),
+    status: varchar('status', { length: 24 })
+      .$type<PriceOfferStatus>()
+      .notNull()
+      .default('PENDING'),
+    idempotencyKey: varchar('idempotency_key', { length: 160 }).unique(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    respondedAt: timestamp('responded_at', { withTimezone: true }),
+  },
+  (table) => [
+    check(
+      'chk_price_offers_discount_percent',
+      sql`${table.discountPercent} IN (5, 10, 15)`
+    ),
+    check(
+      'chk_price_offers_offered_price_positive',
+      sql`${table.offeredPriceVnd} > 0`
+    ),
+    check(
+      'chk_price_offers_status',
+      sql`${table.status} IN ('PENDING', 'AUTO_ACCEPTED', 'ACCEPTED', 'REJECTED', 'EXPIRED')`
+    ),
+    index('idx_price_offers_listing_buyer_created').on(
+      table.listingId,
+      table.buyerId,
+      table.createdAt.desc()
+    ),
+    index('idx_price_offers_seller_status_created').on(
+      table.sellerId,
+      table.status,
+      table.createdAt.desc()
+    ),
+  ]
+);
+
+// ==================== PHASE E3: WANTED REQUESTS & BOOK SWAP ====================
+
+export type WantedRequestStatus = 'OPEN' | 'FULFILLED' | 'EXPIRED' | 'CLOSED';
+export type WantedPitchStatus = 'SENT' | 'ACCEPTED' | 'DECLINED';
+
+// 23. wanted_requests (Reverse Marketplace — Cần Mua / Săn Đồ Gấp Quanh Đây)
+export const wantedRequests = pgTable(
+  'wanted_requests',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    buyerId: uuid('buyer_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    title: varchar('title', { length: 100 }).notNull(),
+    normalizedQuery: text('normalized_query').notNull(),
+    categorySlug: varchar('category_slug', { length: 64 }),
+    universityCode: varchar('university_code', { length: 24 }),
+    courseCode: varchar('course_code', { length: 32 }),
+    hanoiDistrict: varchar('hanoi_district', { length: 64 }).notNull(),
+    landmarkId: integer('landmark_id').references(() => hanoiLandmarks.id),
+    maxBudgetVnd: integer('max_budget_vnd').notNull(),
+    note: varchar('note', { length: 280 }),
+    status: varchar('status', { length: 24 })
+      .$type<WantedRequestStatus>()
+      .notNull()
+      .default('OPEN'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check(
+      'chk_wanted_requests_max_budget',
+      sql`${table.maxBudgetVnd} >= 0 AND ${table.maxBudgetVnd} <= 50000000`
+    ),
+    check(
+      'chk_wanted_requests_status',
+      sql`${table.status} IN ('OPEN', 'FULFILLED', 'EXPIRED', 'CLOSED')`
+    ),
+    index('idx_wanted_requests_open_district_created')
+      .on(
+        table.status,
+        table.hanoiDistrict,
+        table.createdAt.desc(),
+        table.id.desc()
+      )
+      .where(sql`${table.status} = 'OPEN'`),
+    index('idx_wanted_requests_buyer_status_created').on(
+      table.buyerId,
+      table.status,
+      table.createdAt.desc()
+    ),
+    index('idx_wanted_requests_open_course')
+      .on(table.universityCode, table.courseCode)
+      .where(
+        sql`${table.status} = 'OPEN' AND ${table.courseCode} IS NOT NULL`
+      ),
+  ]
+);
+
+// 24. wanted_pitches (Chào món có sẵn của mình 1 chạm)
+export const wantedPitches = pgTable(
+  'wanted_pitches',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    wantedRequestId: uuid('wanted_request_id')
+      .notNull()
+      .references(() => wantedRequests.id, { onDelete: 'cascade' }),
+    sellerId: uuid('seller_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    listingId: uuid('listing_id')
+      .notNull()
+      .references(() => listings.id, { onDelete: 'cascade' }),
+    message: varchar('message', { length: 200 }),
+    status: varchar('status', { length: 24 })
+      .$type<WantedPitchStatus>()
+      .notNull()
+      .default('SENT'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check(
+      'chk_wanted_pitches_status',
+      sql`${table.status} IN ('SENT', 'ACCEPTED', 'DECLINED')`
+    ),
+    unique('uniq_wanted_pitches_request_listing').on(
+      table.wantedRequestId,
+      table.listingId
+    ),
+    index('idx_wanted_pitches_request_created').on(
+      table.wantedRequestId,
+      table.createdAt.desc()
+    ),
+    index('idx_wanted_pitches_seller_created').on(
+      table.sellerId,
+      table.createdAt.desc()
+    ),
+  ]
+);
+
+// ==================== PHASE E4: GIVEAWAY FLASH-DROP ATOMIC CLAIMS ====================
+
+export type GiveawayClaimStatus =
+  | 'HOLDING'
+  | 'CONVERTED_TO_APPOINTMENT'
+  | 'EXPIRED_RELEASED'
+  | 'CANCELLED';
+
+// 25. giveaway_claims (Khóa nguyên tử giữ suất 0đ trong 15 phút)
+export const giveawayClaims = pgTable(
+  'giveaway_claims',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    listingId: uuid('listing_id')
+      .notNull()
+      .references(() => listings.id, { onDelete: 'cascade' }),
+    claimerId: uuid('claimer_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    idempotencyKey: varchar('idempotency_key', { length: 160 }).unique(),
+    status: varchar('status', { length: 32 })
+      .$type<GiveawayClaimStatus>()
+      .notNull()
+      .default('HOLDING'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    releasedAt: timestamp('released_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check(
+      'chk_giveaway_claims_status',
+      sql`${table.status} IN ('HOLDING', 'CONVERTED_TO_APPOINTMENT', 'EXPIRED_RELEASED', 'CANCELLED')`
+    ),
+    uniqueIndex('idx_giveaway_claims_one_active_hold')
+      .on(table.listingId)
+      .where(sql`${table.status} = 'HOLDING'`),
+    index('idx_giveaway_claims_claimer_day')
+      .on(table.claimerId, table.createdAt.desc())
+      .where(
+        sql`${table.status} IN ('HOLDING', 'CONVERTED_TO_APPOINTMENT')`
+      ),
   ]
 );

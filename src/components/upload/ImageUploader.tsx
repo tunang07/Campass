@@ -12,9 +12,9 @@ import {
   X,
 } from 'lucide-react';
 import { cleanupOrphanedDraftImagesAction } from '@/actions/media.actions';
+import { TurnstileWidget } from '@/components/security/TurnstileWidget';
 import type { ListingImageItem } from '@/db/schema';
 import {
-  blobToDataUrl,
   CLIENT_COMPRESS_TARGET_MAX_BYTES,
   compressImageOnClient,
   computeConstrainedDimensions,
@@ -69,8 +69,10 @@ export function ImageUploader({
   const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([]);
   const [sizeByFileId, setSizeByFileId] = useState<Record<string, number>>({});
   const [isDragging, setIsDragging] = useState(false);
-  const [heicNotice, setHeicNotice] = useState(false);
   const [exifStrippedCount, setExifStrippedCount] = useState(0);
+  const [turnstileToken, setTurnstileToken] = useState<string | undefined>(
+    undefined
+  );
 
   const isUploading = pendingUploads.length > 0;
 
@@ -102,20 +104,19 @@ export function ImageUploader({
           { id: tempId, name: rawFile.name, stage: 'compressing' },
         ]);
 
-        // Nén WebP < 300KB + xóa 100% EXIF GPS cục bộ qua client-compress.ts
+        // Nén WebP <= 250KB + xóa 100% EXIF GPS cục bộ qua client-compress.ts (cấm tuyệt đối upload .HEIC thô)
         const compressed = await compressImageOnClient(rawFile);
-        if (compressed.usedHeicEdgeFallback) {
-          setHeicNotice(true);
+        if (!compressed.exifStripped || compressed.mimeType !== 'image/webp') {
+          throw new Error(
+            'Không thể xác minh ảnh đã xóa tọa độ GPS sang chuẩn WebP. Vui lòng chọn tệp JPG, PNG hoặc WebP.'
+          );
         }
-        if (compressed.exifStripped) {
-          newlyStrippedExif += 1;
-        }
+        newlyStrippedExif += 1;
 
         if (
           !firstCompressedForCallback &&
           images.length === 0 &&
-          uploadedItems.length === 0 &&
-          !compressed.usedHeicEdgeFallback
+          uploadedItems.length === 0
         ) {
           firstCompressedForCallback = {
             blob: compressed.blob,
@@ -125,100 +126,55 @@ export function ImageUploader({
           };
         }
 
-        const localDataUrl = compressed.usedHeicEdgeFallback
-          ? `data:image/svg+xml;utf8,${encodeURIComponent(
-              `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600"><rect width="800" height="600" fill="#ecfdf5"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" font-family="sans-serif" font-size="24" fill="#047857">iPhone HEIC Auto-WebP</text></svg>`
-            )}`
-          : await blobToDataUrl(compressed.blob);
-
         setPendingUploads((prev) =>
           prev.map((p) => (p.id === tempId ? { ...p, stage: 'uploading' } : p))
         );
 
-        const authResp = await fetch('/api/upload/imagekit-auth', {
-          method: 'POST',
-        });
-        const authJson = (await authResp.json()) as
-          | {
-              ok: true;
-              data: {
-                token: string;
-                expire: number;
-                signature: string;
-                publicKey: string;
-                urlEndpoint: string;
-                isLocalStubMode: boolean;
-              };
-            }
-          | { ok: false; message: string };
+        const formData = new FormData();
+        const baseName = rawFile.name.replace(/\.[^.]+$/, '') || 'campass';
+        formData.append('file', compressed.blob, `${baseName}.webp`);
+        if (turnstileToken) {
+          formData.append('turnstileToken', turnstileToken);
+        }
 
-        if (!authResp.ok || !authJson.ok) {
+        const uploadResp = await fetch('/api/media/upload', {
+          method: 'POST',
+          body: formData,
+        });
+
+        const uploadJson = (await uploadResp.json()) as
+          | {
+              assetId: string;
+              url: string;
+              storageKey: string;
+              byteSize: number;
+              width: number | null;
+              height: number | null;
+            }
+          | { ok?: false; code?: string; message?: string };
+
+        if (!uploadResp.ok || !('assetId' in uploadJson)) {
           toast.error(
-            'message' in authJson
-              ? authJson.message
-              : 'Không thể cấp quyền tải ảnh'
+            'message' in uploadJson && typeof uploadJson.message === 'string'
+              ? uploadJson.message
+              : 'Không thể tải ảnh lên máy chủ.'
           );
           setPendingUploads((prev) => prev.filter((p) => p.id !== tempId));
           break;
         }
 
-        if (authJson.data.isLocalStubMode) {
-          const fileId = `local_ik_${authJson.data.token}`;
-          uploadedItems.push({
-            url: localDataUrl,
-            fileId,
-            width: compressed.width,
-            height: compressed.height,
-          });
-          nextSizes[fileId] = compressed.sizeKb;
-          setPendingUploads((prev) => prev.filter((p) => p.id !== tempId));
-          continue;
-        }
-
-        const formData = new FormData();
-        const uploadExt = compressed.usedHeicEdgeFallback ? 'heic' : 'webp';
-        formData.append(
-          'file',
-          compressed.blob,
-          `${rawFile.name.replace(/\.[^.]+$/, '')}.${uploadExt}`
-        );
-        formData.append('fileName', `campass_${Date.now()}.${uploadExt}`);
-        formData.append('folder', '/campass-listings');
-        formData.append('publicKey', authJson.data.publicKey);
-        formData.append('signature', authJson.data.signature);
-        formData.append('expire', String(authJson.data.expire));
-        formData.append('token', authJson.data.token);
-
-        const uploadResp = await fetch(
-          'https://upload.imagekit.io/api/v1/files/upload',
-          {
-            method: 'POST',
-            body: formData,
-          }
-        );
-
-        if (!uploadResp.ok) {
-          throw new Error('Tải ảnh lên ImageKit CDN không thành công');
-        }
-
-        const ikResult = (await uploadResp.json()) as {
-          url: string;
-          fileId: string;
-          width?: number;
-          height?: number;
-        };
-
-        const finalImageUrl = compressed.usedHeicEdgeFallback
-          ? `${ikResult.url}${ikResult.url.includes('?') ? '&' : '?'}tr=w-1200,q-75,f-webp`
-          : ikResult.url;
-
         uploadedItems.push({
-          url: finalImageUrl,
-          fileId: ikResult.fileId,
-          width: ikResult.width ?? compressed.width,
-          height: ikResult.height ?? compressed.height,
+          url: uploadJson.url,
+          fileId: uploadJson.assetId,
+          assetId: uploadJson.assetId,
+          storageKey: uploadJson.storageKey,
+          width: uploadJson.width ?? compressed.width,
+          height: uploadJson.height ?? compressed.height,
         });
-        nextSizes[ikResult.fileId] = compressed.sizeKb;
+        nextSizes[uploadJson.assetId] = Math.max(
+          1,
+          Math.round(uploadJson.byteSize / 1024)
+        );
         setPendingUploads((prev) => prev.filter((p) => p.id !== tempId));
       }
 
@@ -251,8 +207,9 @@ export function ImageUploader({
     const next = images.filter((_, idx) => idx !== indexToRemove);
     onChange(next);
 
-    if (target?.fileId) {
-      await cleanupOrphanedDraftImagesAction([target.fileId]);
+    const targetRef = target?.assetId ?? target?.fileId;
+    if (targetRef) {
+      await cleanupOrphanedDraftImagesAction([targetRef]);
     }
   };
 
@@ -405,12 +362,7 @@ export function ImageUploader({
         </div>
       ) : null}
 
-      {heicNotice ? (
-        <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950">
-          Đã nhận diện ảnh chụp từ iPhone và tự động chuyển đổi định dạng hiển thị mượt trên mọi
-          thiết bị.
-        </p>
-      ) : null}
+      <TurnstileWidget onTokenChange={setTurnstileToken} />
 
       <input
         ref={galleryInputRef}

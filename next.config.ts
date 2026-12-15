@@ -1,5 +1,6 @@
 import os from 'node:os';
 import type { NextConfig } from 'next';
+import { getActiveCanonicalHost } from './src/lib/domain';
 import {
   buildSecurityHeaders,
   STRICT_IMAGE_REMOTE_PATTERNS,
@@ -31,6 +32,8 @@ const ogEdgeCacheHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  cacheComponents: true,
+  partialPrefetching: true,
   reactStrictMode: true,
   poweredByHeader: false,
   allowedDevOrigins: getLocalDevOrigins(),
@@ -41,9 +44,38 @@ const nextConfig: NextConfig = {
       './public/images/demo/**/*',
     ],
     '/bundles/[slug]/opengraph-image': ['./src/assets/fonts/**/*'],
+    '/items/[slug]/opengraph-image': ['./src/assets/fonts/**/*'],
+    '/u/[username]/opengraph-image': ['./src/assets/fonts/**/*'],
   },
   images: {
     remotePatterns: STRICT_IMAGE_REMOTE_PATTERNS,
+  },
+  async redirects() {
+    const appUrl = (process.env.NEXT_PUBLIC_APP_URL ?? '').trim();
+    const canonicalHost = getActiveCanonicalHost(appUrl);
+    const shouldBlockDirectVercelHost =
+      process.env.VERCEL_ENV === 'production' &&
+      appUrl.startsWith('https://') &&
+      canonicalHost.length > 0 &&
+      !canonicalHost.endsWith('.vercel.app');
+
+    if (!shouldBlockDirectVercelHost) {
+      return [];
+    }
+
+    return [
+      {
+        source: '/:path*',
+        has: [
+          {
+            type: 'host',
+            value: '.*\\.vercel\\.app$',
+          },
+        ],
+        destination: `https://${canonicalHost}/:path*`,
+        permanent: true,
+      },
+    ];
   },
   async headers() {
     return [
@@ -51,6 +83,7 @@ const nextConfig: NextConfig = {
         source: '/(.*)',
         headers: buildSecurityHeaders({
           isProduction: isHttpsProduction,
+          appUrl: process.env.NEXT_PUBLIC_APP_URL,
         }),
       },
       {

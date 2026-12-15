@@ -65,6 +65,7 @@ export function ProfileManager({
     profile.primaryLandmarkId ?? ''
   );
   const [rawPhone, setRawPhone] = useState('');
+  const [clearPhone, setClearPhone] = useState(false);
   const [confirmDeleteWord, setConfirmDeleteWord] = useState('');
 
   const handleSave = (e: React.FormEvent) => {
@@ -76,12 +77,14 @@ export function ProfileManager({
         primaryLandmarkId:
           typeof primaryLandmarkId === 'number' ? primaryLandmarkId : null,
         rawPhone,
+        clearPhone,
       });
       if (!res.ok) {
         toast.error(res.message);
         return;
       }
       setRawPhone('');
+      setClearPhone(false);
       toast.success('Đã lưu thay đổi hồ sơ');
       router.refresh();
     });
@@ -211,6 +214,7 @@ export function ProfileManager({
                 <Input
                   id="pf-phone"
                   type="tel"
+                  disabled={clearPhone}
                   value={rawPhone}
                   onChange={(e) => setRawPhone(e.target.value)}
                   placeholder={
@@ -220,10 +224,26 @@ export function ProfileManager({
                   }
                 />
                 {profile.hasEncryptedPhoneV1 ? (
-                  <p className="flex items-center gap-1 text-xs text-emerald-700">
-                    <Lock className="h-3 w-3 shrink-0" />
-                    Số điện thoại luôn được ẩn và chỉ mở cho hai bên khi lịch hẹn đã chốt
-                  </p>
+                  <div className="space-y-1.5">
+                    <p className="flex items-center gap-1 text-xs text-emerald-700">
+                      <Lock className="h-3 w-3 shrink-0" />
+                      Số điện thoại luôn được ẩn và chỉ mở cho hai bên khi lịch hẹn đã chốt
+                    </p>
+                    <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600">
+                      <input
+                        type="checkbox"
+                        checked={clearPhone}
+                        onChange={(e) => {
+                          setClearPhone(e.target.checked);
+                          if (e.target.checked) {
+                            setRawPhone('');
+                          }
+                        }}
+                        className="h-3.5 w-3.5 rounded border-slate-300 accent-rose-600"
+                      />
+                      <span>Gỡ số điện thoại đã lưu khỏi hồ sơ</span>
+                    </label>
+                  </div>
                 ) : null}
               </div>
             </div>

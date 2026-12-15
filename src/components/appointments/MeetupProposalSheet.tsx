@@ -71,6 +71,7 @@ export function MeetupProposalSheet({
   sellerSpot,
   metroMidpoints,
   involvesMinor1617,
+  overridePriceVnd = null,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -85,6 +86,7 @@ export function MeetupProposalSheet({
   sellerSpot: SafeSpotChoice;
   metroMidpoints: SafeSpotChoice[];
   involvesMinor1617: boolean;
+  overridePriceVnd?: number | null;
 }): React.JSX.Element {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
@@ -106,6 +108,10 @@ export function MeetupProposalSheet({
   const currentSpot =
     allChoices.find((s) => s.id === selectedLandmarkId) ?? sellerSpot;
 
+  const effectiveAgreedPriceVnd = listing.isGiveaway
+    ? 0
+    : (overridePriceVnd ?? listing.priceVnd);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     startTransition(async () => {
@@ -114,7 +120,7 @@ export function MeetupProposalSheet({
         listingId: listing.id,
         meetupLandmarkId: selectedLandmarkId,
         meetupScheduledAtIso: iso,
-        agreedReferencePriceVnd: listing.isGiveaway ? 0 : listing.priceVnd,
+        agreedReferencePriceVnd: effectiveAgreedPriceVnd,
         meetupLocationNote: locationNote,
         stakeCamCoin: false,
       });
@@ -164,7 +170,10 @@ export function MeetupProposalSheet({
               {listing.title}
             </p>
             <span className="shrink-0 text-sm font-bold text-[#059669] tabular-nums">
-              {formatReferencePriceVnd(listing.priceVnd, listing.isGiveaway)}
+              {formatReferencePriceVnd(
+                effectiveAgreedPriceVnd,
+                listing.isGiveaway
+              )}
             </span>
           </div>
 

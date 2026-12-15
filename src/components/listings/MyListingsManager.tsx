@@ -18,7 +18,11 @@ import { boostMyListingAction } from '@/actions/camcoin.actions';
 import { deleteMyListingAction } from '@/actions/listing.actions';
 import { HANOI_DISTRICT_LABELS, type HanoiDistrict } from '@/lib/constants/hanoi';
 import { getOptimizedImageKitUrl } from '@/lib/imagekit-url';
-import { cn, formatReferencePriceVnd } from '@/lib/utils';
+import {
+  cn,
+  formatListingStatusVi,
+  formatReferencePriceVnd,
+} from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
@@ -66,6 +70,7 @@ export function MyListingsManager({
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [pendingId, setPendingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<StatusTab>('ALL');
   const [liveBalance, setLiveBalance] = useState<number>(camcoinBalance);
   const [boostOverrides, setBoostOverrides] = useState<Record<string, string>>(
@@ -88,6 +93,7 @@ export function MyListingsManager({
   );
 
   const handleDelete = (listingId: string) => {
+    setConfirmDeleteId(null);
     setPendingId(listingId);
     startTransition(async () => {
       const res = await deleteMyListingAction(listingId);
@@ -262,18 +268,15 @@ export function MyListingsManager({
                           variant={
                             item.status === 'ACTIVE'
                               ? 'default'
-                              : item.status === 'RESERVED'
+                              : item.status === 'RESERVED' ||
+                                  item.status === 'PENDING_REVIEW'
                                 ? 'warning'
-                                : 'neutral'
+                                : item.status === 'HIDDEN_REPORTED'
+                                  ? 'danger'
+                                  : 'neutral'
                           }
                         >
-                          {item.status === 'ACTIVE'
-                            ? 'Đang mở'
-                            : item.status === 'RESERVED'
-                              ? 'Đang hẹn'
-                              : item.status === 'PASSED'
-                                ? 'Đã pass'
-                                : item.status}
+                          {formatListingStatusVi(item.status)}
                         </Badge>
                         <Badge variant="neutral">
                           {HANOI_DISTRICT_LABELS[item.hanoiDistrict]}
@@ -340,17 +343,43 @@ export function MyListingsManager({
                       )
                     ) : null}
 
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={itemBusy}
-                      onClick={() => handleDelete(item.id)}
-                      className="text-rose-700 hover:bg-rose-50"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Gỡ tin
-                    </Button>
+                    {confirmDeleteId === item.id ? (
+                      <div className="flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1">
+                        <span className="text-xs font-semibold text-rose-900">
+                          Xác nhận gỡ vĩnh viễn?
+                        </span>
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          size="sm"
+                          disabled={itemBusy}
+                          onClick={() => handleDelete(item.id)}
+                        >
+                          Đồng ý gỡ
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={itemBusy}
+                          onClick={() => setConfirmDeleteId(null)}
+                        >
+                          Hủy
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={itemBusy}
+                        onClick={() => setConfirmDeleteId(item.id)}
+                        className="text-rose-700 hover:bg-rose-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Gỡ tin
+                      </Button>
+                    )}
                   </div>
                 </CardContent>
               </Card>

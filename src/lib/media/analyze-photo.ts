@@ -1,3 +1,5 @@
+import 'server-only';
+
 import { z } from 'zod';
 import { db, type AppDatabase } from '@/db';
 import { getEnv } from '@/lib/env';
@@ -8,19 +10,19 @@ import { recordTelemetryEvent } from '@/lib/telemetry';
 
 export const MAX_ANALYZE_PHOTO_BYTES = 500 * 1024; // 500KB strict request ceiling
 export const ANALYZE_PHOTO_RATE_LIMIT_PER_HOUR = 10;
-const VISION_API_TIMEOUT_MS = 8_000;
+const VISION_API_TIMEOUT_MS = 3_500;
 
 export const ALLOWED_ANALYZE_CATEGORY_SLUGS = [
   'giao-trinh-dai-hoc',
   'on-thi-thpt-ielts-hsa-tsa',
   'dung-cu-hoc-tap-casio',
-  'dien-gia-dung-sinh-vien',
   'noi-that-phong-tro',
+  'dien-gia-dung-sinh-vien',
   'phu-kien-cong-nghe',
-  'thoi-trang-dong-phuc',
+  'thiet-bi-gia-tri-cao-18-plus',
   'xe-dap-di-hoc',
-  'do-the-thao-nhac-cu',
-  'khac',
+  'thoi-trang-dong-phuc',
+  'phuong-tien-dang-ky-18-plus',
 ] as const;
 
 function stripUnsafeText(input: string): string {
@@ -40,7 +42,7 @@ export const photoAnalysisSuggestionSchema = z.object({
     .pipe(z.string().min(4).max(120)),
   categorySlug: z
     .enum(ALLOWED_ANALYZE_CATEGORY_SLUGS)
-    .catch('khac'),
+    .catch('noi-that-phong-tro'),
   condition: z
     .enum(['LIKE_NEW', 'GOOD', 'FAIR', 'WELL_USED'])
     .catch('GOOD'),
@@ -219,7 +221,7 @@ export async function analyzeListingPhotoForUser(params: {
     const prompt = [
       'Bạn là trợ lý điền tin pass đồ sinh viên Hà Nội (tiếng Việt, ngắn gọn, phi thương mại).',
       'Trả về DUY NHẤT 1 đối tượng JSON (không markdown) gồm các trường:',
-      '{ "title": string (6-90 ký tự tiếng Việt có dấu), "categorySlug": one of ["giao-trinh-dai-hoc","on-thi-thpt-ielts-hsa-tsa","dung-cu-hoc-tap-casio","dien-gia-dung-sinh-vien","noi-that-phong-tro","phu-kien-cong-nghe","thoi-trang-dong-phuc","xe-dap-di-hoc","do-the-thao-nhac-cu","khac"], "condition": one of ["LIKE_NEW","GOOD","FAIR","WELL_USED"], "suggestedPriceVnd": integer | null, "courseCode": string (nếu thấy mã môn trên bìa sách, ngược lại ""), "description": string (mô tả ngắn 1-2 câu) }.',
+      '{ "title": string (6-90 ký tự tiếng Việt có dấu), "categorySlug": one of ["giao-trinh-dai-hoc","on-thi-thpt-ielts-hsa-tsa","dung-cu-hoc-tap-casio","noi-that-phong-tro","dien-gia-dung-sinh-vien","phu-kien-cong-nghe","thiet-bi-gia-tri-cao-18-plus","xe-dap-di-hoc","thoi-trang-dong-phuc","phuong-tien-dang-ky-18-plus"], "condition": one of ["LIKE_NEW","GOOD","FAIR","WELL_USED"], "suggestedPriceVnd": integer | null, "courseCode": string (nếu thấy mã môn trên bìa sách, ngược lại ""), "description": string (mô tả ngắn 1-2 câu) }.',
     ].join(' ');
 
     const response = await fetchImpl(

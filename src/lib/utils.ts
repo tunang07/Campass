@@ -157,3 +157,29 @@ export function isValidVietnameseEduEmail(rawEmail: string): boolean {
     domain
   );
 }
+
+const LISTING_STATUS_LABELS_VI: Readonly<Record<string, string>> = {
+  ACTIVE: 'Đang mở',
+  PENDING_REVIEW: 'Chờ duyệt an toàn',
+  RESERVED: 'Đang hẹn giữ chỗ',
+  PASSED: 'Đã pass',
+  PAUSED_EXPIRED: 'Tạm dừng',
+  HIDDEN_REPORTED: 'Tạm ẩn rà soát',
+  REMOVED: 'Đã gỡ',
+};
+
+export function formatListingStatusVi(status: string): string {
+  return LISTING_STATUS_LABELS_VI[status] ?? 'Đang xử lý';
+}
+
+const REPORT_REASON_LABELS_VI: Readonly<Record<string, string>> = {
+  PROHIBITED_ITEM: 'Mặt hàng cấm lưu hành',
+  SCAM_SUSPECTED: 'Nghi vấn lừa đảo',
+  SPAM_DUPLICATE: 'Tin rác / Trùng lặp',
+  INAPPROPRIATE_CONTENT: 'Nội dung không phù hợp',
+  OFF_PLATFORM_DEPOSIT_SCAM: 'Đòi chuyển khoản đặt cọc trước',
+};
+
+export function formatReportReasonVi(reason: string): string {
+  return REPORT_REASON_LABELS_VI[reason] ?? 'Báo cáo cộng đồng';
+}

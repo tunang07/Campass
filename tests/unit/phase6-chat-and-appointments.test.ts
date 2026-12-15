@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import {
   getOrCreateConversationForBuyer,
   sendChatMessageForUser,
-} from '@/actions/chat.actions';
+} from '@/modules/messaging';
 import type { AppDatabase } from '@/db';
 import { applyMigrationsToPglite } from '@/db/migrate-runner';
 import * as schema from '@/db/schema';
@@ -215,13 +215,26 @@ describe('Phase 6 DoD (Core MVP Milestone #1) — Chat Realtime RLS, Appointment
         expect(thirdPartyReveal.code).toBe('FORBIDDEN');
       }
 
-      // 5. Two-sided 1-tap handover on <= 150k adult listing: Seller alone stays CONFIRMED_RESERVED, then Buyer cross-confirms -> COMPLETED_PASSED
-      const sellerFirstConfirm = await transitionAppointmentState({
+      // 5. Premature COMPLETE_PASSED (> 2h before daytimeMeetup) MUST be rejected!
+      const prematureComplete = await transitionAppointmentState({
         actorUserId: DEMO_USERS.minhHust.id,
         appointmentId: apptLinh.data.appointmentId,
         transition: 'COMPLETE_PASSED',
         database: testDb,
         now,
+      });
+      expect(prematureComplete.ok).toBe(false);
+      if (!prematureComplete.ok) {
+        expect(prematureComplete.code).toBe('CONFLICT');
+      }
+
+      // Two-sided 1-tap handover at meetup time on <= 150k adult listing: Seller alone stays CONFIRMED_RESERVED, then Buyer cross-confirms -> COMPLETED_PASSED
+      const sellerFirstConfirm = await transitionAppointmentState({
+        actorUserId: DEMO_USERS.minhHust.id,
+        appointmentId: apptLinh.data.appointmentId,
+        transition: 'COMPLETE_PASSED',
+        database: testDb,
+        now: daytimeMeetup,
       });
       expect(sellerFirstConfirm.ok).toBe(true);
       if (sellerFirstConfirm.ok) {
@@ -234,7 +247,7 @@ describe('Phase 6 DoD (Core MVP Milestone #1) — Chat Realtime RLS, Appointment
         appointmentId: apptLinh.data.appointmentId,
         transition: 'COMPLETE_PASSED',
         database: testDb,
-        now,
+        now: daytimeMeetup,
       });
       expect(buyerSecondConfirm.ok).toBe(true);
       if (buyerSecondConfirm.ok) {

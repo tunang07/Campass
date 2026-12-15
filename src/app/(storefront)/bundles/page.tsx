@@ -1,3 +1,4 @@
+import React from 'react';
 import Link from 'next/link';
 import {
   ArrowRight,
@@ -6,22 +7,27 @@ import {
   PackageOpen,
   PackagePlus,
 } from 'lucide-react';
-import { listActiveBundles } from '@/actions/bundle.actions';
 import { MoveOutCountdown } from '@/components/bundles/MoveOutCountdown';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
-import { db } from '@/db';
 import {
   formatLandmarkCardShortName,
   HANOI_DISTRICT_LABELS,
 } from '@/lib/constants/locations';
+import {
+  getCachedActiveBundles,
+  type CachedActiveBundleSummaryDto,
+} from '@/lib/dal/cached-storefront';
 import { getOptimizedImageKitUrl } from '@/lib/imagekit-url';
 import { formatReferencePriceVnd, formatUsernameHandle } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 
 export default async function BundlesIndexPage(): Promise<React.JSX.Element> {
-  await ensureDatabaseReady();
-  const bundles = await listActiveBundles(db);
+  let bundles: CachedActiveBundleSummaryDto[] = [];
+  try {
+    bundles = await getCachedActiveBundles(50);
+  } catch {
+    bundles = [];
+  }
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 px-3.5 py-5 sm:px-6">
@@ -74,7 +80,7 @@ export default async function BundlesIndexPage(): Promise<React.JSX.Element> {
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <MoveOutCountdown
-                      deadlineIso={b.moveOutDeadline.toISOString()}
+                      deadlineIso={b.moveOutDeadlineIso}
                       variant="compact"
                     />
                     <Badge variant="default" className="tabular-nums">

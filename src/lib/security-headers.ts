@@ -1,3 +1,5 @@
+import { getActiveCanonicalHost } from './domain';
+
 export interface SecurityHeaderEntry {
   key: string;
   value: string;
@@ -23,21 +25,34 @@ export const STRICT_IMAGE_REMOTE_PATTERNS = [
 
 export function buildContentSecurityPolicy(options?: {
   isProduction?: boolean;
+  appUrl?: string;
 }): string {
-  const isProduction = options?.isProduction ?? process.env.NODE_ENV === 'production';
+  const isProduction =
+    options?.isProduction ?? process.env.NODE_ENV === 'production';
+  const activeHost = getActiveCanonicalHost(options?.appUrl);
+  const customHttpsOrigin =
+    activeHost &&
+    activeHost !== 'localhost' &&
+    activeHost !== '127.0.0.1' &&
+    !activeHost.endsWith('.doantunanghy.dpdns.org')
+      ? ` https://${activeHost}`
+      : '';
+
+  // Chặn đứng 'unsafe-eval' trên Production (chỉ bật trong môi trường dev cho HMR/React DevTools)
+  const evalDirective = isProduction ? '' : " 'unsafe-eval'";
 
   const directives = [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://va.vercel-scripts.com https://challenges.cloudflare.com https://*.doantunanghy.dpdns.org",
+    `script-src 'self' 'unsafe-inline'${evalDirective} https://va.vercel-scripts.com https://challenges.cloudflare.com https://*.doantunanghy.dpdns.org${customHttpsOrigin}`,
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob: https://ik.imagekit.io https://*.supabase.co https://lh3.googleusercontent.com https://*.doantunanghy.dpdns.org",
+    `img-src 'self' data: blob: https://ik.imagekit.io https://*.supabase.co https://lh3.googleusercontent.com https://*.doantunanghy.dpdns.org${customHttpsOrigin}`,
     "font-src 'self' data:",
-    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://ik.imagekit.io https://upload.imagekit.io https://*.ingest.sentry.io https://*.sentry.io https://challenges.cloudflare.com https://*.doantunanghy.dpdns.org https://vitals.vercel-insights.com",
+    `connect-src 'self' https://*.supabase.co wss://*.supabase.co https://ik.imagekit.io https://upload.imagekit.io https://*.ingest.sentry.io https://*.sentry.io https://challenges.cloudflare.com https://*.doantunanghy.dpdns.org https://vitals.vercel-insights.com${customHttpsOrigin}`,
     "frame-src 'self' https://challenges.cloudflare.com",
     "media-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",
-    "form-action 'self' https://*.doantunanghy.dpdns.org",
+    `form-action 'self' https://*.doantunanghy.dpdns.org${customHttpsOrigin}`,
     "frame-ancestors 'none'",
   ];
 
@@ -50,6 +65,7 @@ export function buildContentSecurityPolicy(options?: {
 
 export function buildSecurityHeaders(options?: {
   isProduction?: boolean;
+  appUrl?: string;
 }): SecurityHeaderEntry[] {
   return [
     {

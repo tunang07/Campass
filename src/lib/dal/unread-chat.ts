@@ -1,6 +1,6 @@
-import { desc, eq, inArray, or } from 'drizzle-orm';
+import { and, desc, eq, gt, or, sql } from 'drizzle-orm';
 import { db, type AppDatabase } from '@/db';
-import { conversations, messages } from '@/db/schema';
+import { conversations } from '@/db/schema';
 
 export interface UnreadChatCandidate {
   conversationId: string;
@@ -8,50 +8,63 @@ export interface UnreadChatCandidate {
 }
 
 /**
- * Truy vấn các cuộc hội thoại có tin nhắn cuối cùng đến từ ĐỐI PHƯƠNG (không phải chính viewer).
- * Giúp chấm đỏ thông báo trên Header không bao giờ báo ảo khi người dùng tự nhắn hoặc đã đọc.
+ * Đếm số hội thoại có tin nhắn chưa đọc của người dùng bằng 1 truy vấn duy nhất trên bảng `conversations`
+ * (0 chạm bảng `messages`).
+ */
+export async function countUnreadConversationsForUser(
+  userId: string,
+  database: AppDatabase = db
+): Promise<number> {
+  const rows = await database
+    .select({ count: sql<number>`COUNT(*)::int` })
+    .from(conversations)
+    .where(
+      or(
+        and(
+          eq(conversations.buyerId, userId),
+          gt(conversations.unreadCountBuyer, 0)
+        ),
+        and(
+          eq(conversations.sellerId, userId),
+          gt(conversations.unreadCountSeller, 0)
+        )
+      )
+    );
+
+  return Number(rows[0]?.count ?? 0);
+}
+
+/**
+ * Danh sách các hội thoại có tin nhắn chưa đọc từ đối phương, đọc trực tiếp từ cột phi chuẩn hóa trên `conversations`
+ * (0 chạm bảng `messages`).
  */
 export async function getUnreadChatCandidatesForUser(
   userId: string,
   database: AppDatabase = db
 ): Promise<UnreadChatCandidate[]> {
-  const convRows = await database
-    .select({ id: conversations.id })
+  const rows = await database
+    .select({
+      id: conversations.id,
+      lastMessageAt: conversations.lastMessageAt,
+    })
     .from(conversations)
     .where(
-      or(eq(conversations.buyerId, userId), eq(conversations.sellerId, userId))
+      or(
+        and(
+          eq(conversations.buyerId, userId),
+          gt(conversations.unreadCountBuyer, 0)
+        ),
+        and(
+          eq(conversations.sellerId, userId),
+          gt(conversations.unreadCountSeller, 0)
+        )
+      )
     )
     .orderBy(desc(conversations.lastMessageAt))
     .limit(40);
 
-  if (convRows.length === 0) {
-    return [];
-  }
-
-  const convIds = convRows.map((c) => c.id);
-  const recentMessages = await database
-    .select({
-      conversationId: messages.conversationId,
-      senderId: messages.senderId,
-      createdAt: messages.createdAt,
-    })
-    .from(messages)
-    .where(inArray(messages.conversationId, convIds))
-    .orderBy(desc(messages.createdAt));
-
-  const seenConv = new Set<string>();
-  const candidates: UnreadChatCandidate[] = [];
-
-  for (const msg of recentMessages) {
-    if (seenConv.has(msg.conversationId)) continue;
-    seenConv.add(msg.conversationId);
-    if (msg.senderId !== userId) {
-      candidates.push({
-        conversationId: msg.conversationId,
-        lastIncomingAtIso: msg.createdAt.toISOString(),
-      });
-    }
-  }
-
-  return candidates;
+  return rows.map((row) => ({
+    conversationId: row.id,
+    lastIncomingAtIso: row.lastMessageAt.toISOString(),
+  }));
 }

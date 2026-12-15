@@ -3,13 +3,14 @@ import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 import { unaccent } from '@electric-sql/pglite/contrib/unaccent';
 import { drizzle } from 'drizzle-orm/pglite';
 import { describe, expect, it } from 'vitest';
-import { getBundleDetailBySlug } from '@/actions/bundle.actions';
-import { createListingForUser } from '@/actions/listing.actions';
+import { getBundleDetailBySlug } from '@/modules/bundles';
+import { createListingForUser } from '@/modules/catalog';
+import { dispatchPendingOutboxBatch } from '@/modules/outbox';
 import {
   getTrustPassportByUsername,
   submitAppointmentReviewForUser,
-} from '@/actions/review.actions';
-import { createWishlistAlertForUser } from '@/actions/wishlist.actions';
+} from '@/modules/trust';
+import { createWishlistAlertForUser } from '@/modules/wishlist';
 import type { AppDatabase } from '@/db';
 import { applyMigrationsToPglite } from '@/db/migrate-runner';
 import * as schema from '@/db/schema';
@@ -86,14 +87,14 @@ describe('Phase 7 DoD — 5-Item Room Clearing Bundle Auto-Update, Metro Haversi
         appointmentId: appt.data.appointmentId,
         transition: 'COMPLETE_PASSED',
         database: testDb,
-        now,
+        now: meetupTime,
       });
       await transitionAppointmentState({
         actorUserId: DEMO_USERS.minhHust.id,
         appointmentId: appt.data.appointmentId,
         transition: 'COMPLETE_PASSED',
         database: testDb,
-        now,
+        now: meetupTime,
       });
 
       // DoD Phase 7: Combo 5 món tự cập nhật 4/5 món còn lại khi 1 món chuyển PASSED
@@ -105,7 +106,7 @@ describe('Phase 7 DoD — 5-Item Room Clearing Bundle Auto-Update, Metro Haversi
       expect(updatedBundle?.remainingActiveCount).toBe(4);
       expect(updatedBundle?.items[0]?.isCrossedOut).toBe(true);
 
-      // 2. Submit verified 2-way review after COMPLETED_PASSED & verify /u/[username] Trust Passport
+      // 2. Submit verified 2-way review after COMPLETED_PASSED & verify /u/[username] Trust Passport (Double-Blind opens once both sides review)
       const validReview = await submitAppointmentReviewForUser(
         DEMO_USERS.minhHust.id,
         {
@@ -117,6 +118,18 @@ describe('Phase 7 DoD — 5-Item Room Clearing Bundle Auto-Update, Metro Haversi
         testDb
       );
       expect(validReview.ok).toBe(true);
+
+      const counterpartyReview = await submitAppointmentReviewForUser(
+        DEMO_USERS.linhFpt.id,
+        {
+          appointmentId: appt.data.appointmentId,
+          rating: 5,
+          isOnTime: true,
+          comment: 'Bạn Minh đến đúng giờ và kiểm tra đồ rất lịch sự!',
+        },
+        testDb
+      );
+      expect(counterpartyReview.ok).toBe(true);
 
       const passport = await getTrustPassportByUsername(
         DEMO_USERS.linhFpt.username,
@@ -187,6 +200,7 @@ describe('Phase 7 DoD — 5-Item Room Clearing Bundle Auto-Update, Metro Haversi
         testDb
       );
       expect(createdMatch.ok).toBe(true);
+      await dispatchPendingOutboxBatch(testDb);
 
       const sentEmails = getRecentConsoleEmailsForInspection();
       expect(

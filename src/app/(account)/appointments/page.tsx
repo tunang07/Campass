@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { asc, eq } from 'drizzle-orm';
 import { redirect } from 'next/navigation';
+import { z } from 'zod';
 import { Calendar, CalendarCheck, ExternalLink, MapPin } from 'lucide-react';
 import {
   CreateAppointmentCard,
@@ -41,7 +42,7 @@ export default async function AppointmentsPage({
 
   const [myAppointments, allLandmarks] = await Promise.all([
     listAppointmentsForUser(profile.id, db),
-    db.select().from(hanoiLandmarks).orderBy(asc(hanoiLandmarks.name)),
+    db.select().from(hanoiLandmarks).orderBy(asc(hanoiLandmarks.name)).limit(100),
   ]);
 
   let targetListing: {
@@ -50,12 +51,13 @@ export default async function AppointmentsPage({
     priceVnd: number;
     isGiveaway: boolean;
     defaultLandmarkId: number;
-    sellerDateOfBirth: string;
   } | null = null;
 
+  let sellerIsMinor1617 = false;
   let suggestedMidpoints: SuggestedSpotOption[] = [];
 
-  if (params.newListing) {
+  const parsedNewListingId = z.string().uuid().safeParse(params.newListing);
+  if (parsedNewListingId.success) {
     const rows = await db
       .select({
         id: listings.id,
@@ -68,18 +70,21 @@ export default async function AppointmentsPage({
       })
       .from(listings)
       .innerJoin(users, eq(listings.sellerId, users.id))
-      .where(eq(listings.id, params.newListing))
+      .where(eq(listings.id, parsedNewListingId.data))
       .limit(1);
 
     const found = rows[0];
     if (found && found.sellerId !== profile.id) {
+      sellerIsMinor1617 =
+        evaluateDynamicAgeTier(found.sellerDob) === 'MINOR_16_17';
+
+      // Không bao giờ truyền sellerDateOfBirth xuống Client Component (chống lộ PII ngày sinh người bán)
       targetListing = {
         id: found.id,
         title: found.title,
         priceVnd: found.priceVnd,
         isGiveaway: found.isGiveaway,
         defaultLandmarkId: found.landmarkId,
-        sellerDateOfBirth: found.sellerDob,
       };
 
       const sellerLm = allLandmarks.find((l) => l.id === found.landmarkId);
@@ -92,8 +97,7 @@ export default async function AppointmentsPage({
           pointB: { lat: sellerLm.lat, lng: sellerLm.lng },
           candidates: allLandmarks,
           requireMinorSafe:
-            profile.ageTier === 'MINOR_16_17' ||
-            evaluateDynamicAgeTier(found.sellerDob) === 'MINOR_16_17',
+            profile.ageTier === 'MINOR_16_17' || sellerIsMinor1617,
           limit: 3,
         });
 
@@ -109,9 +113,7 @@ export default async function AppointmentsPage({
   }
 
   const minorProtectionActive =
-    profile.ageTier === 'MINOR_16_17' ||
-    (targetListing !== null &&
-      evaluateDynamicAgeTier(targetListing.sellerDateOfBirth) === 'MINOR_16_17');
+    profile.ageTier === 'MINOR_16_17' || sellerIsMinor1617;
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 px-4 py-6 sm:px-6">

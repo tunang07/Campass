@@ -28,7 +28,7 @@ describe('GET /api/health', () => {
     };
 
     expect(payload.status).toBe('ok');
-    expect(payload.service).toBe('campass-hn-v4');
+    expect(payload.service).toBe('campass-hn-v5');
     expect(payload.version).toBe(CAMPASS_VERSION);
     expect(payload.edition).toBe('cloudflare-custom-domain');
     expect(payload.legalPositioning).toBe('NON_COMMERCIAL_COMMUNITY_BULLETIN');
@@ -40,20 +40,37 @@ describe('GET /api/health', () => {
     expect(payload.timezone).toBe('Asia/Ho_Chi_Minh');
   });
 
-  it('detects Cloudflare proxy headers safely without leaking raw IP', async () => {
-    const req = new NextRequest('https://campass.doantunanghy.dpdns.org/api/health', {
+  it('trusts x-vercel-forwarded-for while rejecting spoofed cf-connecting-ip without leaking raw IP', async () => {
+    const spoofedReq = new NextRequest('https://campass.doantunanghy.dpdns.org/api/health', {
       headers: {
         'cf-connecting-ip': '203.113.152.10',
         'cf-ray': '8f1234567890abcd-HAN',
       },
     });
-    const response = await getHealth(req);
-    expect(response.status).toBe(200);
-    const payload = (await response.json()) as {
-      edge: { cloudflareProxied: boolean; clientIpSource: string };
+    const spoofedResp = await getHealth(spoofedReq);
+    expect(spoofedResp.status).toBe(200);
+    const spoofedPayload = (await spoofedResp.json()) as {
+      edge: {
+        cloudflareProxied: boolean;
+        vercelEdgeVerified: boolean;
+        clientIpSource: string;
+      };
     };
-    expect(payload.edge.cloudflareProxied).toBe(true);
-    expect(payload.edge.clientIpSource).toBe('cf-connecting-ip');
-    expect(JSON.stringify(payload)).not.toContain('203.113.152.10');
+    expect(spoofedPayload.edge.cloudflareProxied).toBe(true);
+    expect(spoofedPayload.edge.vercelEdgeVerified).toBe(false);
+    expect(spoofedPayload.edge.clientIpSource).toBe('fallback');
+
+    const vercelReq = new NextRequest('https://campass.doantunanghy.dpdns.org/api/health', {
+      headers: {
+        'x-vercel-forwarded-for': '203.113.152.10',
+      },
+    });
+    const vercelResp = await getHealth(vercelReq);
+    const vercelPayload = (await vercelResp.json()) as {
+      edge: { vercelEdgeVerified: boolean; clientIpSource: string };
+    };
+    expect(vercelPayload.edge.vercelEdgeVerified).toBe(true);
+    expect(vercelPayload.edge.clientIpSource).toBe('x-vercel-forwarded-for');
+    expect(JSON.stringify(vercelPayload)).not.toContain('203.113.152.10');
   });
 });

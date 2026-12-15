@@ -229,6 +229,7 @@ async function sendViaResendApi(params: {
       html: params.input.html,
       tags: [{ name: 'category', value: params.input.tag }],
     }),
+    signal: AbortSignal.timeout(3500),
   });
 
   if (!response.ok) {
@@ -497,6 +498,7 @@ export async function sendTransactionalEmail(
           htmlContent: input.html,
           tags: [input.tag],
         }),
+        signal: AbortSignal.timeout(3500),
       });
 
       lastHttpStatus = response.status;

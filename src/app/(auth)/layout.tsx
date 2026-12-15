@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import Link from 'next/link';
 
 export default function AuthLayout({
@@ -30,7 +30,18 @@ export default function AuthLayout({
         </div>
       </header>
 
-      <main className="flex flex-1 flex-col justify-center">{children}</main>
+      <main className="flex flex-1 flex-col justify-center">
+        <Suspense
+          fallback={
+            <div
+              className="mx-auto my-12 h-72 w-full max-w-md animate-pulse rounded-xl border border-zinc-200 bg-white"
+              aria-busy="true"
+            />
+          }
+        >
+          {children}
+        </Suspense>
+      </main>
     </div>
   );
 }

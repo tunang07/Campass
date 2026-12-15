@@ -8,9 +8,8 @@
 
 export const CLIENT_COMPRESS_MAX_DIMENSION_PX = 1280;
 export const CLIENT_COMPRESS_INITIAL_QUALITY = 0.82;
-export const CLIENT_COMPRESS_TARGET_MAX_BYTES = 300 * 1024; // < 300KB
+export const CLIENT_COMPRESS_TARGET_MAX_BYTES = 250 * 1024; // <= 250KB
 export const CLIENT_COMPRESS_MAX_INPUT_BYTES = 15 * 1024 * 1024; // 15MB
-export const CLIENT_COMPRESS_MAX_HEIC_FALLBACK_BYTES = 5 * 1024 * 1024; // 5MB
 
 export interface ClientCompressOptions {
   maxDimensionPx?: number;
@@ -259,24 +258,13 @@ export async function compressImageOnClient(
     raster = await decodeImageInBrowser(file);
   } catch {
     if (isHeicOrHeifFile(file)) {
-      if (file.size > CLIENT_COMPRESS_MAX_HEIC_FALLBACK_BYTES) {
-        throw new Error(
-          'Ảnh iPhone .HEIC vượt quá 5MB. Vui lòng chọn ảnh nhẹ hơn hoặc mở trên Safari.'
-        );
-      }
-      return {
-        blob: file,
-        mimeType: file.type || 'image/heic',
-        width: maxDimensionPx,
-        height: Math.round(maxDimensionPx * 0.75),
-        sizeBytes: file.size,
-        sizeKb: Math.max(1, Math.round(file.size / 1024)),
-        exifStripped: false,
-        usedHeicEdgeFallback: true,
-      };
+      // Zero-Trust Media Guard: Tuyệt đối KHÔNG BAO GIỜ upload file .HEIC thô còn nguyên tọa độ GPS lên CDN công khai
+      throw new Error(
+        'Trình duyệt hiện tại chưa hỗ trợ giải mã trực tiếp ảnh .HEIC của iPhone để xóa tọa độ GPS. Vui lòng mở bằng Safari hoặc chuyển sang JPG/PNG/WebP trước khi tải lên.'
+      );
     }
     throw new Error(
-      'Định dạng tệp không phải ảnh hợp lệ. Vui lòng chọn ảnh JPG, PNG, WebP hoặc HEIC.'
+      'Định dạng tệp không phải ảnh hợp lệ. Vui lòng chọn ảnh JPG, PNG, WebP hoặc mở bằng Safari cho ảnh HEIC.'
     );
   }
 
