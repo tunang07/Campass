@@ -12,6 +12,16 @@ const optionalHex32Schema = z
     'Phải rỗng hoặc đủ 64 ký tự hex (32 bytes)'
   );
 
+const optionalUrlSchema = (fieldName: string) =>
+  z
+    .string()
+    .optional()
+    .default('')
+    .refine(
+      (val) => val === '' || z.string().url().safeParse(val).success,
+      `${fieldName} phải là URL hợp lệ hoặc để trống`
+    );
+
 const booleanStringFlag = (defaultValue: 'true' | 'false') =>
   z
     .enum(['true', 'false'])
@@ -23,7 +33,7 @@ const serverEnvSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
 
-    // 1. Domain, App & Crypto (Cloudflare Custom Domain / .id.vn ready)
+    // 1. Domain, App & Crypto (Cloudflare Custom Domain / Oracle Cloud IPv4)
     NEXT_PUBLIC_APP_URL: z.string().url().default('http://localhost:3000'),
     NEXT_PUBLIC_SUPPORT_EMAIL: z
       .string()
@@ -35,24 +45,35 @@ const serverEnvSchema = z
     ENCRYPTION_KEY_V2_HEX: optionalHex32Schema,
     HMAC_SECRET_HEX: optionalHex32Schema,
 
-    // 2. Supabase All-in-One
+    // 2. PostgreSQL 16 (Self-hosted Oracle ARM hoặc Supabase) + Supabase Auth/Realtime
     DATABASE_URL: z.string().min(1),
     DIRECT_URL: z.string().min(1).optional(),
     NEXT_PUBLIC_SUPABASE_URL: z.string().url(),
     NEXT_PUBLIC_SUPABASE_ANON_KEY: z.string().min(10),
     SUPABASE_SERVICE_ROLE_KEY: z.string().optional().default(''),
 
-    // 3. ImageKit CDN
+    // 3. Media Storage (ImageKit CDN hoặc Oracle Cloud Object Storage S3 + Cloudflare CDN)
+    MEDIA_STORAGE_PROVIDER: z
+      .enum(['imagekit', 'oci_s3'])
+      .optional()
+      .default('imagekit'),
     NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT: z
       .string()
       .url()
       .default('https://ik.imagekit.io/campass'),
     NEXT_PUBLIC_IMAGEKIT_PUBLIC_KEY: z.string().default('public_local_dev_key'),
     IMAGEKIT_PRIVATE_KEY: z.string().default('private_local_dev_key'),
+    OCI_S3_ENDPOINT: optionalUrlSchema('OCI_S3_ENDPOINT'),
+    OCI_S3_REGION: z.string().optional().default('ap-singapore-1'),
+    OCI_S3_BUCKET: z.string().optional().default(''),
+    OCI_S3_BACKUP_BUCKET: z.string().optional().default(''),
+    OCI_S3_ACCESS_KEY_ID: z.string().optional().default(''),
+    OCI_S3_SECRET_ACCESS_KEY: z.string().optional().default(''),
+    NEXT_PUBLIC_OCI_MEDIA_CDN_URL: optionalUrlSchema('NEXT_PUBLIC_OCI_MEDIA_CDN_URL'),
 
-    // 4. Transactional Email (Brevo primary + Resend optional failover)
+    // 4. Transactional Email (Brevo / Resend / Oracle Cloud Email Delivery SMTP 3.000/tháng)
     EMAIL_MODE: z
-      .enum(['console', 'brevo_live', 'resend_live'])
+      .enum(['console', 'brevo_live', 'resend_live', 'oci_smtp_live'])
       .default('console'),
     ENABLE_EDU_OTP_UI: booleanStringFlag('true'),
     BREVO_API_KEY: z.string().optional().default(''),
@@ -65,28 +86,25 @@ const serverEnvSchema = z
       .min(2)
       .default(DOMAIN_TOPOLOGY.transactionalSenderName),
     RESEND_API_KEY: z.string().optional().default(''),
+    OCI_SMTP_HOST: z.string().optional().default(''),
+    OCI_SMTP_PORT: z
+      .string()
+      .optional()
+      .default('587')
+      .refine((val) => {
+        const n = Number(val);
+        return Number.isInteger(n) && n >= 1 && n <= 65535;
+      }, 'OCI_SMTP_PORT phải là cổng TCP hợp lệ (mặc định 587)'),
+    OCI_SMTP_USER: z.string().optional().default(''),
+    OCI_SMTP_PASS: z.string().optional().default(''),
 
     // 5. Cloudflare Turnstile Bot Protection (Protects Campus NAT Wi-Fi)
     NEXT_PUBLIC_TURNSTILE_SITE_KEY: z.string().optional().default(''),
     TURNSTILE_SECRET_KEY: z.string().optional().default(''),
 
     // 6. Observability & Keepalive Health Secret
-    NEXT_PUBLIC_SENTRY_DSN: z
-      .string()
-      .optional()
-      .default('')
-      .refine(
-        (val) => val === '' || z.string().url().safeParse(val).success,
-        'NEXT_PUBLIC_SENTRY_DSN phải là URL hợp lệ hoặc để trống'
-      ),
-    SENTRY_DSN: z
-      .string()
-      .optional()
-      .default('')
-      .refine(
-        (val) => val === '' || z.string().url().safeParse(val).success,
-        'SENTRY_DSN phải là URL hợp lệ hoặc để trống'
-      ),
+    NEXT_PUBLIC_SENTRY_DSN: optionalUrlSchema('NEXT_PUBLIC_SENTRY_DSN'),
+    SENTRY_DSN: optionalUrlSchema('SENTRY_DSN'),
     HEALTHCHECK_SECRET: z.string().optional().default(''),
     CRON_SECRET: z.string().optional().default(''),
 
@@ -117,6 +135,47 @@ const serverEnvSchema = z
         path: ['RESEND_API_KEY'],
         message: 'RESEND_API_KEY bắt buộc phải có khi EMAIL_MODE=resend_live',
       });
+    }
+    if (data.EMAIL_MODE === 'oci_smtp_live') {
+      if (data.OCI_SMTP_HOST.trim().length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['OCI_SMTP_HOST'],
+          message: 'OCI_SMTP_HOST bắt buộc phải có khi EMAIL_MODE=oci_smtp_live',
+        });
+      }
+      if (data.OCI_SMTP_USER.trim().length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['OCI_SMTP_USER'],
+          message: 'OCI_SMTP_USER bắt buộc phải có khi EMAIL_MODE=oci_smtp_live',
+        });
+      }
+      if (data.OCI_SMTP_PASS.trim().length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['OCI_SMTP_PASS'],
+          message: 'OCI_SMTP_PASS bắt buộc phải có khi EMAIL_MODE=oci_smtp_live',
+        });
+      }
+    }
+    if (data.MEDIA_STORAGE_PROVIDER === 'oci_s3') {
+      const requiredOciFields: Array<[keyof typeof data, string]> = [
+        ['OCI_S3_ENDPOINT', 'OCI_S3_ENDPOINT bắt buộc khi MEDIA_STORAGE_PROVIDER=oci_s3'],
+        ['OCI_S3_BUCKET', 'OCI_S3_BUCKET bắt buộc khi MEDIA_STORAGE_PROVIDER=oci_s3'],
+        ['OCI_S3_ACCESS_KEY_ID', 'OCI_S3_ACCESS_KEY_ID bắt buộc khi MEDIA_STORAGE_PROVIDER=oci_s3'],
+        ['OCI_S3_SECRET_ACCESS_KEY', 'OCI_S3_SECRET_ACCESS_KEY bắt buộc khi MEDIA_STORAGE_PROVIDER=oci_s3'],
+        ['NEXT_PUBLIC_OCI_MEDIA_CDN_URL', 'NEXT_PUBLIC_OCI_MEDIA_CDN_URL bắt buộc khi MEDIA_STORAGE_PROVIDER=oci_s3'],
+      ];
+      for (const [key, message] of requiredOciFields) {
+        if (String(data[key] ?? '').trim().length === 0) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [key],
+            message,
+          });
+        }
+      }
     }
   });
 
@@ -160,9 +219,17 @@ function buildRawEnv(
         : undefined),
     ENCRYPTION_KEY_V2_HEX: source.ENCRYPTION_KEY_V2_HEX,
     HMAC_SECRET_HEX: source.HMAC_SECRET_HEX,
+    MEDIA_STORAGE_PROVIDER: source.MEDIA_STORAGE_PROVIDER,
     NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT: source.NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT,
     NEXT_PUBLIC_IMAGEKIT_PUBLIC_KEY: source.NEXT_PUBLIC_IMAGEKIT_PUBLIC_KEY,
     IMAGEKIT_PRIVATE_KEY: source.IMAGEKIT_PRIVATE_KEY,
+    OCI_S3_ENDPOINT: source.OCI_S3_ENDPOINT,
+    OCI_S3_REGION: source.OCI_S3_REGION,
+    OCI_S3_BUCKET: source.OCI_S3_BUCKET,
+    OCI_S3_BACKUP_BUCKET: source.OCI_S3_BACKUP_BUCKET,
+    OCI_S3_ACCESS_KEY_ID: source.OCI_S3_ACCESS_KEY_ID,
+    OCI_S3_SECRET_ACCESS_KEY: source.OCI_S3_SECRET_ACCESS_KEY,
+    NEXT_PUBLIC_OCI_MEDIA_CDN_URL: source.NEXT_PUBLIC_OCI_MEDIA_CDN_URL,
     EMAIL_MODE: source.EMAIL_MODE ?? (isNonProd ? 'console' : undefined),
     ENABLE_EDU_OTP_UI: source.ENABLE_EDU_OTP_UI,
     BREVO_API_KEY: source.BREVO_API_KEY,
@@ -171,6 +238,10 @@ function buildRawEnv(
     BREVO_SENDER_NAME:
       source.BREVO_SENDER_NAME ?? DOMAIN_TOPOLOGY.transactionalSenderName,
     RESEND_API_KEY: source.RESEND_API_KEY,
+    OCI_SMTP_HOST: source.OCI_SMTP_HOST,
+    OCI_SMTP_PORT: source.OCI_SMTP_PORT,
+    OCI_SMTP_USER: source.OCI_SMTP_USER,
+    OCI_SMTP_PASS: source.OCI_SMTP_PASS,
     NEXT_PUBLIC_TURNSTILE_SITE_KEY: source.NEXT_PUBLIC_TURNSTILE_SITE_KEY,
     TURNSTILE_SECRET_KEY: source.TURNSTILE_SECRET_KEY,
     NEXT_PUBLIC_SENTRY_DSN: source.NEXT_PUBLIC_SENTRY_DSN,

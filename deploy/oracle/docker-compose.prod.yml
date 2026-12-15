@@ -1,0 +1,154 @@
+# ==============================================================================
+# CamPass v5.1 — Production Stack on Oracle Cloud ARM (VM.Standard.A1.Flex)
+# Node Specs: 2 OCPU ARM64, 12 GB RAM, 50 GB Boot + 100 GB Postgres Block Volume
+# Run from /opt/campass:
+#   docker compose -f deploy/oracle/docker-compose.prod.yml up -d
+# ==============================================================================
+
+name: campass-prod
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: campass-postgres
+    restart: unless-stopped
+    shm_size: 512mb
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-campass}
+      POSTGRES_USER: ${POSTGRES_USER:-campass_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in /etc/campass/.env.production}
+      TZ: Asia/Ho_Chi_Minh
+      PGTZ: Asia/Ho_Chi_Minh
+    command:
+      - postgres
+      - -c
+      - config_file=/etc/postgresql/postgresql.conf
+    volumes:
+      - /mnt/campass-pgdata/pg16:/var/lib/postgresql/data
+      - ./postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+    # Bind ONLY to loopback so DB is unreachable from public internet;
+    # accessible via OCI Bastion SSH port-forwarding when debugging.
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-campass_app} -d ${POSTGRES_DB:-campass}"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+    networks:
+      - campass_internal
+
+  web:
+    image: ${CAMPASS_IMAGE:-ghcr.io/doantunanghy/campass:latest}
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    container_name: campass-web
+    restart: unless-stopped
+    env_file:
+      - /etc/campass/.env.production
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOSTNAME: 0.0.0.0
+      NODE_OPTIONS: "--max-old-space-size=3072"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/health"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+    networks:
+      - campass_internal
+      - campass_edge
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: campass-caddy
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      CAMPASS_DOMAIN: ${CAMPASS_DOMAIN:-campass.doantunanghy.dpdns.org}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /etc/campass/certs:/etc/caddy/certs:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2019/config/ >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    networks:
+      - campass_edge
+
+  cron-worker:
+    image: node:22-alpine
+    container_name: campass-cron-worker
+    restart: unless-stopped
+    env_file:
+      - /etc/campass/.env.production
+    environment:
+      TZ: Asia/Ho_Chi_Minh
+      INTERNAL_WEB_URL: http://web:3000
+      PGHOST: postgres
+      PGPORT: 5432
+      PGDATABASE: ${POSTGRES_DB:-campass}
+      PGUSER: ${POSTGRES_USER:-campass_app}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in /etc/campass/.env.production}
+    volumes:
+      - ./cron-outbox-and-backup.sh:/usr/local/bin/campass-cron.sh:ro
+      - ./oci-s3-upload.mjs:/usr/local/bin/oci-s3-upload.mjs:ro
+      - /var/backups/campass:/var/backups/campass
+    depends_on:
+      postgres:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        apk add --no-cache curl openssl postgresql16-client tzdata >/dev/null &&
+        chmod +x /usr/local/bin/campass-cron.sh &&
+        printf '* * * * * /usr/local/bin/campass-cron.sh outbox >> /proc/1/fd/1 2>&1\n30 2 * * * /usr/local/bin/campass-cron.sh backup >> /proc/1/fd/1 2>&1\n' > /etc/crontabs/root &&
+        echo "[cron-worker] Started (outbox every 1m, encrypted OCI S3 backup daily 02:30 ICT)" &&
+        exec crond -f -l 6
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    networks:
+      - campass_internal
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  campass_internal:
+    driver: bridge
+    internal: false
+  campass_edge:
+    driver: bridge

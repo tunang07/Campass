@@ -57,24 +57,17 @@ export async function getVietnameseOgFonts(): Promise<OgFontDefinition[]> {
   return cachedFontsPromise;
 }
 
-/**
- * Kiểm tra chặt URL ảnh ngoài chỉ thuộc đúng domain ImageKit đã cấu hình (chống SSRF).
- */
-export function isAllowedImageKitPosterUrl(
-  rawUrl: string,
-  configuredEndpoint: string = getEnv().NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT
+function matchesAllowedHttpsEndpoint(
+  target: URL,
+  configuredEndpoint: string
 ): boolean {
+  const trimmedEndpoint = configuredEndpoint.trim();
+  if (!trimmedEndpoint) {
+    return false;
+  }
   try {
-    const target = new URL(rawUrl);
-    const allowed = new URL(configuredEndpoint);
-
-    if (target.protocol !== 'https:') {
-      return false;
-    }
-    if (target.username || target.password) {
-      return false;
-    }
-    if (target.port && target.port !== '443') {
+    const allowed = new URL(trimmedEndpoint);
+    if (allowed.protocol !== 'https:') {
       return false;
     }
     if (target.hostname.toLowerCase() !== allowed.hostname.toLowerCase()) {
@@ -91,6 +84,36 @@ export function isAllowedImageKitPosterUrl(
     }
 
     return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Kiểm tra chặt URL ảnh ngoài chỉ thuộc đúng domain ImageKit hoặc OCI Object Storage CDN đã cấu hình (chống SSRF).
+ */
+export function isAllowedImageKitPosterUrl(
+  rawUrl: string,
+  configuredEndpoint: string = getEnv().NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT,
+  configuredOciCdnEndpoint: string = getEnv().NEXT_PUBLIC_OCI_MEDIA_CDN_URL
+): boolean {
+  try {
+    const target = new URL(rawUrl);
+
+    if (target.protocol !== 'https:') {
+      return false;
+    }
+    if (target.username || target.password) {
+      return false;
+    }
+    if (target.port && target.port !== '443') {
+      return false;
+    }
+
+    return (
+      matchesAllowedHttpsEndpoint(target, configuredEndpoint) ||
+      matchesAllowedHttpsEndpoint(target, configuredOciCdnEndpoint)
+    );
   } catch {
     return false;
   }
@@ -173,12 +196,19 @@ export async function loadPosterImageDataUri(
     }
   }
 
-  // 3. External image -> ONLY configured ImageKit domain + 3s timeout + no redirects (Anti-SSRF)
+  // 3. External image -> ONLY configured ImageKit / OCI Media CDN domain + 3s timeout + no redirects (Anti-SSRF)
   const configuredEndpoint =
     options?.configuredImageKitEndpoint ??
     getEnv().NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT;
+  const configuredOciCdnEndpoint = getEnv().NEXT_PUBLIC_OCI_MEDIA_CDN_URL;
 
-  if (!isAllowedImageKitPosterUrl(trimmed, configuredEndpoint)) {
+  if (
+    !isAllowedImageKitPosterUrl(
+      trimmed,
+      configuredEndpoint,
+      configuredOciCdnEndpoint
+    )
+  ) {
     return null;
   }
 
@@ -187,8 +217,11 @@ export async function loadPosterImageDataUri(
 
   try {
     const optimizedUrl = new URL(trimmed);
-    // Yêu cầu JPEG nhẹ từ ImageKit vì Satori render JPEG/PNG nhanh và ổn định nhất
-    optimizedUrl.searchParams.set('tr', 'w-540,h-540,c-at_max,q-78,f-jpg');
+    // Yêu cầu JPEG nhẹ từ ImageKit vì Satori render JPEG/PNG nhanh và ổn định nhất;
+    // Ảnh lưu trên OCI Object Storage CDN đã được chuyển sang WebP/raster tối ưu trước khi upload.
+    if (optimizedUrl.hostname.toLowerCase().endsWith('imagekit.io')) {
+      optimizedUrl.searchParams.set('tr', 'w-540,h-540,c-at_max,q-78,f-jpg');
+    }
 
     const response = await fetchImpl(optimizedUrl.toString(), {
       method: 'GET',

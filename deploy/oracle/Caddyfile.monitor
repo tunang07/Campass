@@ -1,0 +1,28 @@
+# ==============================================================================
+# CamPass v5.1 — Status Page Reverse Proxy (AMD Micro #1)
+# Domain: status.doantunanghy.dpdns.org -> Uptime Kuma (:3001)
+# ==============================================================================
+
+{
+	email support@doantunanghy.dpdns.org
+}
+
+:80 {
+	redir https://{$STATUS_DOMAIN:status.doantunanghy.dpdns.org}{uri} 308
+}
+
+{$STATUS_DOMAIN:status.doantunanghy.dpdns.org} {
+	# Cloudflare Origin Certificate (or comment out for auto Let's Encrypt)
+	tls /etc/caddy/certs/origin.pem /etc/caddy/certs/origin.key
+
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		-Server
+	}
+
+	reverse_proxy uptime-kuma:3001
+}

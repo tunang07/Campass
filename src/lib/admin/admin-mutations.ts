@@ -923,7 +923,7 @@ export async function toggleSafeSpotAsAdmin(
 
 export interface AdminTestEmailResult {
   targetEmail: string;
-  mode: 'console' | 'brevo_live' | 'resend_live';
+  mode: 'console' | 'brevo_live' | 'resend_live' | 'oci_smtp_live';
   attempts: number;
   durationMs: number;
   messageId?: string;

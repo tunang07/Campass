@@ -192,7 +192,7 @@ export async function requestEduVerificationOtpAction(
 ): Promise<
   ActionResult<{
     sentTo: string;
-    mode: 'console' | 'brevo_live' | 'resend_live';
+    mode: 'console' | 'brevo_live' | 'resend_live' | 'oci_smtp_live';
     devPreviewOtp?: string;
   }>
 > {

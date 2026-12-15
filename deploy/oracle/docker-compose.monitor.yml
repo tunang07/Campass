@@ -1,0 +1,79 @@
+# ==============================================================================
+# CamPass v5.1 — Independent Monitoring Stack on Oracle AMD Micro #1
+# Node Specs: VM.Standard.E2.1.Micro (1/8 OCPU, 1 GB RAM, 50 GB Boot Volume)
+# Public Status Page: https://status.doantunanghy.dpdns.org
+# ==============================================================================
+
+name: campass-monitor
+
+services:
+  uptime-kuma:
+    image: louislam/uptime-kuma:1
+    container_name: campass-uptime-kuma
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Ho_Chi_Minh
+      NODE_OPTIONS: "--max-old-space-size=256"
+    volumes:
+      - uptime_kuma_data:/app/data
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+    networks:
+      - monitor_net
+
+  caddy-monitor:
+    image: caddy:2-alpine
+    container_name: campass-caddy-monitor
+    restart: unless-stopped
+    depends_on:
+      - uptime-kuma
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      STATUS_DOMAIN: ${STATUS_DOMAIN:-status.doantunanghy.dpdns.org}
+    volumes:
+      - ./Caddyfile.monitor:/etc/caddy/Caddyfile:ro
+      - /etc/campass/certs:/etc/caddy/certs:ro
+      - caddy_monitor_data:/data
+      - caddy_monitor_config:/config
+    deploy:
+      resources:
+        limits:
+          memory: 160M
+    networks:
+      - monitor_net
+
+  deep-probe:
+    image: alpine:3.21
+    container_name: campass-deep-probe
+    restart: unless-stopped
+    env_file:
+      - /etc/campass/.env.monitor
+    volumes:
+      - ./ops-monitor.sh:/usr/local/bin/ops-monitor.sh:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        apk add --no-cache curl jq tzdata >/dev/null &&
+        chmod +x /usr/local/bin/ops-monitor.sh &&
+        printf '*/2 * * * * /usr/local/bin/ops-monitor.sh >> /proc/1/fd/1 2>&1\n' > /etc/crontabs/root &&
+        echo "[deep-probe] Started (checks /api/health?deep=1 every 2 minutes)" &&
+        exec crond -f -l 6
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+    networks:
+      - monitor_net
+
+volumes:
+  uptime_kuma_data:
+  caddy_monitor_data:
+  caddy_monitor_config:
+
+networks:
+  monitor_net:
+    driver: bridge

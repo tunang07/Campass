@@ -1,11 +1,18 @@
 import { eq } from 'drizzle-orm';
+import nodemailer from 'nodemailer';
 import { getVietnamCurrentYmd } from '@/lib/age-guard';
 import { DOMAIN_TOPOLOGY } from '@/lib/domain';
-import { getEnv } from '@/lib/env';
+import { getEnv, type ServerEnv } from '@/lib/env';
 import { consumeRateLimit } from '@/lib/rate-limit';
 import { db, type AppDatabase } from '@/db';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { rateLimits } from '@/db/schema';
+
+export type EmailDeliveryMode =
+  | 'console'
+  | 'brevo_live'
+  | 'resend_live'
+  | 'oci_smtp_live';
 
 export type TransactionalEmailTag =
   | 'EDU_OTP'
@@ -22,10 +29,27 @@ export interface SendEmailInput {
   replyTo?: string;
 }
 
+export interface OciSmtpSendPayload {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+  from: string;
+  replyTo: string;
+  to: string;
+  subject: string;
+  html: string;
+  tag: TransactionalEmailTag;
+}
+
 export interface SendEmailOptions {
   maxAttempts?: number;
   baseBackoffMs?: number;
   fetchImpl?: typeof fetch;
+  smtpSendImpl?: (
+    payload: OciSmtpSendPayload
+  ) => Promise<{ messageId?: string }>;
   sleepImpl?: (ms: number) => Promise<void>;
   database?: AppDatabase;
   skipDbQuotaTracking?: boolean;
@@ -34,7 +58,7 @@ export interface SendEmailOptions {
 export interface SendEmailResult {
   delivered: boolean;
   skippedReason?: 'WISHLIST_DISABLED_IN_LIVE' | 'DAILY_QUOTA_RESERVED_FOR_OTP';
-  mode: 'console' | 'brevo_live' | 'resend_live';
+  mode: EmailDeliveryMode;
   messageId?: string;
   attempts: number;
   durationMs: number;
@@ -48,7 +72,7 @@ export interface ConsoleEmailLogEntry extends SendEmailInput {
 
 export interface EmailDeliveryLogEntry {
   timestamp: string;
-  mode: 'console' | 'brevo_live' | 'resend_live';
+  mode: EmailDeliveryMode;
   tag: TransactionalEmailTag;
   recipientDomain: string;
   sender: string;
@@ -243,11 +267,95 @@ async function sendViaResendApi(params: {
   return { messageId: data.id, httpStatus: response.status };
 }
 
+function hasOciSmtpConfigured(env: ServerEnv): boolean {
+  return (
+    env.OCI_SMTP_HOST.trim().length > 0 &&
+    env.OCI_SMTP_USER.trim().length > 0 &&
+    env.OCI_SMTP_PASS.trim().length > 0
+  );
+}
+
+async function sendViaOciSmtp(params: {
+  input: SendEmailInput;
+  senderName: string;
+  senderEmail: string;
+  replyTo: string;
+  env: ServerEnv;
+  smtpSendImpl?: (
+    payload: OciSmtpSendPayload
+  ) => Promise<{ messageId?: string }>;
+}): Promise<{ messageId?: string }> {
+  const host = params.env.OCI_SMTP_HOST.trim();
+  const parsedPort = Number.parseInt(params.env.OCI_SMTP_PORT.trim() || '587', 10);
+  const port =
+    Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535
+      ? parsedPort
+      : 587;
+  const secure = port === 465;
+  const user = params.env.OCI_SMTP_USER.trim();
+  const pass = params.env.OCI_SMTP_PASS.trim();
+  const from = `${params.senderName} <${params.senderEmail}>`;
+
+  const payload: OciSmtpSendPayload = {
+    host,
+    port,
+    secure,
+    user,
+    pass,
+    from,
+    replyTo: params.replyTo,
+    to: params.input.to,
+    subject: params.input.subject,
+    html: params.input.html,
+    tag: params.input.tag,
+  };
+
+  if (params.smtpSendImpl) {
+    return params.smtpSendImpl(payload);
+  }
+
+  const transporter = nodemailer.createTransport({
+    host: payload.host,
+    port: payload.port,
+    secure: payload.secure,
+    requireTLS: payload.port === 587,
+    auth: {
+      user: payload.user,
+      pass: payload.pass,
+    },
+    connectionTimeout: 8_000,
+    greetingTimeout: 8_000,
+    socketTimeout: 10_000,
+  });
+
+  try {
+    const info = await transporter.sendMail({
+      from: payload.from,
+      replyTo: payload.replyTo,
+      to: payload.to,
+      subject: payload.subject,
+      html: payload.html,
+      headers: {
+        'X-CamPass-Tag': payload.tag,
+      },
+    });
+    return {
+      messageId:
+        typeof info.messageId === 'string' && info.messageId.trim().length > 0
+          ? info.messageId
+          : undefined,
+    };
+  } finally {
+    transporter.close();
+  }
+}
+
 /**
- * EmailProvider Abstraction (CamPass v4.1 — Serverless-Safe Quota & Resend Failover):
- * - `EMAIL_MODE=console`: Local development default — logs OTP + rendered payload without hitting Brevo quota.
+ * EmailProvider Abstraction (CamPass v5.1 — OCI Email Delivery + Serverless-Safe Quota & Multi-Provider Failover):
+ * - `EMAIL_MODE=console`: Local development default — logs OTP + rendered payload without hitting external quota.
+ * - `EMAIL_MODE=oci_smtp_live`: Oracle Cloud Infrastructure Email Delivery SMTP TLS (3,000 emails/month Always Free).
  * - `EMAIL_MODE=brevo_live`: Brevo HTTP REST API with strict 2-attempt exponential backoff,
- *   PostgreSQL atomic daily quota guard (`180 / 240 / 300`), Wishlist cut-switch, and optional Resend failover.
+ *   PostgreSQL atomic daily quota guard (`180 / 240 / 300`), Wishlist cut-switch, and Resend / OCI SMTP failover.
  * - `EMAIL_MODE=resend_live`: Direct Resend HTTP REST API.
  */
 export async function sendTransactionalEmail(
@@ -350,10 +458,17 @@ export async function sendTransactionalEmail(
   }
 
   const fetchFn = options?.fetchImpl ?? fetch;
+  const maxAttempts = Math.min(Math.max(options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS, 1), 2);
+  const baseBackoffMs = options?.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
+  const sleepFn = options?.sleepImpl ?? defaultSleep;
 
   // Kiểm tra bộ gác hạn ngạch bền vững trên PostgreSQL (nếu không tắt trong unit test thuần)
   let currentCount = 0;
-  if (!options?.skipDbQuotaTracking && options?.fetchImpl === undefined) {
+  if (
+    !options?.skipDbQuotaTracking &&
+    options?.fetchImpl === undefined &&
+    options?.smtpSendImpl === undefined
+  ) {
     const quota = await reserveDailyEmailQuotaSlot({
       tag: input.tag,
       database: options?.database,
@@ -393,6 +508,37 @@ export async function sendTransactionalEmail(
         };
       }
 
+      // Hoặc chuyển mạch sang Oracle Cloud Email Delivery SMTP nếu đã cấu hình
+      if (hasOciSmtpConfigured(env)) {
+        const ociRes = await sendViaOciSmtp({
+          input,
+          senderName: env.BREVO_SENDER_NAME,
+          senderEmail: env.BREVO_SENDER_EMAIL,
+          replyTo,
+          env,
+          smtpSendImpl: options?.smtpSendImpl,
+        });
+        const durationMs = Date.now() - startedAt;
+        recordDeliveryLog({
+          timestamp: new Date().toISOString(),
+          mode: 'oci_smtp_live',
+          tag: input.tag,
+          recipientDomain,
+          sender: env.BREVO_SENDER_EMAIL,
+          status: 'DELIVERED',
+          attempts: 1,
+          durationMs,
+          messageId: ociRes.messageId,
+        });
+        return {
+          delivered: true,
+          mode: 'oci_smtp_live',
+          messageId: ociRes.messageId,
+          attempts: 1,
+          durationMs,
+        };
+      }
+
       const durationMs = Date.now() - startedAt;
       recordDeliveryLog({
         timestamp: new Date().toISOString(),
@@ -403,7 +549,7 @@ export async function sendTransactionalEmail(
         status: 'SKIPPED_QUOTA',
         attempts: 0,
         durationMs,
-        errorMessage: `Skipped ${input.tag} to preserve Brevo 300/day OTP reserve`,
+        errorMessage: `Skipped ${input.tag} to preserve daily OTP email reserve`,
       });
       return {
         delivered: false,
@@ -413,6 +559,89 @@ export async function sendTransactionalEmail(
         durationMs,
       };
     }
+  }
+
+  // Nhánh chính Oracle Cloud Infrastructure Email Delivery (3.000 email/tháng Always Free)
+  if (env.EMAIL_MODE === 'oci_smtp_live') {
+    if (!hasOciSmtpConfigured(env)) {
+      const msg =
+        '[EmailProvider] OCI_SMTP_HOST, OCI_SMTP_USER và OCI_SMTP_PASS bắt buộc phải có khi EMAIL_MODE=oci_smtp_live';
+      recordDeliveryLog({
+        timestamp: new Date().toISOString(),
+        mode: 'oci_smtp_live',
+        tag: input.tag,
+        recipientDomain,
+        sender: env.BREVO_SENDER_EMAIL,
+        status: 'FAILED',
+        attempts: 0,
+        durationMs: Date.now() - startedAt,
+        errorMessage: msg,
+      });
+      throw new Error(msg);
+    }
+
+    let lastSmtpError: Error | null = null;
+    let smtpAttempts = 0;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      smtpAttempts = attempt;
+      try {
+        const ociRes = await sendViaOciSmtp({
+          input,
+          senderName: env.BREVO_SENDER_NAME,
+          senderEmail: env.BREVO_SENDER_EMAIL,
+          replyTo,
+          env,
+          smtpSendImpl: options?.smtpSendImpl,
+        });
+        const durationMs = Date.now() - startedAt;
+        recordDeliveryLog({
+          timestamp: new Date().toISOString(),
+          mode: 'oci_smtp_live',
+          tag: input.tag,
+          recipientDomain,
+          sender: env.BREVO_SENDER_EMAIL,
+          status: 'DELIVERED',
+          attempts: smtpAttempts,
+          durationMs,
+          messageId: ociRes.messageId,
+        });
+        return {
+          delivered: true,
+          mode: 'oci_smtp_live',
+          messageId: ociRes.messageId,
+          attempts: smtpAttempts,
+          durationMs,
+        };
+      } catch (error) {
+        lastSmtpError =
+          error instanceof Error
+            ? error
+            : new Error('[EmailProvider/OCI-SMTP] Lỗi kết nối SMTP tới Oracle Email Delivery');
+        if (attempt >= maxAttempts) {
+          break;
+        }
+        await sleepFn(baseBackoffMs * Math.pow(2, attempt - 1));
+      }
+    }
+
+    const finalSmtpError =
+      lastSmtpError ??
+      new Error('[EmailProvider/OCI-SMTP] Không thể gửi email qua Oracle Email Delivery');
+
+    recordDeliveryLog({
+      timestamp: new Date().toISOString(),
+      mode: 'oci_smtp_live',
+      tag: input.tag,
+      recipientDomain,
+      sender: env.BREVO_SENDER_EMAIL,
+      status: 'FAILED',
+      attempts: smtpAttempts,
+      durationMs: Date.now() - startedAt,
+      errorMessage: finalSmtpError.message,
+    });
+
+    throw finalSmtpError;
   }
 
   // Nếu chọn trực tiếp resend_live hoặc Brevo đã vượt mốc cảnh báo 250/300 và có RESEND_API_KEY
@@ -465,10 +694,6 @@ export async function sendTransactionalEmail(
     });
     throw new Error(msg);
   }
-
-  const maxAttempts = Math.min(Math.max(options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS, 1), 2);
-  const baseBackoffMs = options?.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
-  const sleepFn = options?.sleepImpl ?? defaultSleep;
 
   let lastError: Error | null = null;
   let lastHttpStatus: number | undefined;
@@ -534,7 +759,7 @@ export async function sendTransactionalEmail(
         `[EmailProvider] Brevo API trả mã lỗi ${response.status}: ${errBody}`
       );
 
-      // Failover tức thì sang Resend nếu Brevo trả 429 (chạm trần ngày)
+      // Failover tức thì sang Resend hoặc OCI Email Delivery SMTP nếu Brevo trả 429 (chạm trần ngày)
       if (response.status === 429 && env.RESEND_API_KEY.trim().length > 0) {
         const resendRes = await sendViaResendApi({
           input,
@@ -561,6 +786,36 @@ export async function sendTransactionalEmail(
           delivered: true,
           mode: 'resend_live',
           messageId: resendRes.messageId,
+          attempts: attemptsMade,
+          durationMs,
+        };
+      }
+
+      if (response.status === 429 && hasOciSmtpConfigured(env)) {
+        const ociRes = await sendViaOciSmtp({
+          input,
+          senderName: env.BREVO_SENDER_NAME,
+          senderEmail: env.BREVO_SENDER_EMAIL,
+          replyTo,
+          env,
+          smtpSendImpl: options?.smtpSendImpl,
+        });
+        const durationMs = Date.now() - startedAt;
+        recordDeliveryLog({
+          timestamp: new Date().toISOString(),
+          mode: 'oci_smtp_live',
+          tag: input.tag,
+          recipientDomain,
+          sender: env.BREVO_SENDER_EMAIL,
+          status: 'DELIVERED',
+          attempts: attemptsMade,
+          durationMs,
+          messageId: ociRes.messageId,
+        });
+        return {
+          delivered: true,
+          mode: 'oci_smtp_live',
+          messageId: ociRes.messageId,
           attempts: attemptsMade,
           durationMs,
         };

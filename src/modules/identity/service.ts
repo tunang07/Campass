@@ -915,7 +915,7 @@ export async function requestEduVerificationOtpForUser(
 ): Promise<
   ActionResult<{
     sentTo: string;
-    mode: 'console' | 'brevo_live' | 'resend_live';
+    mode: 'console' | 'brevo_live' | 'resend_live' | 'oci_smtp_live';
     devPreviewOtp?: string;
   }>
 > {

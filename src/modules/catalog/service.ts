@@ -24,6 +24,7 @@ import {
   HANOI_DISTRICTS,
   HANOI_DISTRICT_LABELS,
 } from '@/lib/constants/hanoi';
+import { getEnv } from '@/lib/env';
 import { moderateListingContent } from '@/lib/moderation';
 import { buildNormalizedListingSearchText } from '@/lib/search/normalize-vi';
 import { recordTelemetryEvent } from '@/lib/telemetry';
@@ -42,6 +43,19 @@ const MAX_LISTING_IMAGE_URL_LENGTH = 720_000;
 const SAFE_DATA_IMAGE_PREFIX_REGEX =
   /^data:image\/(webp|jpeg|png|svg\+xml)(;charset=utf-8)?;(base64|utf8),/i;
 
+function getConfiguredOciMediaHost(): string | null {
+  const raw = getEnv().NEXT_PUBLIC_OCI_MEDIA_CDN_URL.trim();
+  if (!raw) {
+    return null;
+  }
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' ? parsed.hostname.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
 export function isAllowedListingImageUrl(rawUrl: string): boolean {
   const url = rawUrl.trim();
   if (url.length === 0 || url.length > MAX_LISTING_IMAGE_URL_LENGTH) {
@@ -58,7 +72,18 @@ export function isAllowedListingImageUrl(rawUrl: string): boolean {
     if (parsed.protocol !== 'https:') {
       return false;
     }
-    if (parsed.hostname !== 'ik.imagekit.io') {
+    if (parsed.username || parsed.password) {
+      return false;
+    }
+    if (parsed.port && parsed.port !== '443') {
+      return false;
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    const ociMediaHost = getConfiguredOciMediaHost();
+    const isAllowedHost =
+      hostname === 'ik.imagekit.io' ||
+      (ociMediaHost !== null && hostname === ociMediaHost);
+    if (!isAllowedHost) {
       return false;
     }
     // Chặn tuyệt đối file .heic / .heif thô trên CDN để không bao giờ rò rỉ tọa độ GPS gốc

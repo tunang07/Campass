@@ -22,7 +22,7 @@ export function EduVerificationForm({
 }: {
   isEduVerified: boolean;
   currentEduEmail: string | null;
-  emailMode: 'console' | 'brevo_live' | 'resend_live';
+  emailMode: 'console' | 'brevo_live' | 'resend_live' | 'oci_smtp_live';
   enableEduOtpUi: boolean;
 }): React.JSX.Element {
   const router = useRouter();

@@ -1,0 +1,34 @@
+# Dependencies & Build Artifacts
+node_modules
+.next
+out
+coverage
+.turbo
+.vercel
+
+# Local databases, logs & backups
+.local-pgdata
+.local-pgdata*
+backups
+*.enc
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Environment & Secrets (NEVER bake into standalone image)
+.env
+.env.*
+!.env.example
+
+# VCS, IDE & Docs
+.git
+.gitignore
+.github
+.vscode
+.idea
+docs
+infra
+tests
+playwright-report
+test-results
+*.md

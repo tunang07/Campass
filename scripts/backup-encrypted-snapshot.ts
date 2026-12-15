@@ -10,6 +10,7 @@ import {
 } from '../src/db/index';
 import { runDatabaseMigrations } from '../src/db/migrate-runner';
 import { decryptSensitiveText, encryptSensitiveText } from '../src/lib/crypto';
+import { putObjectToOciS3 } from '../src/lib/oci/s3-sigv4';
 
 dotenv.config({ path: path.resolve(process.cwd(), '.env.local'), quiet: true });
 dotenv.config({ path: path.resolve(process.cwd(), '.env'), quiet: true });
@@ -86,11 +87,47 @@ async function main(): Promise<void> {
       throw new Error('Encrypted backup verification mismatch');
     }
 
+    let ociBackupKey: string | null = null;
+    const ociEndpoint = (process.env.OCI_S3_ENDPOINT ?? '').trim();
+    const ociBackupBucket = (process.env.OCI_S3_BACKUP_BUCKET ?? '').trim();
+    const ociRegion = (process.env.OCI_S3_REGION ?? 'ap-singapore-1').trim();
+    const ociAccessKeyId = (process.env.OCI_S3_ACCESS_KEY_ID ?? '').trim();
+    const ociSecretAccessKey = (process.env.OCI_S3_SECRET_ACCESS_KEY ?? '').trim();
+
+    if (
+      ociEndpoint &&
+      ociBackupBucket &&
+      ociAccessKeyId &&
+      ociSecretAccessKey
+    ) {
+      const stamp = new Date()
+        .toISOString()
+        .replace(/[:.]/g, '-')
+        .replace('T', '_')
+        .replace('Z', '');
+      ociBackupKey = `snapshots/campass-${stamp}.enc`;
+      await putObjectToOciS3({
+        config: {
+          endpoint: ociEndpoint,
+          region: ociRegion || 'ap-singapore-1',
+          bucket: ociBackupBucket,
+          accessKeyId: ociAccessKeyId,
+          secretAccessKey: ociSecretAccessKey,
+        },
+        objectKey: ociBackupKey,
+        body: Buffer.from(encryptedEnvelope, 'utf8'),
+        contentType: 'application/octet-stream',
+        cacheControl: 'no-store',
+      });
+    }
+
     console.info('[CamPass Encrypted Backup Verified]', {
       file: outFile,
       tablesBackedUp: restoredJson.tableCount,
       totalRowsBackedUp: restoredJson.totalRows,
       encryptedBytes: Buffer.byteLength(encryptedEnvelope, 'utf8'),
+      ociBackupBucket: ociBackupKey ? ociBackupBucket : null,
+      ociBackupKey,
     });
   } finally {
     await closeDatabaseConnections();

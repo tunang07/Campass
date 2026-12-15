@@ -80,6 +80,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       database: databaseProbe,
       emailMode: env.EMAIL_MODE,
       emailSender: env.BREVO_SENDER_EMAIL,
+      mediaStorageProvider: env.MEDIA_STORAGE_PROVIDER,
       featureFlags: {
         wishlistEmailsEnabled: env.ENABLE_WISHLIST_EMAILS,
         eduOtpUiEnabled: env.ENABLE_EDU_OTP_UI,

@@ -31,9 +31,40 @@ const ogEdgeCacheHeaders = [
   },
 ];
 
+function buildImageRemotePatterns(): NonNullable<
+  NextConfig['images']
+>['remotePatterns'] {
+  const patterns: NonNullable<NextConfig['images']>['remotePatterns'] = [
+    ...STRICT_IMAGE_REMOTE_PATTERNS,
+  ];
+  const rawOciCdn = (process.env.NEXT_PUBLIC_OCI_MEDIA_CDN_URL ?? '').trim();
+  if (rawOciCdn) {
+    try {
+      const parsed = new URL(rawOciCdn);
+      const host = parsed.hostname.toLowerCase();
+      if (
+        parsed.protocol === 'https:' &&
+        host !== 'ik.imagekit.io' &&
+        !host.endsWith('.doantunanghy.dpdns.org')
+      ) {
+        patterns.push({
+          protocol: 'https',
+          hostname: host,
+          pathname: '/**',
+        });
+      }
+    } catch {
+      // Bỏ qua nếu URL OCI Media CDN chưa được cấu hình hợp lệ lúc build
+    }
+  }
+  return patterns;
+}
+
 const nextConfig: NextConfig = {
+  output: process.env.BUILD_STANDALONE === '1' ? 'standalone' : undefined,
   cacheComponents: true,
   partialPrefetching: true,
+  cacheMaxMemorySize: 128 * 1024 * 1024, // 128 MB persistent in-memory cache cho tự host trên Oracle ARM (12 GB RAM)
   reactStrictMode: true,
   poweredByHeader: false,
   allowedDevOrigins: getLocalDevOrigins(),
@@ -48,7 +79,7 @@ const nextConfig: NextConfig = {
     '/u/[username]/opengraph-image': ['./src/assets/fonts/**/*'],
   },
   images: {
-    remotePatterns: STRICT_IMAGE_REMOTE_PATTERNS,
+    remotePatterns: buildImageRemotePatterns(),
   },
   async redirects() {
     const appUrl = (process.env.NEXT_PUBLIC_APP_URL ?? '').trim();
@@ -84,6 +115,7 @@ const nextConfig: NextConfig = {
         headers: buildSecurityHeaders({
           isProduction: isHttpsProduction,
           appUrl: process.env.NEXT_PUBLIC_APP_URL,
+          ociMediaCdnUrl: process.env.NEXT_PUBLIC_OCI_MEDIA_CDN_URL,
         }),
       },
       {
