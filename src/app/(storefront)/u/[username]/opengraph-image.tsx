@@ -3,7 +3,6 @@ import { HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
 import { getVietnameseOgFonts } from '@/lib/og/vietnamese-fonts';
 import { getTrustPassportByUsername } from '@/modules/trust';
 
-export const runtime = 'nodejs';
 export const size = { width: 1200, height: 630 };
 export const contentType = 'image/png';
 

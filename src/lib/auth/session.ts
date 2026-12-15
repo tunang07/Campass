@@ -1,5 +1,7 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { cookies } from 'next/headers';
+import { unstable_rethrow } from 'next/navigation';
+import { connection } from 'next/server';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { db } from '@/db';
 import { users } from '@/db/schema';
@@ -22,18 +24,21 @@ export type CurrentUserProfile = typeof users.$inferSelect & {
 };
 
 export async function getAuthenticatedIdentity(): Promise<AuthenticatedIdentity | null> {
+  await connection();
   const env = getEnv();
   const cookieStore = await cookies();
 
   if (isLocalDemoAuthEnabled(env)) {
     const rawCookie = cookieStore.get(LOCAL_DEMO_COOKIE_NAME)?.value;
-    const localSession = decodeSignedLocalSession(rawCookie);
-    if (localSession) {
-      return {
-        id: localSession.userId,
-        email: localSession.email,
-        source: 'local_demo',
-      };
+    if (rawCookie) {
+      const localSession = decodeSignedLocalSession(rawCookie);
+      if (localSession) {
+        return {
+          id: localSession.userId,
+          email: localSession.email,
+          source: 'local_demo',
+        };
+      }
     }
   }
 
@@ -53,7 +58,8 @@ export async function getAuthenticatedIdentity(): Promise<AuthenticatedIdentity 
       email: data.user.email,
       source: 'supabase',
     };
-  } catch {
+  } catch (err) {
+    unstable_rethrow(err);
     return null;
   }
 }

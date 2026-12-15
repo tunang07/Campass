@@ -7,7 +7,6 @@ import {
 } from '@/lib/utils';
 import { getListingDetailBySlug } from '@/services/search.service';
 
-export const runtime = 'nodejs';
 export const size = {
   width: 1200,
   height: 630,

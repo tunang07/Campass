@@ -1,5 +1,6 @@
 import React from 'react';
 import { eq } from 'drizzle-orm';
+import { unstable_rethrow } from 'next/navigation';
 import { db } from '@/db';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { favorites } from '@/db/schema';
@@ -52,7 +53,8 @@ export async function StorefrontHeaderAuthSlot(): Promise<React.JSX.Element> {
         savedIds={favRows.map((row) => row.listingId)}
       />
     );
-  } catch {
+  } catch (err) {
+    unstable_rethrow(err);
     return <HeaderAuthControls viewer={null} unreadCount={0} savedIds={[]} />;
   }
 }

@@ -1,33 +1,40 @@
+import React, { Suspense } from 'react';
 import { redirect } from 'next/navigation';
 import { OnboardingForm } from '@/components/auth/OnboardingForm';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
-import { db } from '@/db';
-import { hanoiLandmarks } from '@/db/schema';
-import {
-  getAuthenticatedIdentity,
-  getCurrentUserProfile,
-} from '@/lib/auth/session';
+import { Skeleton } from '@/components/ui/skeleton';
+import { getAuthenticatedIdentity, getCurrentUserProfile } from '@/lib/auth/session';
+import { getCachedReferenceData } from '@/lib/dal/cached-storefront';
 
-export default async function OnboardingPage(): Promise<React.JSX.Element> {
+function OnboardingSkeleton(): React.JSX.Element {
+  return (
+    <div className="px-4 py-8 sm:py-10">
+      <div className="mx-auto max-w-2xl">
+        <Skeleton className="h-[460px] w-full rounded-2xl" />
+      </div>
+    </div>
+  );
+}
+
+async function OnboardingContent(): Promise<React.JSX.Element> {
   const identity = await getAuthenticatedIdentity();
   if (!identity) {
     redirect('/login?next=/onboarding');
   }
 
-  const existingProfile = await getCurrentUserProfile();
+  const [existingProfile, referenceData] = await Promise.all([
+    getCurrentUserProfile(),
+    getCachedReferenceData(),
+  ]);
   if (existingProfile) {
     redirect('/dashboard');
   }
 
-  await ensureDatabaseReady();
-  const landmarks = await db
-    .select({
-      id: hanoiLandmarks.id,
-      slug: hanoiLandmarks.slug,
-      name: hanoiLandmarks.name,
-      district: hanoiLandmarks.district,
-    })
-    .from(hanoiLandmarks);
+  const landmarks = referenceData.landmarks.map((lm) => ({
+    id: lm.id,
+    slug: lm.slug,
+    name: lm.name,
+    district: lm.district,
+  }));
 
   return (
     <div className="px-4 py-8 sm:py-10">
@@ -35,5 +42,13 @@ export default async function OnboardingPage(): Promise<React.JSX.Element> {
         <OnboardingForm email={identity.email} landmarks={landmarks} />
       </div>
     </div>
+  );
+}
+
+export default function OnboardingPage(): React.JSX.Element {
+  return (
+    <Suspense fallback={<OnboardingSkeleton />}>
+      <OnboardingContent />
+    </Suspense>
   );
 }

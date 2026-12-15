@@ -1,4 +1,5 @@
 import React, { Suspense } from 'react';
+import { unstable_rethrow } from 'next/navigation';
 import {
   HomepageExperience,
   type HomeQuickFilter,
@@ -28,7 +29,8 @@ async function loadHomeFeedSafe(
 ): Promise<CachedStorefrontHomeDto> {
   try {
     return await getCachedStorefrontHomeFeed(clusterSlug, filter, 25);
-  } catch {
+  } catch (err) {
+    unstable_rethrow(err);
     return EMPTY_HOME_FEED;
   }
 }

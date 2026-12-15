@@ -1,5 +1,6 @@
 import React, { Suspense } from 'react';
 import Link from 'next/link';
+import { connection } from 'next/server';
 import { ArrowRight, BellPlus, MapPin, RotateCcw, SearchX } from 'lucide-react';
 import { ListingCard } from '@/components/listings/ListingCard';
 import {
@@ -67,6 +68,7 @@ async function SearchResultsContent({
 }: {
   searchParams: SearchPageParams;
 }): Promise<React.JSX.Element> {
+  await connection();
   const params = await searchParams;
 
   const validDistrict = HANOI_DISTRICTS.includes(params.district as HanoiDistrict)

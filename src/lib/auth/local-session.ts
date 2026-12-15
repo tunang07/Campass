@@ -19,7 +19,7 @@ export function encodeSignedLocalSession(payload: LocalSessionPayload): string {
 
 export function decodeSignedLocalSession(
   token: string | undefined,
-  nowMs: number = Date.now()
+  nowMs?: number
 ): LocalSessionPayload | null {
   if (!token) return null;
   const parts = token.split('.');
@@ -46,9 +46,10 @@ export function decodeSignedLocalSession(
       return null;
     }
 
+    const currentNowMs = nowMs ?? Date.now();
     if (
-      parsed.issuedAt > nowMs + CLOCK_SKEW_TOLERANCE_MS ||
-      nowMs - parsed.issuedAt > LOCAL_SESSION_TTL_MS
+      parsed.issuedAt > currentNowMs + CLOCK_SKEW_TOLERANCE_MS ||
+      currentNowMs - parsed.issuedAt > LOCAL_SESSION_TTL_MS
     ) {
       return null;
     }

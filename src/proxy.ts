@@ -59,7 +59,7 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   // 1. Hỗ trợ phiên Local Demo khi ALLOW_LOCAL_DEMO_AUTH=true (mặc định khóa cứng trên Vercel Prod)
   if (isLocalDemoAuthEnabled()) {
     const localToken = request.cookies.get(LOCAL_DEMO_COOKIE_NAME)?.value;
-    if (decodeSignedLocalSession(localToken)) {
+    if (localToken && decodeSignedLocalSession(localToken)) {
       hasAuthenticatedSession = true;
     }
   }

@@ -14,6 +14,7 @@ next-env.d.ts
 
 # Local PGlite & Test Data
 /.local-pgdata/
+/.local-pgdata.pid.lock
 /backups/
 /playwright-report/
 /test-results/

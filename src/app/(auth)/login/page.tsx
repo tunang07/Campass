@@ -1,16 +1,30 @@
+import React, { Suspense } from 'react';
 import { redirect } from 'next/navigation';
 import { LoginForm } from '@/components/auth/LoginForm';
+import { Skeleton } from '@/components/ui/skeleton';
 import { getCurrentUserProfile } from '@/lib/auth/session';
 import { getEnv, isLocalDemoAuthEnabled } from '@/lib/env';
 import { sanitizeInternalRedirectPath } from '@/lib/utils';
 
-export default async function LoginPage({
+function LoginPageSkeleton(): React.JSX.Element {
+  return (
+    <div className="px-4 py-8 sm:py-12">
+      <div className="mx-auto max-w-4xl">
+        <Skeleton className="h-[420px] w-full rounded-2xl" />
+      </div>
+    </div>
+  );
+}
+
+async function LoginContent({
   searchParams,
 }: {
   searchParams: Promise<{ next?: string }>;
 }): Promise<React.JSX.Element> {
-  const profile = await getCurrentUserProfile();
-  const params = await searchParams;
+  const [profile, params] = await Promise.all([
+    getCurrentUserProfile(),
+    searchParams,
+  ]);
   const nextPath = sanitizeInternalRedirectPath(params.next, '/');
 
   if (profile) {
@@ -32,5 +46,17 @@ export default async function LoginPage({
         />
       </div>
     </div>
+  );
+}
+
+export default function LoginPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ next?: string }>;
+}): React.JSX.Element {
+  return (
+    <Suspense fallback={<LoginPageSkeleton />}>
+      <LoginContent searchParams={searchParams} />
+    </Suspense>
   );
 }

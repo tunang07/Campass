@@ -38,6 +38,10 @@ import {
   reviews,
   users,
 } from '@/db/schema';
+import {
+  decodeSignedLocalSession,
+  encodeSignedLocalSession,
+} from '@/lib/auth/local-session';
 import { updateStorefrontCacheTags } from '@/lib/cache';
 import {
   getCachedActiveBundles,
@@ -423,5 +427,45 @@ describe('Phase 1D — Next.js 16.5 use cache Public DTOs, Tag Invalidation & Hy
     const prodCsp = buildContentSecurityPolicy({ isProduction: true });
     expect(prodCsp).not.toContain("'unsafe-eval'");
     expect(prodCsp).not.toContain('nonce-');
+
+    // Khẳng định 0 route segment config cũ không tương thích với cacheComponents trong toàn bộ src/app/
+    const appFiles = walkTsFiles(path.join(projectRoot, 'src', 'app'));
+    const incompatibleConfigRegex =
+      /export\s+const\s+(runtime|dynamic|revalidate|fetchCache|dynamicParams|experimental_ppr)\b/;
+    const offendingRoutes = appFiles
+      .filter((file) => incompatibleConfigRegex.test(fs.readFileSync(file, 'utf8')))
+      .map((file) => path.relative(projectRoot, file));
+    expect(offendingRoutes).toEqual([]);
+  });
+
+  it('defers Date.now() in decodeSignedLocalSession until token format & HMAC are verified', () => {
+    const dateNowSpy = vi.spyOn(Date, 'now');
+    try {
+      expect(decodeSignedLocalSession(undefined)).toBeNull();
+      expect(decodeSignedLocalSession('')).toBeNull();
+      expect(decodeSignedLocalSession('invalid-without-dot')).toBeNull();
+      expect(decodeSignedLocalSession('bad.sig')).toBeNull();
+      expect(dateNowSpy).not.toHaveBeenCalled();
+
+      const fixedNow = 1_760_000_000_000;
+      const validToken = encodeSignedLocalSession({
+        userId: sellerId,
+        email: 'seller@example.com',
+        issuedAt: fixedNow - 10_000,
+      });
+      const decodedWithExplicitNow = decodeSignedLocalSession(
+        validToken,
+        fixedNow
+      );
+      expect(decodedWithExplicitNow?.userId).toBe(sellerId);
+      expect(dateNowSpy).not.toHaveBeenCalled();
+
+      dateNowSpy.mockReturnValue(fixedNow);
+      const decodedWithLazyNow = decodeSignedLocalSession(validToken);
+      expect(decodedWithLazyNow?.userId).toBe(sellerId);
+      expect(dateNowSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      dateNowSpy.mockRestore();
+    }
   });
 });
