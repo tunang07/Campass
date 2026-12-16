@@ -1,12 +1,20 @@
 import 'server-only';
 
-import { metric } from '@vercel/functions';
+import { metric } from '@/lib/telemetry';
 import { and, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type AppDatabase } from '@/db';
+import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { meetupAppointments, users } from '@/db/schema';
-import { decryptSensitiveText, encryptSensitiveText } from '@/lib/crypto';
-import { recordTelemetryEvent } from '@/lib/telemetry';
+import {
+  buildUserBankAccountAad,
+  decryptSensitiveText,
+  encryptSensitiveText,
+} from '@/lib/crypto';
+import {
+  captureServerException,
+  recordTelemetryEvent,
+} from '@/lib/telemetry';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 import {
   findVietnamBankByBin,
@@ -107,6 +115,8 @@ function emptyPayoutBankSummary(): PayoutBankSummaryDto {
  * KHÔNG BAO GIỜ trả STK gốc đầy đủ hay ciphertext ra Client.
  */
 export function buildPayoutBankSummaryFromUserRow(row: {
+  id?: string;
+  userId?: string;
   bankBin: string | null;
   bankAccountEncrypted: string | null;
   bankAccountHolderName: string | null;
@@ -120,11 +130,25 @@ export function buildPayoutBankSummaryFromUserRow(row: {
     return emptyPayoutBankSummary();
   }
 
+  const resolvedUserId = row.id ?? row.userId;
   let maskedAccountNumber = '****';
   try {
-    const plain = decryptSensitiveText(row.bankAccountEncrypted);
+    const plain = decryptSensitiveText(
+      row.bankAccountEncrypted,
+      resolvedUserId
+        ? {
+            aad: buildUserBankAccountAad(resolvedUserId),
+            allowLegacyUnboundV1: true,
+          }
+        : undefined
+    );
     maskedAccountNumber = maskBankAccountNumber(plain);
-  } catch {
+  } catch (err) {
+    captureServerException(err, {
+      action: 'payments.payout_bank_summary',
+      stage: 'decrypt_bank_account',
+      userId: resolvedUserId,
+    });
     maskedAccountNumber = '****';
   }
 
@@ -143,6 +167,7 @@ export async function getMyPayoutBankSummaryForUser(
 ): Promise<PayoutBankSummaryDto> {
   const rows = await database
     .select({
+      id: users.id,
       bankBin: users.bankBin,
       bankAccountEncrypted: users.bankAccountEncrypted,
       bankAccountHolderName: users.bankAccountHolderName,
@@ -225,7 +250,9 @@ export async function updatePayoutBankForUser(
     }
 
     const accountNumber = parsed.data.accountNumber!;
-    const encryptedAccount = encryptSensitiveText(accountNumber);
+    const encryptedAccount = encryptSensitiveText(accountNumber, {
+      aad: buildUserBankAccountAad(userId),
+    });
     const normalizedHolder = parsed.data.accountHolderName
       ? normalizeBankAccountHolderName(parsed.data.accountHolderName)
       : '';
@@ -295,6 +322,9 @@ export async function getBuyerMeetupVietQrForUser(params: {
     }
 
     const database = params.database ?? db;
+    if (database === db) {
+      await ensureDatabaseReady();
+    }
     const now = params.now ?? new Date();
 
     const rows = await database
@@ -387,9 +417,19 @@ export async function getBuyerMeetupVietQrForUser(params: {
     let decryptedAccountNumber: string;
     try {
       decryptedAccountNumber = decryptSensitiveText(
-        row.sellerBankAccountEncrypted
+        row.sellerBankAccountEncrypted,
+        {
+          aad: buildUserBankAccountAad(row.sellerId),
+          allowLegacyUnboundV1: true,
+        }
       ).trim();
-    } catch {
+    } catch (err) {
+      captureServerException(err, {
+        action: 'payments.get_buyer_meetup_vietqr',
+        stage: 'decrypt_bank_account',
+        userId: row.sellerId,
+        extra: { appointmentId: row.id },
+      });
       outcome = 'decrypt_error';
       return actionErr(
         'INTERNAL_ERROR',

@@ -7,17 +7,21 @@ import { toast } from 'sonner';
 import {
   AlertTriangle,
   CalendarCheck,
-  Clock,
   Lock,
   MapPin,
   ShieldCheck,
   TrainFront,
 } from 'lucide-react';
 import { createMeetupAppointmentAction } from '@/actions/appointment.actions';
+import {
+  buildVnQuickMeetupSlots,
+  MeetupScheduleFields,
+  toMeetupScheduledIsoOrNull,
+} from '@/components/appointments/MeetupScheduleFields';
 import { cn, formatReferencePriceVnd } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input, Label } from '@/components/ui/input';
+import { Label } from '@/components/ui/input';
 import { ResponsiveSheet } from '@/components/ui/responsive-sheet';
 
 export interface SafeSpotChoice {
@@ -27,40 +31,6 @@ export interface SafeSpotChoice {
   safeSpotHint: string;
   isMinorSafeSpot: boolean;
   distanceLabel?: string;
-}
-
-function buildQuickTimeSlots(): Array<{ label: string; localValue: string }> {
-  const toLocalInput = (d: Date): string =>
-    new Date(d.getTime() - d.getTimezoneOffset() * 60000)
-      .toISOString()
-      .slice(0, 16);
-
-  const now = new Date();
-  const todayAfternoon = new Date(now);
-  todayAfternoon.setHours(16, 30, 0, 0);
-
-  const tomorrowMorning = new Date(now.getTime() + 24 * 3600 * 1000);
-  tomorrowMorning.setHours(10, 0, 0, 0);
-
-  const tomorrowAfternoon = new Date(now.getTime() + 24 * 3600 * 1000);
-  tomorrowAfternoon.setHours(15, 30, 0, 0);
-
-  const slots: Array<{ label: string; localValue: string }> = [];
-  if (todayAfternoon.getTime() > now.getTime() + 45 * 60 * 1000) {
-    slots.push({
-      label: 'Chiều nay • 16:30',
-      localValue: toLocalInput(todayAfternoon),
-    });
-  }
-  slots.push({
-    label: 'Sáng mai • 10:00',
-    localValue: toLocalInput(tomorrowMorning),
-  });
-  slots.push({
-    label: 'Chiều mai • 15:30',
-    localValue: toLocalInput(tomorrowAfternoon),
-  });
-  return slots;
 }
 
 export function MeetupProposalSheet({
@@ -91,7 +61,7 @@ export function MeetupProposalSheet({
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
 
-  const quickSlots = useMemo(() => buildQuickTimeSlots(), []);
+  const quickSlots = useMemo(() => buildVnQuickMeetupSlots(), []);
   const [spotTab, setSpotTab] = useState<'campus' | 'metro'>('campus');
   const [selectedLandmarkId, setSelectedLandmarkId] = useState<number>(
     sellerSpot.id
@@ -100,6 +70,10 @@ export function MeetupProposalSheet({
     quickSlots[0]?.localValue ?? ''
   );
   const [locationNote, setLocationNote] = useState('');
+  const [turnstileToken, setTurnstileToken] = useState<string>('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+  const turnstileRequired =
+    (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? '').trim().length > 0;
 
   const allChoices = useMemo(
     () => [sellerSpot, ...metroMidpoints],
@@ -114,19 +88,26 @@ export function MeetupProposalSheet({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const iso = toMeetupScheduledIsoOrNull(scheduledLocal);
+    if (!iso) {
+      toast.error('Vui lòng chọn ngày và giờ hẹn hợp lệ theo giờ Việt Nam.');
+      return;
+    }
+
     startTransition(async () => {
-      const iso = new Date(scheduledLocal).toISOString();
-      const promise = createMeetupAppointmentAction({
+      const res = await createMeetupAppointmentAction({
         listingId: listing.id,
         meetupLandmarkId: selectedLandmarkId,
         meetupScheduledAtIso: iso,
         agreedReferencePriceVnd: effectiveAgreedPriceVnd,
         meetupLocationNote: locationNote,
         stakeCamCoin: false,
+        turnstileToken: turnstileToken || undefined,
       });
 
-      const res = await promise;
       if (!res.ok) {
+        setTurnstileToken('');
+        setTurnstileResetKey((k) => k + 1);
         toast.error(res.message);
         return;
       }
@@ -150,7 +131,9 @@ export function MeetupProposalSheet({
       {!isLoggedIn ? (
         <div className="space-y-4 py-2">
           <div className="rounded-2xl border border-emerald-200 bg-[#ECFDF5] p-4 text-xs leading-relaxed text-[#065F46]">
-            <p className="font-bold">Đăng nhập để đặt lịch hẹn và giữ quyền riêng tư SĐT</p>
+            <p className="font-bold">
+              Đăng nhập để đặt lịch hẹn và giữ quyền riêng tư SĐT
+            </p>
             <p className="mt-1">
               CamPass giữ quyền xem công khai cho mọi người và chỉ cần đăng nhập khi bạn gửi lời
               mời hẹn xem đồ để mở khóa SĐT an toàn cho cả hai bên.
@@ -164,7 +147,6 @@ export function MeetupProposalSheet({
         </div>
       ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
-          {/* Tóm tắt món đồ */}
           <div className="flex items-center justify-between gap-3 rounded-xl bg-[#F6F8FA] p-3">
             <p className="line-clamp-1 text-xs font-bold text-slate-900">
               {listing.title}
@@ -188,7 +170,6 @@ export function MeetupProposalSheet({
             </div>
           ) : null}
 
-          {/* Chọn điểm hẹn: Mặc định Cổng trường / Sảnh KTX người đăng, tab phụ Ga Metro nếu có */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <Label>Điểm hẹn an toàn</Label>
@@ -280,57 +261,34 @@ export function MeetupProposalSheet({
             )}
           </div>
 
-          {/* Chọn giờ hẹn nhanh 1 chạm */}
-          <div className="space-y-2">
-            <Label htmlFor="sheet-appt-time">
-              Khung giờ gặp mặt {involvesMinor1617 ? '(07:00 – 19:00)' : ''}
-            </Label>
-            <div className="flex flex-wrap gap-1.5">
-              {quickSlots.map((slot) => (
-                <button
-                  key={slot.localValue}
-                  type="button"
-                  onClick={() => setScheduledLocal(slot.localValue)}
-                  className={cn(
-                    'inline-flex min-h-9 items-center gap-1 rounded-full border px-3 text-xs font-semibold transition-colors cursor-pointer',
-                    scheduledLocal === slot.localValue
-                      ? 'border-[#059669] bg-[#ECFDF5] text-[#047857]'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  )}
-                >
-                  <Clock className="h-3 w-3" />
-                  {slot.label}
-                </button>
-              ))}
-            </div>
-            <Input
-              id="sheet-appt-time"
-              type="datetime-local"
-              required
-              value={scheduledLocal}
-              onChange={(e) => setScheduledLocal(e.target.value)}
-            />
-          </div>
+          <MeetupScheduleFields
+            timeInputId="sheet-appt-time"
+            noteInputId="sheet-appt-note"
+            quickSlots={quickSlots}
+            scheduledLocal={scheduledLocal}
+            onScheduledLocalChange={setScheduledLocal}
+            locationNote={locationNote}
+            onLocationNoteChange={setLocationNote}
+            locationNotePlaceholder={`VD: Mình chờ gần ${currentSpot.shortName}, mặc áo khoác xanh...`}
+            involvesMinor1617={involvesMinor1617}
+            onTurnstileTokenChange={setTurnstileToken}
+            turnstileResetKey={turnstileResetKey}
+            extraRow={
+              <div className="flex items-center gap-2 rounded-xl bg-[#ECFDF5]/80 px-3 py-2.5 text-[11px] font-medium text-[#065F46]">
+                <Lock className="h-3.5 w-3.5 shrink-0 text-[#059669]" />
+                <span>
+                  SĐT cả 2 bên tự động mở khóa ngay khi người đăng chấp nhận lịch hẹn.
+                </span>
+              </div>
+            }
+          />
 
-          <div className="space-y-1.5">
-            <Label htmlFor="sheet-appt-note">Ghi chú vị trí đứng đợi (Tùy chọn)</Label>
-            <Input
-              id="sheet-appt-note"
-              maxLength={200}
-              value={locationNote}
-              onChange={(e) => setLocationNote(e.target.value)}
-              placeholder={`VD: Mình chờ gần ${currentSpot.shortName}, mặc áo khoác xanh...`}
-            />
-          </div>
-
-          <div className="flex items-center gap-2 rounded-xl bg-[#ECFDF5]/80 px-3 py-2.5 text-[11px] font-medium text-[#065F46]">
-            <Lock className="h-3.5 w-3.5 shrink-0 text-[#059669]" />
-            <span>
-              SĐT cả 2 bên tự động mở khóa ngay khi người đăng chấp nhận lịch hẹn.
-            </span>
-          </div>
-
-          <Button type="submit" size="lg" className="w-full" disabled={isPending}>
+          <Button
+            type="submit"
+            size="lg"
+            className="w-full"
+            disabled={isPending || (turnstileRequired && !turnstileToken)}
+          >
             <CalendarCheck className="h-4 w-4" />
             Gửi lời mời đặt lịch hẹn xem đồ
           </Button>

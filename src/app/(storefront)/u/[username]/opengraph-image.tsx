@@ -8,7 +8,7 @@ export const contentType = 'image/png';
 
 const OG_CACHE_HEADERS = {
   'Cache-Control':
-    'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800',
+    'public, max-age=3600, s-maxage=86400, stale-while-revalidate=3600',
 };
 
 function nfc(text: string): string {

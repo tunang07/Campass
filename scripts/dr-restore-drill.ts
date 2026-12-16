@@ -1,12 +1,14 @@
 /**
- * CamPass v4.1 — Automated Disaster Recovery Restore Drill (RTO / RPO Proof)
- * Giải mã file backup `.dump.gpg` từ workflow `.github/workflows/weekly-backup.yml`,
- * nạp vào database đích qua `pg_restore`, kiểm chứng số lượng bản ghi và Trigger sổ cái bất biến,
- * rồi đo thời gian khôi phục thực tế (RTO tính bằng giây).
+ * CamPass v5.5 — Automated Disaster Recovery Restore Drill (26-Table RTO / RPO Proof)
+ * Giải mã tệp backup chuẩn thống nhất `CAMPASS_BK_V2` (`.dump.cbk2`, AES-256-GCM streaming 64KB)
+ * được tạo bởi `deploy/oracle/cron-outbox-and-backup.sh` hoặc `.github/workflows/weekly-backup.yml`
+ * (kèm nhánh tương thích ngược cho tệp `.dump.gpg` cũ qua stdin `--passphrase-fd 0`),
+ * nạp vào DB đích bằng `pg_restore`, kiểm chứng sự tồn tại + số dòng của **đủ 26 bảng nghiệp vụ**
+ * trong `ALL_PROTECTED_PUBLIC_TABLES` và các Trigger bất biến sổ cái, rồi báo cáo RTO.
  *
  * Usage:
- *   BACKUP_GPG_FILE=backups/campass_20261212.dump.gpg \
- *   BACKUP_GPG_PASSPHRASE="..." \
+ *   BACKUP_FILE=backups/campass-2026-12-17.dump.cbk2 \
+ *   BACKUP_ENCRYPTION_KEY="..." \
  *   DR_TARGET_DIRECT_URL="postgresql://..." \
  *   pnpm run verify:dr-drill
  */
@@ -14,19 +16,58 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import postgres from 'postgres';
+import { decryptBackupStream } from './lib/authenticated-backup-stream.mjs';
+import {
+  ALL_PROTECTED_BUSINESS_TABLES,
+  ALL_PROTECTED_PUBLIC_TABLES,
+} from './verify-supabase-postgrest-pentest';
 
-dotenv.config({ path: '.env.local' });
-dotenv.config();
+const REQUIRED_IMMUTABLE_TRIGGERS = [
+  'trg_prevent_camcoin_ledger_mutation',
+  'trg_admin_audit_logs_immutable',
+  'trg_user_trust_events_immutable',
+  'trg_phone_reveal_audit_logs_immutable',
+  'trg_enforce_listing_moderation_fsm',
+] as const;
 
-async function runGpgDecryptViaStdin(params: {
+export async function decryptCbk2Archive(params: {
+  encryptedFile: string;
+  outputFile: string;
+  passphrase: string;
+}): Promise<{ chunksProcessed: number; bytesIn: number; bytesOut: number }> {
+  const inputStream = fs.createReadStream(params.encryptedFile);
+  const outputStream = fs.createWriteStream(params.outputFile);
+  try {
+    const stats = await decryptBackupStream(
+      inputStream,
+      outputStream,
+      params.passphrase,
+      { expectMagic: 'PGDMP' }
+    );
+    return {
+      chunksProcessed: stats.chunksProcessed,
+      bytesIn: stats.bytesIn,
+      bytesOut: stats.bytesOut,
+    };
+  } catch (err) {
+    if (fs.existsSync(params.outputFile)) {
+      fs.rmSync(params.outputFile, { force: true });
+    }
+    throw err;
+  }
+}
+
+async function runLegacyGpgDecryptViaStdin(params: {
   gpgFile: string;
   outputFile: string;
   passphrase: string;
 }): Promise<void> {
   const childEnv: NodeJS.ProcessEnv = { ...process.env };
   delete childEnv.BACKUP_GPG_PASSPHRASE;
+  delete childEnv.BACKUP_ENCRYPTION_KEY;
   delete childEnv.DR_TARGET_DIRECT_URL;
 
   await new Promise<void>((resolve, reject) => {
@@ -77,8 +118,10 @@ async function runPgRestoreWithIsolatedEnv(params: {
   const childEnv: NodeJS.ProcessEnv = {
     ...process.env,
     PGPASSWORD,
+    PGOPTIONS: '-c statement_timeout=0',
   };
   delete childEnv.BACKUP_GPG_PASSPHRASE;
+  delete childEnv.BACKUP_ENCRYPTION_KEY;
   delete childEnv.DR_TARGET_DIRECT_URL;
 
   await new Promise<void>((resolve, reject) => {
@@ -111,13 +154,25 @@ async function runPgRestoreWithIsolatedEnv(params: {
 }
 
 async function main(): Promise<void> {
-  const gpgFile = process.env.BACKUP_GPG_FILE ?? '';
-  const passphrase = process.env.BACKUP_GPG_PASSPHRASE ?? '';
-  const targetUrl = process.env.DR_TARGET_DIRECT_URL ?? '';
+  dotenv.config({ path: '.env.local' });
+  dotenv.config();
 
-  if (!gpgFile || !passphrase || !targetUrl) {
+  const backupFile = (
+    process.env.BACKUP_FILE ??
+    process.env.BACKUP_GPG_FILE ??
+    ''
+  ).trim();
+  const passphrase = (
+    process.env.BACKUP_ENCRYPTION_KEY ??
+    process.env.BACKUP_GPG_PASSPHRASE ??
+    process.env.ENCRYPTION_KEY_V1_HEX ??
+    ''
+  ).trim();
+  const targetUrl = (process.env.DR_TARGET_DIRECT_URL ?? '').trim();
+
+  if (!backupFile || !passphrase || !targetUrl) {
     console.error(
-      '[DR Drill] Required env vars: BACKUP_GPG_FILE, BACKUP_GPG_PASSPHRASE, DR_TARGET_DIRECT_URL'
+      '[DR Drill] Required env vars: BACKUP_FILE (or BACKUP_GPG_FILE), BACKUP_ENCRYPTION_KEY, DR_TARGET_DIRECT_URL'
     );
     console.error(
       'NOTE: Never point DR_TARGET_DIRECT_URL to Production! Use a clean Staging/Scratch Postgres DB.'
@@ -125,21 +180,36 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  if (!fs.existsSync(gpgFile)) {
-    console.error(`[DR Drill] Encrypted backup file not found: ${gpgFile}`);
+  if (!fs.existsSync(backupFile)) {
+    console.error(`[DR Drill] Encrypted backup file not found: ${backupFile}`);
     process.exit(1);
   }
 
   const startedAt = Date.now();
   const tempDump = path.join(os.tmpdir(), `campass_dr_${Date.now()}.dump`);
+  const isLegacyGpg = backupFile.toLowerCase().endsWith('.gpg');
 
   try {
-    console.log(`[DR Drill] 1. Decrypting GPG AES-256 archive: ${gpgFile}`);
-    await runGpgDecryptViaStdin({
-      gpgFile,
-      outputFile: tempDump,
-      passphrase,
-    });
+    if (isLegacyGpg) {
+      console.log(`[DR Drill] 1. Decrypting legacy GPG archive: ${backupFile}`);
+      await runLegacyGpgDecryptViaStdin({
+        gpgFile: backupFile,
+        outputFile: tempDump,
+        passphrase,
+      });
+    } else {
+      console.log(
+        `[DR Drill] 1. Decrypting unified CAMPASS_BK_V2 (AES-256-GCM 64KB stream): ${backupFile}`
+      );
+      const decStats = await decryptCbk2Archive({
+        encryptedFile: backupFile,
+        outputFile: tempDump,
+        passphrase,
+      });
+      console.log(
+        `    Verified ${decStats.chunksProcessed} authenticated GCM chunks (${decStats.bytesOut} raw dump bytes).`
+      );
+    }
 
     console.log('[DR Drill] 2. Restoring into target PostgreSQL via pg_restore...');
     await runPgRestoreWithIsolatedEnv({
@@ -147,33 +217,75 @@ async function main(): Promise<void> {
       dumpFile: tempDump,
     });
 
-    console.log('[DR Drill] 3. Verifying restored tables & immutable ledger trigger...');
+    console.log(
+      `[DR Drill] 3. Verifying all ${ALL_PROTECTED_BUSINESS_TABLES.length} business tables & immutable triggers...`
+    );
     const client = postgres(targetUrl, { max: 1, prepare: false });
     try {
-      const counts = await client<{ table_name: string; row_count: number }[]>`
-        SELECT 'users' AS table_name, count(*)::int AS row_count FROM public.users
-        UNION ALL SELECT 'hanoi_landmarks', count(*)::int FROM public.hanoi_landmarks
-        UNION ALL SELECT 'listings', count(*)::int FROM public.listings
-        UNION ALL SELECT 'meetup_appointments', count(*)::int FROM public.meetup_appointments
-        UNION ALL SELECT 'camcoin_ledger_entries', count(*)::int FROM public.camcoin_ledger_entries
+      const existingTablesRows = await client<{ tablename: string; rowsecurity: boolean }[]>`
+        SELECT tablename, rowsecurity
+        FROM pg_tables
+        WHERE schemaname = 'public'
       `;
+      const existingTableMap = new Map(
+        existingTablesRows.map((row) => [row.tablename, row.rowsecurity])
+      );
+
+      const missingTables: string[] = [];
+      const tablesWithoutRls: string[] = [];
+      const tableCounts: Array<{ table: string; count: number }> = [];
+
+      for (const tbl of ALL_PROTECTED_BUSINESS_TABLES) {
+        if (!existingTableMap.has(tbl)) {
+          missingTables.push(tbl);
+          continue;
+        }
+        if (!existingTableMap.get(tbl)) {
+          tablesWithoutRls.push(tbl);
+        }
+        const countRows = await client.unsafe<{ c: number }[]>(
+          `SELECT count(*)::int AS c FROM public."${tbl}"`
+        );
+        tableCounts.push({ table: tbl, count: countRows[0]?.c ?? 0 });
+      }
 
       const triggerRows = await client<{ tgname: string }[]>`
-        SELECT tgname
+        SELECT DISTINCT tgname
         FROM pg_trigger
-        WHERE tgname = 'trg_prevent_camcoin_ledger_mutation'
+        WHERE NOT tgisinternal
       `;
+      const presentTriggers = new Set(triggerRows.map((r) => r.tgname));
+      const missingTriggers = REQUIRED_IMMUTABLE_TRIGGERS.filter(
+        (t) => !presentTriggers.has(t)
+      );
 
       const rtoSeconds = ((Date.now() - startedAt) / 1000).toFixed(2);
-      console.log('\n=== DR Restore Drill Report ===');
-      for (const row of counts) {
-        console.log(`  - public.${row.table_name}: ${row.row_count} rows`);
-      }
+      console.log('\n=== DR Restore Drill Report (26-Table Verification) ===');
       console.log(
-        `  - Ledger immutability trigger present: ${triggerRows.length > 0 ? 'YES' : 'NO'}`
+        `  - Protected public registry size: ${ALL_PROTECTED_PUBLIC_TABLES.length} tables (${ALL_PROTECTED_BUSINESS_TABLES.length} business)`
+      );
+      for (const item of tableCounts) {
+        console.log(`  - public.${item.table}: ${item.count} rows`);
+      }
+      console.log(`  - Missing business tables: ${missingTables.length}`);
+      console.log(`  - Tables without RLS: ${tablesWithoutRls.length}`);
+      console.log(
+        `  - Missing critical triggers: ${missingTriggers.length} (${missingTriggers.join(', ') || 'none'})`
       );
       console.log(`  - Measured RTO: ${rtoSeconds}s`);
-      console.log('  - Configured RPO: <= 7 days (Sunday 02:00 VN GPG snapshot)');
+      console.log(
+        '  - Configured RPO: <= 24h (Daily 02:30 ICT Oracle S3 CAMPASS_BK_V2 + Weekly Sunday GitHub Vault)'
+      );
+
+      if (
+        missingTables.length > 0 ||
+        tablesWithoutRls.length > 0 ||
+        missingTriggers.length > 0
+      ) {
+        throw new Error(
+          `[DR Drill Verification Failed] missingTables=[${missingTables.join(',')}], noRls=[${tablesWithoutRls.join(',')}], missingTriggers=[${missingTriggers.join(',')}]`
+        );
+      }
     } finally {
       await client.end({ timeout: 5 });
     }
@@ -184,7 +296,13 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err) => {
-  console.error('[DR Drill Failed]', err);
-  process.exit(1);
-});
+const isDirectCliExecution =
+  typeof process.argv[1] === 'string' &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isDirectCliExecution) {
+  main().catch((err: unknown) => {
+    console.error('[DR Drill Failed]', err);
+    process.exit(1);
+  });
+}

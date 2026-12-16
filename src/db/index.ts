@@ -18,11 +18,54 @@ declare global {
   var __campassPgliteClient: PGlite | undefined;
   var __campassPostgresClient: ReturnType<typeof postgres> | undefined;
   var __campassPgliteShutdownHooked: boolean | undefined;
+  var __campassRuntimeShutdownHooked: boolean | undefined;
   var __campassPgliteLockPath: string | undefined;
 }
 
 export function isPgliteUrl(databaseUrl: string): boolean {
   return databaseUrl.startsWith('pglite://');
+}
+
+/**
+ * Quyết định bật PostgreSQL Prepared Statements (`prepare: true`):
+ * - Trả về `false` CHỈ khi đi qua Transaction Pooler / PgBouncer (`:6543`,
+ *   `pgbouncer=true`, hoặc hostname chứa `pooler.supabase.com`).
+ * - Trả về `true` khi kết nối trực tiếp tới PostgreSQL 16 (`:5432` trên `campass-postgres`
+ *   Oracle ARM hoặc Postgres chuẩn), giúp tăng tốc 15–25% các câu truy vấn lặp lại.
+ */
+export function shouldUsePreparedStatements(connectionString: string): boolean {
+  const trimmed = connectionString.trim();
+  if (!trimmed) {
+    return false;
+  }
+
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.includes('pgbouncer=true') ||
+    lower.includes('pooler.supabase.com')
+  ) {
+    return false;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.port === '6543') {
+      return false;
+    }
+    if (parsed.hostname.toLowerCase().includes('pooler.supabase.com')) {
+      return false;
+    }
+    const pgbouncerParam = parsed.searchParams.get('pgbouncer');
+    if (pgbouncerParam && pgbouncerParam.toLowerCase() === 'true') {
+      return false;
+    }
+  } catch {
+    if (/:6543(?:\/|\?|$)/.test(lower)) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 function getDefaultLocalPgDataDir(): string {
@@ -237,19 +280,38 @@ export async function resetPgliteClientForRecovery(options: {
   return globalThis.__campassPgliteClient;
 }
 
+function registerRuntimeShutdownHooks(): void {
+  if (
+    globalThis.__campassRuntimeShutdownHooked ||
+    process.env.VITEST === 'true'
+  ) {
+    return;
+  }
+  globalThis.__campassRuntimeShutdownHooked = true;
+
+  const onShutdownSignal = () => {
+    void closeDatabaseAndPoolResources().catch(() => undefined);
+  };
+
+  process.once('SIGTERM', onShutdownSignal);
+  process.once('SIGINT', onShutdownSignal);
+}
+
 export function createDatabaseConnection(databaseUrl = env.DATABASE_URL): AppDatabase {
   if (isPgliteUrl(databaseUrl)) {
     const pglite = getPgliteClient(databaseUrl);
     return drizzlePglite(pglite, { schema }) as unknown as AppDatabase;
   }
 
-  // BẮT BUỘC prepare: false khi dùng Supabase Transaction Pooler (port 6543) — Chương 5.1
+  const isDirectPostgres = shouldUsePreparedStatements(databaseUrl);
   if (!globalThis.__campassPostgresClient) {
     globalThis.__campassPostgresClient = postgres(databaseUrl, {
-      prepare: false,
-      max: 10,
+      prepare: isDirectPostgres,
+      max: isDirectPostgres ? 15 : 10,
       idle_timeout: 20,
+      connect_timeout: 10,
     });
+    registerRuntimeShutdownHooks();
   }
 
   return drizzlePostgres(globalThis.__campassPostgresClient, {
@@ -271,6 +333,37 @@ export const db: AppDatabase = new Proxy({} as AppDatabase, {
     return typeof value === 'function' ? value.bind(instance) : value;
   },
 });
+
+export async function closeDatabaseAndPoolResources(): Promise<void> {
+  if (globalThis.__campassPgliteClient) {
+    try {
+      await globalThis.__campassPgliteClient.close();
+    } catch {
+      // Ignore close error on already-closed PGlite instance
+    }
+    globalThis.__campassPgliteClient = undefined;
+  }
+  releaseLocalPgDataLock();
+
+  if (globalThis.__campassPostgresClient) {
+    const client = globalThis.__campassPostgresClient;
+    globalThis.__campassPostgresClient = undefined;
+    try {
+      await client.end({ timeout: 5 });
+    } catch {
+      // Ignore shutdown close errors
+    }
+  }
+
+  try {
+    const emailModule = await import('@/lib/email');
+    emailModule.closeSmtpTransportPool();
+  } catch {
+    // Ignore if email module was not initialized or fails during teardown
+  }
+
+  globalThis.__campassDbInstance = undefined;
+}
 
 export async function closeDatabaseConnections(): Promise<void> {
   if (globalThis.__campassPgliteClient) {

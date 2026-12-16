@@ -261,7 +261,8 @@ function buildRawEnv(
 let cachedEnv: ServerEnv | null = null;
 
 export function parseEnvFromSource(
-  source: Record<string, string | undefined>
+  source: Record<string, string | undefined>,
+  options?: { enforceRuntimeTurnstile?: boolean }
 ): ServerEnv {
   const parsed = serverEnvSchema.safeParse(buildRawEnv(source));
   if (!parsed.success) {
@@ -270,6 +271,32 @@ export function parseEnvFromSource(
       .join('; ');
     throw new Error(`[CamPass Env Validation Failed] ${formatted}`);
   }
+
+  const shouldEnforceProdTurnstile =
+    options?.enforceRuntimeTurnstile === true ||
+    source === process.env ||
+    process.env.NODE_ENV === 'production';
+
+  if (
+    shouldEnforceProdTurnstile &&
+    isTurnstileRequiredInRuntime(parsed.data, source)
+  ) {
+    const missing: string[] = [];
+    if (parsed.data.NEXT_PUBLIC_TURNSTILE_SITE_KEY.trim().length === 0) {
+      missing.push(
+        'NEXT_PUBLIC_TURNSTILE_SITE_KEY: NEXT_PUBLIC_TURNSTILE_SITE_KEY bắt buộc phải cấu hình trên Production runtime'
+      );
+    }
+    if (parsed.data.TURNSTILE_SECRET_KEY.trim().length === 0) {
+      missing.push(
+        'TURNSTILE_SECRET_KEY: TURNSTILE_SECRET_KEY bắt buộc phải cấu hình trên Production runtime'
+      );
+    }
+    if (missing.length > 0) {
+      throw new Error(`[CamPass Env Validation Failed] ${missing.join('; ')}`);
+    }
+  }
+
   return parsed.data;
 }
 
@@ -300,6 +327,27 @@ export function isLocalDemoAuthEnabled(
     currentEnv.NODE_ENV === 'production' &&
     !currentEnv.DATABASE_URL.startsWith('pglite://')
   ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Fail-Closed Guard cho Cloudflare Turnstile trên Production runtime thực:
+ * Bắt buộc bật khi `NODE_ENV === 'production'`, không phải pha `next build` (`phase-production-build`)
+ * và không phải chế độ E2E loopback local demo (`isLocalDemoAuthEnabled`).
+ */
+export function isTurnstileRequiredInRuntime(
+  currentEnv: ServerEnv,
+  runtimeSource: Record<string, string | undefined> = process.env
+): boolean {
+  if (currentEnv.NODE_ENV !== 'production') {
+    return false;
+  }
+  if (runtimeSource.NEXT_PHASE === 'phase-production-build') {
+    return false;
+  }
+  if (isLocalDemoAuthEnabled(currentEnv, runtimeSource)) {
     return false;
   }
   return true;

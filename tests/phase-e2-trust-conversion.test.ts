@@ -48,7 +48,7 @@ import {
 import {
   getListingDetailBySlug,
   searchListings,
-} from '@/services/search.service';
+} from '@/modules/search';
 
 describe('Phase E2 — Manner Temp 36.5°C, QR Handshake 60s, 1-Tap Offers & Double-Blind Review', () => {
   let landmarkId = 1;

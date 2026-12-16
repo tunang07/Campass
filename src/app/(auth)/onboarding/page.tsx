@@ -34,6 +34,8 @@ async function OnboardingContent(): Promise<React.JSX.Element> {
     slug: lm.slug,
     name: lm.name,
     district: lm.district,
+    isMinorSafeSpot: lm.isMinorSafeSpot,
+    safeSpotHint: lm.safeSpotHint,
   }));
 
   return (

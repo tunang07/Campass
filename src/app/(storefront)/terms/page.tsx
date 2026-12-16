@@ -1,6 +1,15 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { Scale, ShieldAlert, Users, Ban, Coins, Mail, Flag } from 'lucide-react';
+import {
+  Scale,
+  ShieldAlert,
+  Users,
+  Ban,
+  Coins,
+  Mail,
+  Flag,
+  QrCode,
+} from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { PUBLIC_SUPPORT_EMAIL } from '@/lib/domain';
@@ -113,19 +122,56 @@ export default function TermsPage(): React.JSX.Element {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
+            <QrCode className="h-5 w-5 text-emerald-700" />
+            4. Thanh toán P2P Trực tiếp qua Mã VietQR Napas 247 tại Điểm hẹn
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-2.5 text-sm leading-relaxed text-slate-700">
+          <p>
+            • CamPass là nền tảng bảng tin kết nối thông tin cộng đồng,{' '}
+            <strong>
+              không phải trung gian thanh toán, không phải ví điện tử và không nhận/giữ tiền hộ
+            </strong>{' '}
+            cho bất kỳ bên nào.
+          </p>
+          <p>
+            • Tính năng sinh mã <strong>VietQR Napas 247</strong> chỉ là công cụ hỗ trợ điền sẵn số
+            tài khoản người bán và nội dung đối soát cho giao dịch chuyển khoản ngân hàng trực tiếp
+            giữa hai cá nhân (P2P), và chỉ mở trong khung{' '}
+            <strong>&le; 2 giờ trước giờ hẹn (<code>T - 2h</code>)</strong> trên lịch hẹn đã chốt để
+            phòng chống lừa đảo gạ chuyển cọc từ xa.
+          </p>
+          <p>
+            • Hai bên có trách nhiệm <strong>gặp mặt tại điểm hẹn công cộng an toàn, kiểm tra kỹ đúng
+            hiện trạng đồ vật thực tế</strong> rồi mới tự thực hiện quét mã QR chuyển khoản trên ứng
+            dụng ngân hàng của mình và xác nhận bàn giao.
+          </p>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
             <Coins className="h-5 w-5 text-amber-600" />
-            4. Điểm Cộng đồng CamCoin (Phi Tiền tệ)
+            5. Nhiệt độ Uy tín 36.5°C &amp; Sổ cái Điểm Cộng đồng CamCoin (Phi Tiền tệ)
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-2 text-sm leading-relaxed text-slate-700">
           <p>
-            • <strong>CamCoin</strong> là điểm đóng góp cộng đồng phi tiền tệ (thưởng khi xác thực
-            email <code>.edu.vn</code>, tặng giáo trình 0đ, hoàn tất lịch hẹn đúng giờ), dùng để
-            đẩy tin ưu tiên theo Quận hoặc cam kết hạn chế bom hẹn.
+            • <strong>Nhiệt độ uy tín (khởi điểm 36.5°C):</strong> Phản ánh lịch sử giữ chữ tín thực
+            tế của thành viên — tăng khi xác thực hộp thư <code>.edu.vn</code> và hoàn tất giao dịch
+            đúng hẹn; giảm khi hủy lịch sát giờ (&lt; 2 giờ) hoặc bị xác nhận bùng hẹn (No-Show).
+            Tài khoản có nhiệt độ dưới <strong>34.0°C</strong> sẽ bị tạm hạn chế đặt nhận đồ tặng{' '}
+            <code>0đ</code> để bảo vệ cộng đồng.
           </p>
           <p>
-            • CamCoin <strong>không thể mua bằng tiền mặt</strong>, không thể rút/quy đổi ra VNĐ và
-            không có giá trị thanh toán ngoài hệ thống CamPass.
+            • <strong>Sổ cái CamCoin:</strong> Là sổ cái điểm uy tín cộng đồng bất biến (thưởng khi
+            xác thực email <code>.edu.vn</code>, tặng giáo trình <code>0đ</code>, hoàn tất lịch hẹn
+            đúng giờ), dùng để đẩy tin ưu tiên theo Quận hoặc đặt cam kết giữ hẹn chống bùng lịch.
+          </p>
+          <p>
+            • CamCoin <strong>không thể nạp/mua bằng tiền mặt</strong>, không thể rút hoặc quy đổi
+            thành tiền mặt (VNĐ) và không có giá trị thanh toán ngoài hệ thống CamPass.
           </p>
         </CardContent>
       </Card>
@@ -134,7 +180,7 @@ export default function TermsPage(): React.JSX.Element {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <Mail className="h-5 w-5 text-emerald-600" />
-            5. Kênh Tiếp nhận Khiếu nại, Báo cáo Vi phạm &amp; Yêu cầu Gỡ nội dung
+            6. Kênh Tiếp nhận Khiếu nại, Báo cáo Vi phạm &amp; Yêu cầu Gỡ nội dung
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-2 text-sm leading-relaxed text-slate-700">

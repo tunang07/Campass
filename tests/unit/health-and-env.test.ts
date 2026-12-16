@@ -1,17 +1,53 @@
 import { NextRequest } from 'next/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { GET as getHealth } from '@/app/api/health/route';
 import { CAMPASS_VERSION, DOMAIN_TOPOLOGY } from '@/lib/domain';
+import { resetEnvCacheForTesting } from '@/lib/env';
 
 describe('GET /api/health', () => {
-  it('returns 200 OK with v4.1 Cloudflare domain & legal non-commercial metadata', async () => {
+  const prevSecret = process.env.HEALTHCHECK_SECRET;
+
+  afterEach(() => {
+    if (prevSecret === undefined) {
+      delete process.env.HEALTHCHECK_SECRET;
+    } else {
+      process.env.HEALTHCHECK_SECRET = prevSecret;
+    }
+    resetEnvCacheForTesting();
+  });
+
+  it('returns minimal payload without internal config when x-health-secret is absent, and returns full diagnostics when authorized', async () => {
+    process.env.HEALTHCHECK_SECRET = 'unit-test-health-secret-key';
+    resetEnvCacheForTesting();
+
+    const publicResp = await getHealth(
+      new NextRequest(
+        'http://localhost:3000/api/health?token=unit-test-health-secret-key'
+      )
+    );
+    expect(publicResp.status).toBe(200);
+    expect(publicResp.headers.get('cache-control')).toContain('no-store');
+    const publicPayload = (await publicResp.json()) as Record<string, unknown>;
+    expect(publicPayload.ok).toBe(true);
+    expect(publicPayload.status).toBe('ok');
+    expect(typeof publicPayload.timestamp).toBe('string');
+    expect(publicPayload).not.toHaveProperty('emailSender');
+    expect(publicPayload).not.toHaveProperty('mediaStorageProvider');
+    expect(publicPayload).not.toHaveProperty('domain');
+    expect(publicPayload).not.toHaveProperty('edge');
+
     const response = await getHealth(
-      new NextRequest('http://localhost:3000/api/health')
+      new NextRequest('http://localhost:3000/api/health', {
+        headers: {
+          'x-health-secret': 'unit-test-health-secret-key',
+        },
+      })
     );
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toContain('no-store');
 
     const payload = (await response.json()) as {
+      ok: boolean;
       status: string;
       service: string;
       version: string;
@@ -27,6 +63,7 @@ describe('GET /api/health', () => {
       timezone: string;
     };
 
+    expect(payload.ok).toBe(true);
     expect(payload.status).toBe('ok');
     expect(payload.service).toBe('campass-hn-v5');
     expect(payload.version).toBe(CAMPASS_VERSION);
@@ -41,8 +78,12 @@ describe('GET /api/health', () => {
   });
 
   it('trusts x-vercel-forwarded-for while rejecting spoofed cf-connecting-ip without leaking raw IP', async () => {
+    process.env.HEALTHCHECK_SECRET = 'unit-test-health-secret-key';
+    resetEnvCacheForTesting();
+
     const spoofedReq = new NextRequest('https://campass.doantunanghy.dpdns.org/api/health', {
       headers: {
+        'x-health-secret': 'unit-test-health-secret-key',
         'cf-connecting-ip': '203.113.152.10',
         'cf-ray': '8f1234567890abcd-HAN',
       },
@@ -62,6 +103,7 @@ describe('GET /api/health', () => {
 
     const vercelReq = new NextRequest('https://campass.doantunanghy.dpdns.org/api/health', {
       headers: {
+        'x-health-secret': 'unit-test-health-secret-key',
         'x-vercel-forwarded-for': '203.113.152.10',
       },
     });

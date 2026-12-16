@@ -22,9 +22,13 @@ import {
   sendTransactionalEmail,
 } from '@/lib/email';
 import { getEnv } from '@/lib/env';
-import { releaseExpiredGiveawayHoldInDb } from '@/modules/catalog';
+import {
+  PRICE_OFFER_RESPONDED_TOPIC,
+  releaseExpiredGiveawayHoldInDb,
+} from '@/modules/catalog';
 import {
   defaultMediaStorageAdapter,
+  deleteImageKitFiles,
   type MediaStorageAdapter,
 } from '@/modules/media';
 import {
@@ -37,12 +41,11 @@ import {
   OUTBOX_DEFAULT_BATCH_LIMIT,
   OUTBOX_TOPICS,
   type ClaimedOutboxEvent,
-} from '@/modules/outbox/service';
-import { deleteImageKitFiles } from '@/services/imagekit.service';
+} from '@/lib/outbox';
 import {
   notifyMatchingWishlistsForNewListing,
   WISHLIST_MATCH_BATCH_LIMIT,
-} from '@/services/wishlist.service';
+} from '@/modules/wishlist';
 
 export const OUTBOX_EXTERNAL_FETCH_TIMEOUT_MS = 3500;
 const MAX_ERROR_LENGTH = 500;
@@ -88,7 +91,17 @@ const appointmentReminderPayloadSchema = z.object({
 
 const appointmentNotifyPayloadSchema = z.object({
   appointmentId: z.string().uuid(),
-  eventType: z.enum(['CREATED', 'CONFIRMED_RESERVED', 'CANCELLED_EARLY']),
+  eventType: z.enum([
+    'CREATED',
+    'CONFIRMED_RESERVED',
+    'CANCELLED_EARLY',
+    'NO_SHOW',
+    'NO_SHOW_FLAGGED',
+  ]),
+  absentUserId: z.string().uuid().optional(),
+  reporterUserId: z.string().uuid().optional(),
+  cancelledByUserId: z.string().uuid().optional(),
+  recipientUserId: z.string().uuid().optional(),
 });
 
 const mediaStoragePurgePayloadSchema = z
@@ -114,6 +127,17 @@ const priceOfferReceivedPayloadSchema = z.object({
   sellerId: z.string().uuid(),
   offeredPriceVnd: z.number().int().positive(),
   discountPercent: z.union([z.literal(5), z.literal(10), z.literal(15)]),
+});
+
+const priceOfferRespondedPayloadSchema = z.object({
+  offerId: z.string().uuid(),
+  listingId: z.string().uuid(),
+  buyerId: z.string().uuid(),
+  sellerId: z.string().uuid(),
+  offeredPriceVnd: z.number().int().positive(),
+  discountPercent: z.union([z.literal(5), z.literal(10), z.literal(15)]),
+  decision: z.enum(['ACCEPTED', 'REJECTED']),
+  conversationId: z.string().uuid().optional(),
 });
 
 const reviewBlindWindowPublishPayloadSchema = z.object({
@@ -168,9 +192,52 @@ function formatErrorMessage(err: unknown): string {
   return String(err).slice(0, MAX_ERROR_LENGTH);
 }
 
+type NormalizedAppointmentNotifyEventType =
+  | 'CREATED'
+  | 'CONFIRMED_RESERVED'
+  | 'CANCELLED_EARLY'
+  | 'NO_SHOW';
+
+function buildAppointmentNotifySubject(
+  eventType: NormalizedAppointmentNotifyEventType,
+  appointmentCode: string
+): string {
+  switch (eventType) {
+    case 'CONFIRMED_RESERVED':
+      return `[CamPass] Lịch hẹn #${appointmentCode} đã được xác nhận giữ chỗ`;
+    case 'CANCELLED_EARLY':
+      return `[CamPass] Thông báo hủy lịch hẹn #${appointmentCode}`;
+    case 'NO_SHOW':
+      return `[CamPass] Ghi nhận không đến điểm hẹn #${appointmentCode}`;
+    case 'CREATED':
+    default:
+      return `[CamPass] Yêu cầu hẹn xem đồ mới #${appointmentCode}`;
+  }
+}
+
+function buildAppointmentNotifyTelegramText(params: {
+  eventType: NormalizedAppointmentNotifyEventType;
+  listingTitle: string;
+  landmarkName: string;
+  scheduledAtText: string;
+  appointmentCode: string;
+}): string {
+  switch (params.eventType) {
+    case 'CONFIRMED_RESERVED':
+      return `[CamPass] Lịch hẹn #${params.appointmentCode} đã được chốt giữ chỗ:\n• Món đồ: ${params.listingTitle}\n• Điểm hẹn: ${params.landmarkName}\n• Thời gian: ${params.scheduledAtText}\nMã QR bàn giao sẽ tự động mở trong vòng 2 giờ trước giờ hẹn.`;
+    case 'CANCELLED_EARLY':
+      return `[CamPass] Thông báo hủy lịch hẹn #${params.appointmentCode}:\n• Món đồ: ${params.listingTitle}\n• Điểm hẹn dự kiến: ${params.landmarkName} (${params.scheduledAtText})\nLịch hẹn đã được hủy nên bạn không cần di chuyển tới điểm hẹn nữa nhé.`;
+    case 'NO_SHOW':
+      return `[CamPass] Ghi nhận không đến điểm hẹn #${params.appointmentCode}:\n• Món đồ: ${params.listingTitle}\n• Điểm hẹn: ${params.landmarkName} (${params.scheduledAtText})\nĐối tác đã ghi nhận bạn không có mặt tại điểm hẹn sau giờ hẹn. Nhiệt độ uy tín (-2.5°C) và cọc CamCoin (nếu có) đã được điều chỉnh theo quy định cộng đồng.`;
+    case 'CREATED':
+    default:
+      return `[CamPass] Yêu cầu hẹn xem đồ mới #${params.appointmentCode}:\n• Món đồ: ${params.listingTitle}\n• Điểm hẹn: ${params.landmarkName}\n• Thời gian: ${params.scheduledAtText}\nMở CamPass để xác nhận giữ chỗ cho bạn ấy nhé!`;
+  }
+}
+
 function buildAppointmentNotifyEmailHtml(params: {
   recipientName: string;
-  eventType: 'CREATED' | 'CONFIRMED_RESERVED' | 'CANCELLED_EARLY';
+  eventType: NormalizedAppointmentNotifyEventType;
   listingTitle: string;
   landmarkName: string;
   scheduledAtText: string;
@@ -186,8 +253,17 @@ function buildAppointmentNotifyEmailHtml(params: {
     params.eventType === 'CONFIRMED_RESERVED'
       ? `Lịch hẹn #${safeCode} đã được xác nhận giữ chỗ`
       : params.eventType === 'CANCELLED_EARLY'
-        ? `Lịch hẹn #${safeCode} đã được hủy sớm`
-        : `Bạn có yêu cầu hẹn xem đồ mới #${safeCode}`;
+        ? `Thông báo hủy lịch hẹn #${safeCode}`
+        : params.eventType === 'NO_SHOW'
+          ? `Ghi nhận không đến điểm hẹn #${safeCode}`
+          : `Bạn có yêu cầu hẹn xem đồ mới #${safeCode}`;
+
+  const extraGuidance =
+    params.eventType === 'CANCELLED_EARLY'
+      ? '<p style="font-size:13px;color:#334155;background:#f8fafc;padding:10px;border-radius:8px;">Lịch hẹn này đã được hủy nên bạn không cần di chuyển tới điểm hẹn. Mọi khoản cọc CamCoin (nếu có) đã được hoàn giải theo quy định.</p>'
+      : params.eventType === 'NO_SHOW'
+        ? '<p style="font-size:13px;color:#991b1b;background:#fef2f2;padding:10px;border-radius:8px;">Đối tác đã ghi nhận bạn không có mặt tại điểm hẹn sau giờ hẹn. Hệ thống đã áp dụng mức điều chỉnh nhiệt độ uy tín (-2.5°C) và quyết toán cọc CamCoin theo quy định cộng đồng CamPass.</p>'
+        : '';
 
   return `
     <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
@@ -198,6 +274,7 @@ function buildAppointmentNotifyEmailHtml(params: {
         <li><strong>Điểm hẹn an toàn:</strong> ${safeLandmark}</li>
         <li><strong>Thời gian:</strong> ${safeScheduledAt}</li>
       </ul>
+      ${extraGuidance}
     </div>
   `.trim();
 }
@@ -217,6 +294,7 @@ export function createDefaultOutboxHandlers(deps?: {
     [OUTBOX_TOPICS.LISTING_PUBLISHED_MATCH_WISHLIST]: async ({
       db: database,
       event,
+      signal,
     }) => {
       const payload = listingPublishedWishlistPayloadSchema.parse(
         event.payload
@@ -228,6 +306,7 @@ export function createDefaultOutboxHandlers(deps?: {
           id: listings.id,
           status: listings.status,
           deletedAt: listings.deletedAt,
+          academicMeta: listings.academicMeta,
         })
         .from(listings)
         .where(eq(listings.id, payload.listingId))
@@ -242,10 +321,20 @@ export function createDefaultOutboxHandlers(deps?: {
         return;
       }
 
-      await notifyMatchingWishlistsForNewListing(payload, database, {
-        limit: WISHLIST_MATCH_BATCH_LIMIT,
-        emailSender,
-      });
+      await notifyMatchingWishlistsForNewListing(
+        {
+          ...payload,
+          courseCode: currentListing.academicMeta?.courseCode ?? null,
+        },
+        database,
+        {
+          limit: WISHLIST_MATCH_BATCH_LIMIT,
+          emailSender,
+          telegramSender,
+          signal,
+          now: referenceNow,
+        }
+      );
     },
 
     [OUTBOX_TOPICS.APPOINTMENT_REMINDER_2H]: async ({
@@ -333,10 +422,15 @@ export function createDefaultOutboxHandlers(deps?: {
       }
     },
 
-    [OUTBOX_TOPICS.APPOINTMENT_NOTIFY]: async ({ db: database, event }) => {
-      const { appointmentId, eventType } = appointmentNotifyPayloadSchema.parse(
-        event.payload
-      );
+    [OUTBOX_TOPICS.APPOINTMENT_NOTIFY]: async ({
+      db: database,
+      event,
+      signal,
+    }) => {
+      const payload = appointmentNotifyPayloadSchema.parse(event.payload);
+      const { appointmentId } = payload;
+      const normalizedEventType: NormalizedAppointmentNotifyEventType =
+        payload.eventType === 'NO_SHOW_FLAGGED' ? 'NO_SHOW' : payload.eventType;
 
       const apptRows = await database
         .select({
@@ -345,6 +439,7 @@ export function createDefaultOutboxHandlers(deps?: {
           status: meetupAppointments.status,
           buyerId: meetupAppointments.buyerId,
           sellerId: meetupAppointments.sellerId,
+          noShowReportedBy: meetupAppointments.noShowReportedBy,
           meetupScheduledAt: meetupAppointments.meetupScheduledAt,
           listingTitle: listings.title,
           landmarkName: hanoiLandmarks.name,
@@ -365,19 +460,45 @@ export function createDefaultOutboxHandlers(deps?: {
 
       // Chống gửi thông báo lỗi thời nếu trạng thái lịch hẹn đã thay đổi
       if (
-        (eventType === 'CONFIRMED_RESERVED' &&
+        (normalizedEventType === 'CONFIRMED_RESERVED' &&
           appt.status !== 'CONFIRMED_RESERVED') ||
-        (eventType === 'CREATED' && appt.status !== 'PENDING_ACCEPT')
+        (normalizedEventType === 'CREATED' &&
+          appt.status !== 'PENDING_ACCEPT') ||
+        (normalizedEventType === 'CANCELLED_EARLY' &&
+          appt.status !== 'CANCELLED_EARLY') ||
+        (normalizedEventType === 'NO_SHOW' && appt.status !== 'NO_SHOW_FLAGGED')
       ) {
         return;
       }
 
-      const targetUserIds =
-        eventType === 'CREATED'
-          ? [appt.sellerId]
-          : eventType === 'CONFIRMED_RESERVED'
-            ? [appt.buyerId]
-            : [appt.buyerId, appt.sellerId];
+      let targetUserIds: string[];
+      if (normalizedEventType === 'CREATED') {
+        targetUserIds = [appt.sellerId];
+      } else if (normalizedEventType === 'CONFIRMED_RESERVED') {
+        targetUserIds = [appt.buyerId];
+      } else if (normalizedEventType === 'NO_SHOW') {
+        if (payload.absentUserId) {
+          targetUserIds = [payload.absentUserId];
+        } else if (appt.noShowReportedBy) {
+          targetUserIds = [
+            appt.noShowReportedBy === appt.sellerId
+              ? appt.buyerId
+              : appt.sellerId,
+          ];
+        } else {
+          targetUserIds = [appt.buyerId, appt.sellerId];
+        }
+      } else if (payload.recipientUserId) {
+        targetUserIds = [payload.recipientUserId];
+      } else if (payload.cancelledByUserId) {
+        targetUserIds = [
+          payload.cancelledByUserId === appt.buyerId
+            ? appt.sellerId
+            : appt.buyerId,
+        ];
+      } else {
+        targetUserIds = [appt.buyerId, appt.sellerId];
+      }
 
       const recipients = await database
         .select({
@@ -397,21 +518,41 @@ export function createDefaultOutboxHandlers(deps?: {
       const scheduledAtText = formatVietnamDateTime(appt.meetupScheduledAt);
 
       for (const recipient of recipients) {
-        await emailSender(
+        await routeUserNotification(
           {
-            to: recipient.email,
-            tag: 'APPOINTMENT_REMINDER',
-            subject: `[CamPass] Cập nhật lịch hẹn #${appt.appointmentCode}`,
-            html: buildAppointmentNotifyEmailHtml({
-              recipientName: recipient.fullName,
-              eventType,
+            recipientUserId: recipient.id,
+            topic: 'APPOINTMENT_NOTIFY',
+            telegramText: buildAppointmentNotifyTelegramText({
+              eventType: normalizedEventType,
               listingTitle: appt.listingTitle,
               landmarkName: appt.landmarkName,
               scheduledAtText,
               appointmentCode: appt.appointmentCode,
             }),
+            email: {
+              to: recipient.email,
+              tag: 'APPOINTMENT_REMINDER',
+              subject: buildAppointmentNotifySubject(
+                normalizedEventType,
+                appt.appointmentCode
+              ),
+              html: buildAppointmentNotifyEmailHtml({
+                recipientName: recipient.fullName,
+                eventType: normalizedEventType,
+                listingTitle: appt.listingTitle,
+                landmarkName: appt.landmarkName,
+                scheduledAtText,
+                appointmentCode: appt.appointmentCode,
+              }),
+            },
           },
-          { database, maxAttempts: 1 }
+          {
+            database,
+            emailSender,
+            telegramSender,
+            signal,
+            now: referenceNow,
+          }
         );
       }
     },
@@ -524,6 +665,89 @@ export function createDefaultOutboxHandlers(deps?: {
               <p>Chào <strong>${escapeHtml(row.sellerFullName)}</strong>,</p>
               <p>Một thành viên vừa gửi đề nghị mức giá <strong>${escapeHtml(formattedOffer)}</strong> cho món <strong>${escapeHtml(row.listingTitle)}</strong>.</p>
               <p>Mở CamPass để Đồng ý hoặc Từ chối 1 chạm ngay!</p>
+            </div>
+          `.trim(),
+          },
+        },
+        {
+          database,
+          emailSender,
+          telegramSender,
+          signal,
+          now: referenceNow,
+        }
+      );
+    },
+
+    [PRICE_OFFER_RESPONDED_TOPIC]: async ({
+      db: database,
+      event,
+      signal,
+    }) => {
+      const payload = priceOfferRespondedPayloadSchema.parse(event.payload);
+
+      const offerRows = await database
+        .select({
+          id: priceOffers.id,
+          status: priceOffers.status,
+          buyerId: priceOffers.buyerId,
+          listingTitle: listings.title,
+          listingSlug: listings.slug,
+          buyerEmail: users.email,
+          buyerFullName: users.fullName,
+          buyerIsBanned: users.isBanned,
+          buyerDeletedAt: users.deletedAt,
+        })
+        .from(priceOffers)
+        .innerJoin(listings, eq(priceOffers.listingId, listings.id))
+        .innerJoin(users, eq(priceOffers.buyerId, users.id))
+        .where(eq(priceOffers.id, payload.offerId))
+        .limit(1);
+
+      const row = offerRows[0];
+      if (
+        !row ||
+        row.status !== payload.decision ||
+        row.buyerIsBanned ||
+        row.buyerDeletedAt !== null
+      ) {
+        return;
+      }
+
+      const env = getEnv();
+      const targetUrl = payload.conversationId
+        ? `${env.NEXT_PUBLIC_APP_URL}/messages?c=${payload.conversationId}`
+        : `${env.NEXT_PUBLIC_APP_URL}/items/${encodeURIComponent(row.listingSlug)}`;
+      const formattedOffer = `${new Intl.NumberFormat('vi-VN').format(payload.offeredPriceVnd)}đ`;
+      const accepted = payload.decision === 'ACCEPTED';
+
+      const telegramText = accepted
+        ? `[CamPass] Người bán đã đồng ý mức trả giá ${formattedOffer} (-${payload.discountPercent}%):\n• Món: ${row.listingTitle}\nĐặt lịch hẹn giữ chỗ ngay: ${targetUrl}`
+        : `[CamPass] Người bán chưa thể nhận mức trả giá ${formattedOffer} (-${payload.discountPercent}%) cho "${row.listingTitle}".\nMở hội thoại để trao đổi thêm: ${targetUrl}`;
+
+      const subject = accepted
+        ? `[CamPass] Đã chốt mức trả giá ${formattedOffer} cho "${row.listingTitle}"`
+        : `[CamPass] Phản hồi đề nghị trả giá cho "${row.listingTitle}"`;
+
+      await routeUserNotification(
+        {
+          recipientUserId: row.buyerId,
+          topic: OUTBOX_TOPICS.PRICE_OFFER_RECEIVED,
+          telegramText,
+          email: {
+            to: row.buyerEmail,
+            tag: 'NEW_CHAT_INQUIRY',
+            subject,
+            html: `
+            <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
+              <h2 style="color:#065f46;margin:0 0 12px;">${accepted ? 'Người bán đã chấp nhận mức giá bạn đề nghị!' : 'Phản hồi đề nghị trả giá văn minh'}</h2>
+              <p>Chào <strong>${escapeHtml(row.buyerFullName)}</strong>,</p>
+              <p>${
+                accepted
+                  ? `Người bán đã đồng ý mức trả giá <strong>${escapeHtml(formattedOffer)}</strong> (-${payload.discountPercent}%) cho món <strong>${escapeHtml(row.listingTitle)}</strong>.`
+                  : `Người bán chưa thể nhận mức trả giá <strong>${escapeHtml(formattedOffer)}</strong> (-${payload.discountPercent}%) cho món <strong>${escapeHtml(row.listingTitle)}</strong>.`
+              }</p>
+              <p><a href="${escapeHtml(targetUrl)}" style="color:#047857;font-weight:600;">${accepted ? 'Mở CamPass đặt lịch hẹn ngay →' : 'Mở phòng chat để trao đổi thêm →'}</a></p>
             </div>
           `.trim(),
           },

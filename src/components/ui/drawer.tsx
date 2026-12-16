@@ -36,8 +36,11 @@ DrawerOverlay.displayName = DrawerPrimitive.Overlay.displayName;
 
 const DrawerContent = React.forwardRef<
   React.ElementRef<typeof DrawerPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof DrawerPrimitive.Content>
->(({ className, children, ...props }, ref) => (
+  React.ComponentPropsWithoutRef<typeof DrawerPrimitive.Content> & {
+    bodyClassName?: string;
+    unstyledBody?: boolean;
+  }
+>(({ className, bodyClassName, unstyledBody = false, children, ...props }, ref) => (
   <DrawerPortal>
     <DrawerOverlay />
     <DrawerPrimitive.Content
@@ -52,9 +55,18 @@ const DrawerContent = React.forwardRef<
         aria-hidden="true"
         className="mx-auto mt-3 mb-1.5 h-1.5 w-11 shrink-0 rounded-full bg-slate-300/90"
       />
-      <div className="bottom-safe overflow-y-auto px-4 pb-5 pt-1 sm:px-6">
-        {children}
-      </div>
+      {unstyledBody ? (
+        children
+      ) : (
+        <div
+          className={cn(
+            'bottom-safe overflow-y-auto px-4 pb-5 pt-1 sm:px-6',
+            bodyClassName
+          )}
+        >
+          {children}
+        </div>
+      )}
     </DrawerPrimitive.Content>
   </DrawerPortal>
 ));

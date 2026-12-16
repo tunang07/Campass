@@ -23,6 +23,15 @@ next-env.d.ts
 # Env files
 .env
 .env*.local
+.env.sniper
+deploy/oracle/.env.sniper
+
+# Terraform state & secrets
+terraform.tfvars
+*.tfvars
+!*.tfvars.example
+*.tfstate
+*.tfstate.*
 
 # Debug & OS
 npm-debug.log*

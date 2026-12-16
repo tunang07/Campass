@@ -3,14 +3,16 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
-import { ListingGallery } from '@/components/listing/ListingGallery';
-import { ItemActionColumn } from '@/components/listing/ItemActionColumn';
+import { ListingGallery } from '@/components/listings/ListingGallery';
+import { ItemActionColumn } from '@/components/listings/ItemActionColumn';
+import { ListingViewTracker } from '@/components/listings/ListingViewTracker';
 import { ListingCard } from '@/components/listings/ListingCard';
 import type { SafeSpotChoice } from '@/components/appointments/MeetupProposalSheet';
 import { Skeleton } from '@/components/ui/skeleton';
-import { db } from '@/db';
 import { evaluateDynamicAgeTier } from '@/lib/age-guard';
-import { getOptionalUser } from '@/lib/dal/auth';
+import { formatVnDateTime } from '@/lib/datetime-vn';
+import { buildListingProductJsonLd, serializeSafeJsonLd } from '@/lib/seo/json-ld';
+import { getOptionalUser, type AuthenticatedDalUser } from '@/lib/dal/auth';
 import {
   getCachedListingDetailBySlug,
   getCachedListingRelatedItems,
@@ -29,12 +31,12 @@ import {
   formatUsernameHandle,
   stripGiveawayTitlePrefix,
 } from '@/lib/utils';
-import { getActiveGiveawayHoldForUser } from '@/modules/catalog';
-import { recommendMidpointSafeSpots } from '@/services/metro-midpoint.service';
 import {
-  getListingDetailBySlug,
-  searchListings,
-} from '@/services/search.service';
+  getActiveGiveawayHoldForUser,
+  getActivePriceOfferForListingBuyer,
+} from '@/modules/catalog';
+import { recommendMidpointSafeSpots } from '@/modules/appointments';
+import { getListingDetailBySlug, searchListings } from '@/modules/search';
 
 const CONDITION_LABELS: Record<string, string> = {
   LIKE_NEW: 'Như mới (95%+)',
@@ -42,17 +44,6 @@ const CONDITION_LABELS: Record<string, string> = {
   FAIR: 'Khá ổn',
   WELL_USED: 'Đã dùng nhiều',
 };
-
-function formatDateTimeVi(isoDate: string): string {
-  return new Intl.DateTimeFormat('vi-VN', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    timeZone: 'Asia/Ho_Chi_Minh',
-  }).format(new Date(isoDate));
-}
 
 function ActionColumnSkeleton(): React.JSX.Element {
   return (
@@ -146,7 +137,7 @@ function buildSpecRows(
       label: 'Khu vực',
       value: `${shortLandmarkName}, ${HANOI_DISTRICT_LABELS[item.hanoiDistrict]}`,
     },
-    { label: 'Đăng lúc', value: formatDateTimeVi(item.createdAtIso) },
+    { label: 'Đăng lúc', value: formatVnDateTime(item.createdAtIso) },
   ];
 
   if (item.academicMeta?.courseCode) {
@@ -171,22 +162,22 @@ function buildSpecRows(
   return specRows;
 }
 
-async function ListingViewerActionColumn({
+function ListingViewerActionColumn({
   item,
   landmarks,
+  viewer,
+  activeGiveawayHold,
+  activePriceOffer,
   statusOverride,
 }: {
   item: CachedPublicListingDetailDto;
   landmarks: PublicLandmarkDto[];
+  viewer: AuthenticatedDalUser | null;
+  activeGiveawayHold: Awaited<ReturnType<typeof getActiveGiveawayHoldForUser>>;
+  activePriceOffer: Awaited<ReturnType<typeof getActivePriceOfferForListingBuyer>>;
   statusOverride?: string;
-}): Promise<React.JSX.Element> {
-  const viewer = await getOptionalUser();
+}): React.JSX.Element {
   const isOwner = viewer?.id === item.sellerId;
-
-  const activeGiveawayHold =
-    item.isGiveaway && viewer && !isOwner
-      ? await getActiveGiveawayHoldForUser(db, item.id, viewer.id)
-      : null;
 
   const involvesMinor1617 =
     viewer?.ageTier === 'MINOR_16_17' || item.sellerIsMinor1617;
@@ -246,41 +237,51 @@ async function ListingViewerActionColumn({
   };
 
   return (
-    <ItemActionColumn
-      item={{
-        id: item.id,
-        slug: item.slug,
-        title: item.title,
-        categoryName: item.categoryName,
-        priceVnd: item.priceVnd,
-        originalPriceVnd: item.originalPriceVnd,
-        isGiveaway: item.isGiveaway,
-        flashDropStartsAtIso: item.flashDropStartsAtIso,
-        condition: item.condition,
-        status: statusOverride ?? item.status,
-        requiresAdult18Plus: item.requiresAdult18Plus,
-        meetupNote: item.meetupNote,
-        academicMeta: item.academicMeta,
-      }}
-      seller={{
-        username: item.sellerUsername,
-        fullName: item.sellerFullName,
-        avatarUrl: item.sellerAvatarUrl,
-        isEduVerified: item.sellerIsEduVerified,
-        trustScore: item.sellerTrustScore,
-        mannerTempCelsius: item.sellerMannerTempCelsius,
-        completedPasses: item.sellerCompletedPasses,
-      }}
-      sellerSpot={sellerSpot}
-      metroMidpoints={metroMidpoints}
-      isOwner={isOwner}
-      isLoggedIn={Boolean(viewer)}
-      viewerIsEduVerified={Boolean(viewer?.isEduVerified)}
-      initialGiveawayHold={activeGiveawayHold}
-      involvesMinor1617={involvesMinor1617}
-      earlyAccess={earlyAccess}
-      districtLabel={HANOI_DISTRICT_LABELS[item.hanoiDistrict]}
-    />
+    <>
+      {(statusOverride ?? item.status) === 'ACTIVE' ? (
+        <ListingViewTracker
+          listingId={item.id}
+          sellerId={item.sellerId}
+          viewerId={viewer?.id ?? null}
+        />
+      ) : null}
+      <ItemActionColumn
+        item={{
+          id: item.id,
+          slug: item.slug,
+          title: item.title,
+          categoryName: item.categoryName,
+          priceVnd: item.priceVnd,
+          originalPriceVnd: item.originalPriceVnd,
+          isGiveaway: item.isGiveaway,
+          flashDropStartsAtIso: item.flashDropStartsAtIso,
+          condition: item.condition,
+          status: statusOverride ?? item.status,
+          requiresAdult18Plus: item.requiresAdult18Plus,
+          meetupNote: item.meetupNote,
+          academicMeta: item.academicMeta,
+        }}
+        seller={{
+          username: item.sellerUsername,
+          fullName: item.sellerFullName,
+          avatarUrl: item.sellerAvatarUrl,
+          isEduVerified: item.sellerIsEduVerified,
+          trustScore: item.sellerTrustScore,
+          mannerTempCelsius: item.sellerMannerTempCelsius,
+          completedPasses: item.sellerCompletedPasses,
+        }}
+        sellerSpot={sellerSpot}
+        metroMidpoints={metroMidpoints}
+        isOwner={isOwner}
+        isLoggedIn={Boolean(viewer)}
+        viewerIsEduVerified={Boolean(viewer?.isEduVerified)}
+        initialGiveawayHold={activeGiveawayHold}
+        initialActiveOffer={activePriceOffer}
+        involvesMinor1617={involvesMinor1617}
+        earlyAccess={earlyAccess}
+        districtLabel={HANOI_DISTRICT_LABELS[item.hanoiDistrict]}
+      />
+    </>
   );
 }
 
@@ -291,14 +292,13 @@ async function ListingViewerActionColumn({
 async function PrivateOwnerListingFallback({
   slug,
   landmarks,
+  viewer,
 }: {
   slug: string;
   landmarks: PublicLandmarkDto[];
+  viewer: AuthenticatedDalUser | null;
 }): Promise<React.JSX.Element> {
-  const [rawItem, viewer] = await Promise.all([
-    getListingDetailBySlug(slug),
-    getOptionalUser(),
-  ]);
+  const rawItem = await getListingDetailBySlug(slug);
 
   if (
     !rawItem ||
@@ -365,10 +365,20 @@ async function PrivateOwnerListingFallback({
       evaluateDynamicAgeTier(rawItem.sellerDateOfBirth) === 'MINOR_16_17',
   };
 
-  const [sellerOtherRes, similarAreaRes] = await Promise.all([
-    searchListings({ sellerId: rawItem.sellerId, limit: 5 }),
-    searchListings({ district: rawItem.hanoiDistrict, limit: 6 }),
-  ]);
+  const [sellerOtherRes, similarAreaRes, activeGiveawayHold, activePriceOffer] =
+    await Promise.all([
+      searchListings({ sellerId: rawItem.sellerId, limit: 5 }),
+      searchListings({ district: rawItem.hanoiDistrict, limit: 6 }),
+      viewer && !isOwner && rawItem.isGiveaway
+        ? getActiveGiveawayHoldForUser(undefined, rawItem.id, viewer.id)
+        : Promise.resolve(null),
+      viewer && !isOwner && !rawItem.isGiveaway
+        ? getActivePriceOfferForListingBuyer(undefined, {
+            listingId: rawItem.id,
+            buyerId: viewer.id,
+          })
+        : Promise.resolve(null),
+    ]);
 
   const sellerOtherItems = sellerOtherRes.items
     .filter((candidate) => candidate.id !== rawItem.id)
@@ -446,6 +456,9 @@ async function PrivateOwnerListingFallback({
           <ListingViewerActionColumn
             item={publicLikeDto}
             landmarks={landmarks}
+            viewer={viewer}
+            activeGiveawayHold={activeGiveawayHold}
+            activePriceOffer={activePriceOffer}
             statusOverride={rawItem.status}
           />
         </div>
@@ -502,9 +515,10 @@ async function ListingDetailContent({
   params: Promise<{ slug: string }>;
 }): Promise<React.JSX.Element> {
   const { slug } = await params;
-  const [item, referenceData] = await Promise.all([
+  const [item, referenceData, viewer] = await Promise.all([
     getCachedListingDetailBySlug(slug),
     getCachedReferenceData(),
+    getOptionalUser(),
   ]);
 
   if (!item) {
@@ -513,17 +527,35 @@ async function ListingDetailContent({
         <PrivateOwnerListingFallback
           slug={slug}
           landmarks={referenceData.landmarks}
+          viewer={viewer}
         />
       </Suspense>
     );
   }
 
-  const { sellerOtherItems, similarItems } = await getCachedListingRelatedItems(
-    item.slug,
-    item.id,
-    item.sellerId,
-    item.hanoiDistrict
-  );
+  const isOwner = viewer?.id === item.sellerId;
+  // Song song hóa hoàn toàn truy vấn tin liên quan (`'use cache'`) và ngữ cảnh người xem (0 waterfall)
+  const [
+    { sellerOtherItems, similarItems },
+    activeGiveawayHold,
+    activePriceOffer,
+  ] = await Promise.all([
+    getCachedListingRelatedItems(
+      item.slug,
+      item.id,
+      item.sellerId,
+      item.hanoiDistrict
+    ),
+    viewer && !isOwner && item.isGiveaway
+      ? getActiveGiveawayHoldForUser(undefined, item.id, viewer.id)
+      : Promise.resolve(null),
+    viewer && !isOwner && !item.isGiveaway
+      ? getActivePriceOfferForListingBuyer(undefined, {
+          listingId: item.id,
+          buyerId: viewer.id,
+        })
+      : Promise.resolve(null),
+  ]);
 
   const shortCategoryName = getCategoryLabel(
     item.categorySlug,
@@ -531,9 +563,24 @@ async function ListingDetailContent({
   );
   const shortLandmarkName = formatLandmarkCardShortName(item.landmarkShortName);
   const specRows = buildSpecRows(item);
+  const jsonLd = buildListingProductJsonLd({
+    id: item.id,
+    slug: item.slug,
+    title: stripGiveawayTitlePrefix(item.title),
+    description: item.description,
+    images: item.images.map((img) => img.url),
+    priceVnd: item.priceVnd,
+    isGiveaway: item.isGiveaway,
+    status: item.status,
+    condition: item.condition,
+    categoryName: shortCategoryName,
+    sellerName: item.sellerFullName,
+    landmarkName: item.landmarkName,
+  });
 
   return (
     <div className="mx-auto max-w-6xl space-y-8 px-3.5 py-4 pb-24 sm:px-6 lg:py-6 lg:pb-12">
+      <script type="application/ld+json">{serializeSafeJsonLd(jsonLd)}</script>
       {/* Breadcrumb */}
       <nav
         aria-label="Breadcrumb"
@@ -594,12 +641,13 @@ async function ListingDetailContent({
         </div>
 
         <div className="lg:col-span-5">
-          <Suspense fallback={<ActionColumnSkeleton />}>
-            <ListingViewerActionColumn
-              item={item}
-              landmarks={referenceData.landmarks}
-            />
-          </Suspense>
+          <ListingViewerActionColumn
+            item={item}
+            landmarks={referenceData.landmarks}
+            viewer={viewer}
+            activeGiveawayHold={activeGiveawayHold}
+            activePriceOffer={activePriceOffer}
+          />
         </div>
       </div>
 

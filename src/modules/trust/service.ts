@@ -12,9 +12,9 @@ import {
   reviews,
   users,
 } from '@/db/schema';
-import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/modules/outbox';
+import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/lib/outbox';
 import { parseMannerTempCelsius } from '@/modules/trust/manner-temp';
-import { searchListings } from '@/services/search.service';
+import { searchListings } from '@/modules/search';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
 export const REVIEW_BLIND_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -321,4 +321,29 @@ export async function getTrustPassportByUsername(
     activeBundles: sellerBundles,
     joinedAt: u.createdAt,
   };
+}
+
+export async function hasUserReviewedAppointment(
+  appointmentId: string,
+  reviewerId: string,
+  database: AppDatabase = db
+): Promise<boolean> {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+  try {
+    const existing = await database
+      .select({ id: reviews.id })
+      .from(reviews)
+      .where(
+        and(
+          eq(reviews.appointmentId, appointmentId),
+          eq(reviews.reviewerId, reviewerId)
+        )
+      )
+      .limit(1);
+    return existing.length > 0;
+  } catch {
+    return false;
+  }
 }

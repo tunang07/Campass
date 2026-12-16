@@ -14,7 +14,7 @@ import { applyMigrationsToPglite } from '@/db/migrate-runner';
 import * as schema from '@/db/schema';
 import { DEMO_USERS, seedDatabase } from '@/db/seed';
 import { normalizeVietnameseSearch } from '@/lib/search/normalize-vi';
-import { searchListings } from '@/services/search.service';
+import { searchListings } from '@/modules/search';
 
 describe('Phase 5 DoD — Listing Compliance, Vietnamese unaccent + pg_trgm Search & Anti-Weaponized Reporting', () => {
   it('searches "giai tich bach khoa" and "fpt hoa lac" accurately with stable multi-worker latency and enforces MINOR_16_17 & IDOR guards', async () => {

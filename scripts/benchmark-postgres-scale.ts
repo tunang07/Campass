@@ -16,7 +16,7 @@ import { categories, hanoiLandmarks, listings } from '@/db/schema';
 import { DEMO_USERS, seedDatabase } from '@/db/seed';
 import { HANOI_DISTRICTS, HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
 import { buildListingSearchText } from '@/lib/utils';
-import { searchListings } from '@/services/search.service';
+import { searchListings } from '@/modules/search';
 
 dotenv.config({ path: '.env.local' });
 dotenv.config();

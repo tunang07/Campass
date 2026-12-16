@@ -13,182 +13,110 @@ import {
 } from 'lucide-react';
 import { cleanupOrphanedDraftImagesAction } from '@/actions/media.actions';
 import { TurnstileWidget } from '@/components/security/TurnstileWidget';
-import type { ListingImageItem } from '@/db/schema';
 import {
-  CLIENT_COMPRESS_TARGET_MAX_BYTES,
-  compressImageOnClient,
-  computeConstrainedDimensions,
-  isHeicOrHeifFile,
-} from '@/lib/media/client-compress';
+  MAX_IMAGES_PER_LISTING,
+  MAX_WEBP_BYTES,
+  uploadCompressedMediaBatch,
+  type CompressedPhotoCallbackPayload,
+  type PendingUploadItem,
+} from '@/components/upload/upload-media-batch';
+import type { ListingImageItem } from '@/db/schema';
 import { cn } from '@/lib/utils';
 
-export const MAX_IMAGES_PER_LISTING = 5;
-export const MAX_IMAGE_DIMENSION_PX = 1200;
-export const MAX_WEBP_BYTES = CLIENT_COMPRESS_TARGET_MAX_BYTES; // < 300KB
-
-export function calculateResizedDimensions(
-  originalWidth: number,
-  originalHeight: number,
-  maxDimension = MAX_IMAGE_DIMENSION_PX
-): { width: number; height: number } {
-  return computeConstrainedDimensions(
-    originalWidth,
-    originalHeight,
-    maxDimension
-  );
-}
-
-export function isHeicFile(file: File): boolean {
-  return isHeicOrHeifFile(file);
-}
-
-interface PendingUpload {
-  id: string;
-  name: string;
-  stage: 'compressing' | 'uploading';
-}
-
-export interface CompressedPhotoCallbackPayload {
-  blob: Blob;
-  mimeType: string;
-  sizeKb: number;
-  exifStripped: boolean;
-}
+export { MAX_IMAGES_PER_LISTING, MAX_WEBP_BYTES };
+export type { CompressedPhotoCallbackPayload };
 
 export function ImageUploader({
   images,
   onChange,
   onFirstCompressedBlob,
+  onTurnstileConsumed,
+  turnstileResetKey = 0,
+  maxImages = MAX_IMAGES_PER_LISTING,
+  hideTurnstile = false,
+  externalTurnstileToken,
+  coverBadgeLabel = 'Ảnh bìa 4:3',
+  helperText = 'Ảnh đầu tiên được hiển thị theo khung ngang 4:3 làm ảnh bìa trên bảng tin.',
 }: {
   images: ListingImageItem[];
   onChange: (nextImages: ListingImageItem[]) => void;
   onFirstCompressedBlob?: (payload: CompressedPhotoCallbackPayload) => void;
+  onTurnstileConsumed?: () => void;
+  turnstileResetKey?: number;
+  maxImages?: number;
+  hideTurnstile?: boolean;
+  externalTurnstileToken?: string;
+  coverBadgeLabel?: string;
+  helperText?: string;
 }): React.JSX.Element {
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
-  const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([]);
+  const [pendingUploads, setPendingUploads] = useState<PendingUploadItem[]>([]);
   const [sizeByFileId, setSizeByFileId] = useState<Record<string, number>>({});
   const [isDragging, setIsDragging] = useState(false);
   const [exifStrippedCount, setExifStrippedCount] = useState(0);
-  const [turnstileToken, setTurnstileToken] = useState<string | undefined>(
-    undefined
-  );
+  const [turnstileToken, setTurnstileToken] = useState<string>('');
+  const [localResetKey, setLocalResetKey] = useState(0);
+
+  const resetUploaderTurnstile = () => {
+    setTurnstileToken('');
+    setLocalResetKey((k) => k + 1);
+  };
 
   const isUploading = pendingUploads.length > 0;
 
   const processFiles = async (selected: File[]) => {
     if (selected.length === 0) return;
 
-    const availableSlots = MAX_IMAGES_PER_LISTING - images.length;
+    const availableSlots = maxImages - images.length;
     if (availableSlots <= 0) {
-      toast.error(`Tối đa ${MAX_IMAGES_PER_LISTING} ảnh cho mỗi tin đăng.`);
+      toast.error(`Tối đa ${maxImages} ảnh cho mỗi mục.`);
       return;
     }
 
     const batch = selected.slice(0, availableSlots);
-    const uploadedItems: ListingImageItem[] = [];
-    const nextSizes: Record<string, number> = {};
-    let firstCompressedForCallback: CompressedPhotoCallbackPayload | null = null;
-    let newlyStrippedExif = 0;
+    const activeToken = hideTurnstile
+      ? (externalTurnstileToken ?? '')
+      : turnstileToken;
 
     try {
-      for (const rawFile of batch) {
-        if (rawFile.size > 15 * 1024 * 1024) {
-          toast.error(`Ảnh "${rawFile.name}" vượt quá giới hạn 15MB gốc.`);
-          continue;
-        }
-
-        const tempId = `${rawFile.name}-${Date.now()}-${Math.random()}`;
-        setPendingUploads((prev) => [
-          ...prev,
-          { id: tempId, name: rawFile.name, stage: 'compressing' },
-        ]);
-
-        // Nén WebP <= 250KB + xóa 100% EXIF GPS cục bộ qua client-compress.ts (cấm tuyệt đối upload .HEIC thô)
-        const compressed = await compressImageOnClient(rawFile);
-        if (!compressed.exifStripped || compressed.mimeType !== 'image/webp') {
-          throw new Error(
-            'Không thể xác minh ảnh đã xóa tọa độ GPS sang chuẩn WebP. Vui lòng chọn tệp JPG, PNG hoặc WebP.'
-          );
-        }
-        newlyStrippedExif += 1;
-
-        if (
-          !firstCompressedForCallback &&
-          images.length === 0 &&
-          uploadedItems.length === 0
-        ) {
-          firstCompressedForCallback = {
-            blob: compressed.blob,
-            mimeType: compressed.mimeType,
-            sizeKb: compressed.sizeKb,
-            exifStripped: compressed.exifStripped,
-          };
-        }
-
-        setPendingUploads((prev) =>
-          prev.map((p) => (p.id === tempId ? { ...p, stage: 'uploading' } : p))
-        );
-
-        const formData = new FormData();
-        const baseName = rawFile.name.replace(/\.[^.]+$/, '') || 'campass';
-        formData.append('file', compressed.blob, `${baseName}.webp`);
-        if (turnstileToken) {
-          formData.append('turnstileToken', turnstileToken);
-        }
-
-        const uploadResp = await fetch('/api/media/upload', {
-          method: 'POST',
-          body: formData,
-        });
-
-        const uploadJson = (await uploadResp.json()) as
-          | {
-              assetId: string;
-              url: string;
-              storageKey: string;
-              byteSize: number;
-              width: number | null;
-              height: number | null;
+      const result = await uploadCompressedMediaBatch(batch, {
+        initialTurnstileToken: activeToken,
+        captureFirstBlob: images.length === 0 && Boolean(onFirstCompressedBlob),
+        callbacks: {
+          onPendingAdd: (item) =>
+            setPendingUploads((prev) => [...prev, item]),
+          onPendingStage: (id, stage) =>
+            setPendingUploads((prev) =>
+              prev.map((p) => (p.id === id ? { ...p, stage } : p))
+            ),
+          onPendingRemove: (id) =>
+            setPendingUploads((prev) => prev.filter((p) => p.id !== id)),
+          onFileError: (msg) => toast.error(msg),
+          onTurnstileConsumed: () => {
+            if (!hideTurnstile) {
+              resetUploaderTurnstile();
             }
-          | { ok?: false; code?: string; message?: string };
+            onTurnstileConsumed?.();
+          },
+        },
+      });
 
-        if (!uploadResp.ok || !('assetId' in uploadJson)) {
-          toast.error(
-            'message' in uploadJson && typeof uploadJson.message === 'string'
-              ? uploadJson.message
-              : 'Không thể tải ảnh lên máy chủ.'
-          );
-          setPendingUploads((prev) => prev.filter((p) => p.id !== tempId));
-          break;
-        }
-
-        uploadedItems.push({
-          url: uploadJson.url,
-          fileId: uploadJson.assetId,
-          assetId: uploadJson.assetId,
-          storageKey: uploadJson.storageKey,
-          width: uploadJson.width ?? compressed.width,
-          height: uploadJson.height ?? compressed.height,
-        });
-        nextSizes[uploadJson.assetId] = Math.max(
-          1,
-          Math.round(uploadJson.byteSize / 1024)
-        );
-        setPendingUploads((prev) => prev.filter((p) => p.id !== tempId));
+      if (result.errorMessage) {
+        toast.error(result.errorMessage);
       }
 
-      if (uploadedItems.length > 0) {
-        setSizeByFileId((prev) => ({ ...prev, ...nextSizes }));
-        if (newlyStrippedExif > 0) {
-          setExifStrippedCount((c) => c + newlyStrippedExif);
+      if (result.uploadedItems.length > 0) {
+        setSizeByFileId((prev) => ({ ...prev, ...result.sizeByFileId }));
+        if (result.newlyStrippedExif > 0) {
+          setExifStrippedCount((c) => c + result.newlyStrippedExif);
         }
-        onChange([...images, ...uploadedItems]);
+        onChange([...images, ...result.uploadedItems]);
         toast.success(
-          `Đã tối ưu và xóa vị trí chụp cho ${uploadedItems.length} ảnh!`
+          `Đã tối ưu và xóa vị trí chụp cho ${result.uploadedItems.length} ảnh!`
         );
-        if (firstCompressedForCallback && onFirstCompressedBlob) {
-          onFirstCompressedBlob(firstCompressedForCallback);
+        if (result.firstCompressedBlob && onFirstCompressedBlob) {
+          onFirstCompressedBlob(result.firstCompressedBlob);
         }
       }
     } catch (err) {
@@ -223,7 +151,7 @@ export function ImageUploader({
 
   return (
     <div className="space-y-3">
-      {images.length < MAX_IMAGES_PER_LISTING ? (
+      {images.length < maxImages ? (
         <div
           onDragOver={(e) => {
             e.preventDefault();
@@ -249,10 +177,11 @@ export function ImageUploader({
               </span>
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-semibold text-slate-900 tabular-nums">
-                  Thêm ảnh thật ({images.length}/{MAX_IMAGES_PER_LISTING})
+                  Thêm ảnh thật ({images.length}/{maxImages})
                 </p>
                 <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
-                  Tự động nén ảnh nhẹ và xóa vị trí chụp để bảo mật (hỗ trợ ảnh iPhone).
+                  Khuyến nghị chụp ngang tỷ lệ <strong>4:3</strong>. Tự động nén ảnh nhẹ và xóa vị
+                  trí chụp để bảo mật (hỗ trợ ảnh iPhone).
                 </p>
               </div>
             </div>
@@ -292,14 +221,14 @@ export function ImageUploader({
 
       {images.length > 0 || pendingUploads.length > 0 ? (
         <div className="space-y-2">
-          <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-5">
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             {images.map((img, idx) => {
               const sizeKb = sizeByFileId[img.fileId];
               return (
                 <div
                   key={img.fileId}
                   className={cn(
-                    'group relative aspect-square overflow-hidden rounded-xl border-2 bg-slate-100',
+                    'group relative aspect-[4/3] overflow-hidden rounded-xl border-2 bg-slate-100',
                     idx === 0 ? 'border-[#047857]' : 'border-slate-200'
                   )}
                 >
@@ -320,7 +249,7 @@ export function ImageUploader({
                   {idx === 0 ? (
                     <span className="absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-[#047857] px-2 py-0.5 text-[10px] font-semibold text-white">
                       <Star className="h-2.5 w-2.5 fill-current" />
-                      Ảnh bìa 1:1
+                      {coverBadgeLabel}
                     </span>
                   ) : (
                     <button
@@ -345,7 +274,7 @@ export function ImageUploader({
             {pendingUploads.map((item) => (
               <div
                 key={item.id}
-                className="flex aspect-square flex-col items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-[#ECFDF5]/60 p-2 text-center"
+                className="flex aspect-[4/3] flex-col items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-[#ECFDF5]/60 p-2 text-center"
               >
                 <Loader2 className="h-6 w-6 animate-spin text-[#047857]" />
                 <span className="text-[10px] font-semibold text-[#047857]">
@@ -355,14 +284,17 @@ export function ImageUploader({
             ))}
           </div>
           {images.length > 0 ? (
-            <p className="text-[11px] text-slate-600">
-              Ảnh đầu tiên được hiển thị theo khung vuông 1:1 làm ảnh bìa trên bảng tin.
-            </p>
+            <p className="text-[11px] text-slate-600">{helperText}</p>
           ) : null}
         </div>
       ) : null}
 
-      <TurnstileWidget onTokenChange={setTurnstileToken} />
+      {!hideTurnstile ? (
+        <TurnstileWidget
+          onTokenChange={setTurnstileToken}
+          resetKey={localResetKey + turnstileResetKey}
+        />
+      ) : null}
 
       <input
         ref={galleryInputRef}

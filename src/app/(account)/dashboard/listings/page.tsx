@@ -1,10 +1,7 @@
-import { and, desc, eq, isNull } from 'drizzle-orm';
 import { redirect } from 'next/navigation';
 import { MyListingsManager } from '@/components/listings/MyListingsManager';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
-import { db } from '@/db';
-import { listings } from '@/db/schema';
 import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
+import { listSellerListingsForDashboard } from '@/modules/catalog';
 
 export default async function DashboardListingsPage(): Promise<React.JSX.Element> {
   let profile: Awaited<ReturnType<typeof requireUser>>;
@@ -17,13 +14,7 @@ export default async function DashboardListingsPage(): Promise<React.JSX.Element
     redirect('/login?next=/dashboard/listings');
   }
 
-  await ensureDatabaseReady();
-
-  const rows = await db
-    .select()
-    .from(listings)
-    .where(and(eq(listings.sellerId, profile.id), isNull(listings.deletedAt)))
-    .orderBy(desc(listings.createdAt));
+  const rows = await listSellerListingsForDashboard(profile.id);
 
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6">

@@ -13,6 +13,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import type { AdminBundleRow, AdminListingRow } from '@/lib/dal/admin-types';
 import { HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
+import { formatVnDate } from '@/lib/datetime-vn';
 import {
   formatListingStatusVi,
   formatReferencePriceVnd,
@@ -246,7 +247,7 @@ export function AdminBundlesTable({
                 {row.remainingActiveCount} / {row.totalItemsCount}
               </td>
               <td className="px-2 py-2">
-                {new Date(row.moveOutDeadlineIso).toLocaleDateString('vi-VN')}
+                {formatVnDate(row.moveOutDeadlineIso)}
               </td>
               <td className="px-3.5 py-2 text-right">
                 <Button

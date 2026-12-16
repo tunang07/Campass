@@ -6,6 +6,7 @@ import { AdminForbiddenView } from '@/components/admin/shell/AdminForbiddenView'
 import { HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
 import { resolveAdminPageAccess } from '@/lib/admin/page-guard';
 import { getAdminOverviewData, getAdminSystemHealth } from '@/lib/dal/admin';
+import { formatVnDateTime } from '@/lib/datetime-vn';
 import { formatReferencePriceVnd } from '@/lib/utils';
 
 function KpiCard({
@@ -113,7 +114,7 @@ export default async function AdminOverviewPage(): Promise<React.JSX.Element> {
                     </p>
                   </div>
                   <span className="shrink-0 text-[11px] text-zinc-500 tabular-nums">
-                    {new Date(report.createdAtIso).toLocaleString('vi-VN')}
+                    {formatVnDateTime(report.createdAtIso)}
                   </span>
                 </li>
               ))}

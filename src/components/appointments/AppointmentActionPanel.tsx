@@ -1,14 +1,13 @@
 'use client';
 
-import React, { useState, useTransition } from 'react';
+import React, { useEffect, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import {
+  AlertTriangle,
   CheckCircle2,
   Clock,
   Handshake,
-  KeyRound,
-  ShieldCheck,
   XCircle,
 } from 'lucide-react';
 import {
@@ -18,7 +17,9 @@ import {
 import { HandshakeQrPanel } from '@/components/appointments/HandshakeQrPanel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input, Label } from '@/components/ui/input';
+
+const HANDOVER_WINDOW_LEAD_MS = 2 * 60 * 60 * 1000;
+const FREE_CANCEL_LEAD_MS = 3 * 60 * 60 * 1000;
 
 export function AppointmentActionPanel({
   appointmentId,
@@ -26,7 +27,6 @@ export function AppointmentActionPanel({
   viewerRole,
   scheduledAtIso,
   stakedCamcoinEach,
-  buyerHandoverPinToReadInPerson,
   buyerHandshakeQr = null,
   requiresPinForCompletion = false,
   involvesMinor1617 = false,
@@ -38,7 +38,7 @@ export function AppointmentActionPanel({
   viewerRole: 'BUYER' | 'SELLER';
   scheduledAtIso: string;
   stakedCamcoinEach: number;
-  buyerHandoverPinToReadInPerson: string | null;
+  buyerHandoverPinToReadInPerson?: string | null;
   buyerHandshakeQr?: BuyerHandshakeQrDto | null;
   camcoinFeatureAvailable?: boolean;
   requiresPinForCompletion?: boolean;
@@ -48,8 +48,8 @@ export function AppointmentActionPanel({
 }): React.JSX.Element {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
-  const [pinInput, setPinInput] = useState('');
-  const [showOptionalPin, setShowOptionalPin] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [confirmingNoShow, setConfirmingNoShow] = useState(false);
   const [buyerConfirmed, setBuyerConfirmed] = useState<string | null>(
     buyerConfirmedAtIso
   );
@@ -57,19 +57,30 @@ export function AppointmentActionPanel({
     sellerConfirmedAtIso
   );
 
+  useEffect(() => {
+    if (status !== 'CONFIRMED_RESERVED') {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [status]);
+
   const runTransition = (
     transition:
       | 'ACCEPT_RESERVE'
       | 'CANCEL_EARLY'
       | 'COMPLETE_PASSED'
-      | 'MET_NO_DEAL',
+      | 'MET_NO_DEAL'
+      | 'FLAG_NO_SHOW',
     overridePin?: string
   ) => {
     startTransition(async () => {
       const res = await transitionAppointmentAction({
         appointmentId,
         transition,
-        handoverPinInput: overridePin ?? (pinInput.trim() || undefined),
+        handoverPinInput: overridePin,
       });
 
       if (!res.ok) {
@@ -96,6 +107,11 @@ export function AppointmentActionPanel({
         toast.success(
           'Đã chốt lịch hẹn! Bấm "Xem SĐT liên hệ" khi cần gọi đối phương.'
         );
+      } else if (transition === 'FLAG_NO_SHOW') {
+        setConfirmingNoShow(false);
+        toast.success(
+          'Đã ghi nhận đối phương bùng hẹn, mở khóa lại tin đăng và xử lý cọc theo quy định.'
+        );
       } else {
         toast.success('Đã cập nhật trạng thái lịch hẹn.');
       }
@@ -103,10 +119,19 @@ export function AppointmentActionPanel({
     });
   };
 
+  const scheduledMs = new Date(scheduledAtIso).getTime();
+  const timeRemainingMs = scheduledMs - nowMs;
+  const isWithinHandoverWindow = nowMs >= scheduledMs - HANDOVER_WINDOW_LEAD_MS;
+  const canFlagNoShow =
+    status === 'CONFIRMED_RESERVED' && !Number.isNaN(scheduledMs) && nowMs >= scheduledMs;
+  const isLateCancelUnder2h =
+    status === 'CONFIRMED_RESERVED' &&
+    timeRemainingMs > 0 &&
+    timeRemainingMs < HANDOVER_WINDOW_LEAD_MS;
   const canCancelEarly =
     status === 'PENDING_ACCEPT' ||
     (status === 'CONFIRMED_RESERVED' &&
-      new Date(scheduledAtIso).getTime() - Date.now() >= 3 * 3600 * 1000);
+      (timeRemainingMs >= FREE_CANCEL_LEAD_MS || isLateCancelUnder2h));
 
   const mustUsePin = requiresPinForCompletion || stakedCamcoinEach > 0;
   const iAlreadyConfirmed =
@@ -116,34 +141,16 @@ export function AppointmentActionPanel({
 
   return (
     <div className="space-y-4">
-      {/* QR Handshake động 60 giây (Buyer hiện QR + cảnh báo đỏ; Seller quét/nhập mã 60s) */}
+      {/* Khu vực xác nhận bàn giao hợp nhất duy nhất (mở trong khung T - 2h) */}
       <HandshakeQrPanel
         appointmentId={appointmentId}
         viewerRole={viewerRole}
         status={status}
         initialHandshakeQr={buyerHandshakeQr}
+        scheduledAtIso={scheduledAtIso}
+        mustUsePin={mustUsePin}
+        involvesMinor1617={involvesMinor1617}
       />
-
-      {/* Mã PIN 6 số cho NGƯỜI MUA đọc trực tiếp tại điểm hẹn */}
-      {status === 'CONFIRMED_RESERVED' &&
-      viewerRole === 'BUYER' &&
-      buyerHandoverPinToReadInPerson ? (
-        <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
-          <p className="flex items-center gap-1.5 font-bold">
-            <KeyRound className="h-4 w-4 text-amber-700" />
-            {mustUsePin
-              ? 'Mã PIN bàn giao 6 số (Bắt buộc đọc khi nhận đồ):'
-              : 'Mã PIN bàn giao 6 số (Tùy chọn để chốt tức thì tại chỗ):'}
-          </p>
-          <p className="mt-2 font-mono text-2xl font-extrabold tracking-widest text-amber-900 tabular-nums">
-            {buyerHandoverPinToReadInPerson}
-          </p>
-          <p className="mt-1.5 text-[11px] leading-relaxed text-amber-900/80">
-            Tuyệt đối không nhắn mã này qua phòng chat. Chỉ đọc cho người bán sau khi đã kiểm tra
-            món đồ trực tiếp.
-          </p>
-        </div>
-      ) : null}
 
       {/* Bước 2: Người đăng chấp nhận lịch hẹn */}
       {status === 'PENDING_ACCEPT' && viewerRole === 'SELLER' ? (
@@ -165,59 +172,12 @@ export function AppointmentActionPanel({
         </div>
       ) : null}
 
-      {/* Bước 3: Phân tầng xác nhận hoàn tất */}
+      {/* Bước 3: Thao tác bổ trợ trên lịch hẹn CONFIRMED_RESERVED */}
       {status === 'CONFIRMED_RESERVED' ? (
         <div className="space-y-3 rounded-xl border border-zinc-200 bg-[#F8F9FA] p-4">
-          {mustUsePin ? (
+          {/* Tin <= 150.000đ & cả 2 bên >= 18 tuổi & không đặt cọc: Xác nhận 1 chạm chéo trong khung T - 2h */}
+          {!mustUsePin && isWithinHandoverWindow ? (
             <>
-              <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/80 p-3 text-xs text-amber-950">
-                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
-                <p className="leading-relaxed">
-                  {involvesMinor1617
-                    ? 'Lịch hẹn có thành viên 16–17 tuổi bắt buộc hoàn tất bằng Mã PIN 6 số tại điểm hẹn công cộng an toàn.'
-                    : 'Tin trên 150.000đ hoặc có cọc CamCoin bắt buộc người bán nhập Mã PIN 6 số từ người mua tại điểm hẹn.'}
-                </p>
-              </div>
-
-              {viewerRole === 'SELLER' ? (
-                <div className="space-y-2.5">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="pin-confirm" className="text-xs">
-                      Nhập Mã PIN 6 số từ người mua tại điểm hẹn:
-                    </Label>
-                    <Input
-                      id="pin-confirm"
-                      inputMode="numeric"
-                      maxLength={6}
-                      value={pinInput}
-                      onChange={(e) =>
-                        setPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))
-                      }
-                      placeholder="Nhập 6 chữ số..."
-                      className="font-mono tracking-widest"
-                    />
-                  </div>
-                  <Button
-                    type="button"
-                    size="lg"
-                    className="w-full"
-                    disabled={isPending || pinInput.trim().length !== 6}
-                    onClick={() => runTransition('COMPLETE_PASSED')}
-                  >
-                    <CheckCircle2 className="h-5 w-5" />
-                    Xác nhận hoàn tất bằng Mã PIN
-                  </Button>
-                </div>
-              ) : (
-                <p className="text-xs text-zinc-600">
-                  Sau khi kiểm tra đồ trực tiếp tại điểm hẹn, hãy đọc <strong>Mã PIN 6 số</strong>{' '}
-                  ở trên cho người bán nhập để hoàn tất.
-                </p>
-              )}
-            </>
-          ) : (
-            <>
-              {/* Tin <= 150.000đ & cả 2 bên >= 18 tuổi: Xác nhận chéo 2 phía */}
               <div className="space-y-2 rounded-lg border border-zinc-200 bg-white p-3 text-xs">
                 <p className="font-semibold text-zinc-900">
                   Xác nhận 1 chạm chéo từ cả 2 phía (Tin &le; 150.000đ)
@@ -231,8 +191,8 @@ export function AppointmentActionPanel({
                   </Badge>
                 </div>
                 <p className="text-[11px] text-zinc-500">
-                  Cả hai bên cùng bấm xác nhận để hoàn tất và cộng điểm uy tín (chống tự bấm hoàn
-                  tất 1 phía).
+                  Cả hai bên cùng bấm xác nhận để hoàn tất và cộng điểm uy tín (hoặc người bán quét
+                  QR / nhập mã 6 số ở trên để chốt tức thì).
                 </p>
               </div>
 
@@ -259,46 +219,8 @@ export function AppointmentActionPanel({
                     : 'Xác nhận đã pass xong (1 chạm)'}
                 </Button>
               )}
-
-              {viewerRole === 'SELLER' ? (
-                <div className="space-y-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setShowOptionalPin((prev) => !prev)}
-                    className="text-[11px] font-semibold text-[#047857] hover:underline cursor-pointer"
-                  >
-                    {showOptionalPin
-                      ? 'Ẩn ô nhập Mã PIN tức thì'
-                      : 'Muốn chốt tức thì tại chỗ? Nhập Mã PIN 6 số của người mua →'}
-                  </button>
-                  {showOptionalPin ? (
-                    <div className="flex gap-2">
-                      <Input
-                        inputMode="numeric"
-                        maxLength={6}
-                        value={pinInput}
-                        onChange={(e) =>
-                          setPinInput(
-                            e.target.value.replace(/\D/g, '').slice(0, 6)
-                          )
-                        }
-                        placeholder="Mã PIN 6 số..."
-                        className="font-mono tracking-widest"
-                      />
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={isPending || pinInput.trim().length !== 6}
-                        onClick={() => runTransition('COMPLETE_PASSED')}
-                      >
-                        Chốt PIN
-                      </Button>
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
             </>
-          )}
+          ) : null}
 
           <Button
             type="button"
@@ -311,6 +233,58 @@ export function AppointmentActionPanel({
             <Handshake className="h-4 w-4 text-sky-600" />
             Đã gặp kiểm tra nhưng chưa chốt (Mở lại tin miễn phí)
           </Button>
+
+          {canFlagNoShow ? (
+            confirmingNoShow ? (
+              <div className="space-y-2.5 rounded-lg border border-red-300 bg-red-50 p-3 text-xs text-red-950">
+                <p className="flex items-center gap-1.5 font-bold text-red-900">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
+                  Xác nhận báo đối phương không đến điểm hẹn?
+                </p>
+                <p className="leading-relaxed text-red-900/90">
+                  Hành động này sẽ trừ <strong>-2.5°C</strong> nhiệt độ uy tín của đối phương
+                  {stakedCamcoinEach > 0
+                    ? `, tịch thu ${stakedCamcoinEach} CamCoin cọc của người bùng hẹn và hoàn trả đầy đủ ${stakedCamcoinEach} CamCoin cọc cho bạn`
+                    : ' và xử lý cọc CamCoin (nếu có)'}
+                  , đồng thời mở khóa lại tin đăng. Chỉ xác nhận khi đã quá giờ hẹn mà đối phương
+                  không có mặt.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    disabled={isPending}
+                    onClick={() => runTransition('FLAG_NO_SHOW')}
+                  >
+                    Xác nhận báo bùng hẹn
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="bg-white"
+                    disabled={isPending}
+                    onClick={() => setConfirmingNoShow(false)}
+                  >
+                    Hủy bỏ
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="w-full border-red-200 bg-white text-red-700 hover:bg-red-50"
+                disabled={isPending}
+                onClick={() => setConfirmingNoShow(true)}
+              >
+                <AlertTriangle className="h-4 w-4 text-red-600" />
+                Báo đối phương không đến (Bùng hẹn)
+              </Button>
+            )
+          ) : null}
         </div>
       ) : null}
 
@@ -324,7 +298,9 @@ export function AppointmentActionPanel({
           className="w-full text-zinc-600 hover:text-[#DC2626]"
         >
           <XCircle className="h-4 w-4" />
-          Hủy lịch hẹn sớm (Trước giờ hẹn &gt;= 3 tiếng)
+          {isLateCancelUnder2h
+            ? 'Hủy lịch hẹn sát giờ (< 2 tiếng — phạt -0.8°C uy tín)'
+            : 'Hủy lịch hẹn sớm (Trước giờ hẹn >= 3 tiếng)'}
         </Button>
       ) : null}
     </div>

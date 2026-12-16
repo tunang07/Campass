@@ -1,5 +1,5 @@
 import { ImageResponse } from 'next/og';
-import { metric } from '@vercel/functions';
+import { metric } from '@/lib/telemetry';
 import { db, type AppDatabase } from '@/db';
 import { HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
 import { getActiveCanonicalHost } from '@/lib/domain';
@@ -100,7 +100,7 @@ export async function renderBundlePosterResponse(params: {
 
     const headers: Record<string, string> = {
       'Cache-Control':
-        'public, max-age=300, s-maxage=1800, stale-while-revalidate=86400',
+        'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600',
     };
     if (params.download) {
       const safeSlug = detail.bundle.slug

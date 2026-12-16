@@ -1,19 +1,9 @@
 import React from 'react';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { and, desc, eq, isNull } from 'drizzle-orm';
 import { Heart } from 'lucide-react';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
-import { db } from '@/db';
-import {
-  categories,
-  favorites,
-  hanoiLandmarks,
-  listings,
-  users,
-} from '@/db/schema';
 import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
-import type { ListingCardDto } from '@/services/search.service';
+import { listSavedListingCardsForUser } from '@/modules/wishlist';
 import { SavedListingsGroupedView } from '@/components/wishlist/SavedListingsGroupedView';
 import { Button } from '@/components/ui/button';
 
@@ -28,54 +18,7 @@ export default async function SavedListingsPage(): Promise<React.JSX.Element> {
     redirect('/login?next=/dashboard/saved');
   }
 
-  await ensureDatabaseReady();
-
-  const rows = await db
-    .select({
-      id: listings.id,
-      slug: listings.slug,
-      sellerId: listings.sellerId,
-      bundleId: listings.bundleId,
-      title: listings.title,
-      description: listings.description,
-      priceVnd: listings.priceVnd,
-      originalPriceVnd: listings.originalPriceVnd,
-      isGiveaway: listings.isGiveaway,
-      isNegotiable: listings.isNegotiable,
-      condition: listings.condition,
-      status: listings.status,
-      hanoiDistrict: listings.hanoiDistrict,
-      academicMeta: listings.academicMeta,
-      meetupNote: listings.meetupNote,
-      images: listings.images,
-      boostedUntil: listings.boostedUntil,
-      createdAt: listings.createdAt,
-      categoryName: categories.name,
-      categorySlug: categories.slug,
-      requiresAdult18Plus: categories.requiresAdult18Plus,
-      landmarkId: hanoiLandmarks.id,
-      landmarkName: hanoiLandmarks.name,
-      landmarkShortName: hanoiLandmarks.shortName,
-      landmarkSafeHint: hanoiLandmarks.safeSpotHint,
-      landmarkIsMinorSafe: hanoiLandmarks.isMinorSafeSpot,
-      sellerUsername: users.username,
-      sellerFullName: users.fullName,
-      sellerIsEduVerified: users.isEduVerified,
-      sellerTrustScore: users.trustScore,
-    })
-    .from(favorites)
-    .innerJoin(listings, eq(favorites.listingId, listings.id))
-    .innerJoin(users, eq(listings.sellerId, users.id))
-    .innerJoin(categories, eq(listings.categoryId, categories.id))
-    .innerJoin(hanoiLandmarks, eq(listings.landmarkId, hanoiLandmarks.id))
-    .where(and(eq(favorites.userId, profile.id), isNull(listings.deletedAt)))
-    .orderBy(desc(favorites.createdAt));
-
-  const nowMs = Date.now();
-  const savedItems: ListingCardDto[] = rows.map((r) => ({
-    ...r,
-    isBoosted: Boolean(r.boostedUntil && r.boostedUntil.getTime() > nowMs),
-  }));
+  const savedItems = await listSavedListingCardsForUser(profile.id);
 
   return (
     <div className="mx-auto w-full max-w-6xl space-y-5 px-4 py-6 sm:px-6">

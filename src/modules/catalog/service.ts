@@ -1,9 +1,10 @@
 import 'server-only';
 
 import crypto from 'node:crypto';
-import { and, eq, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type AppDatabase } from '@/db';
+import { ensureDatabaseReady } from '@/db/ensure-ready';
 import {
   categories,
   hanoiLandmarks,
@@ -29,6 +30,8 @@ import { moderateListingContent } from '@/lib/moderation';
 import { buildNormalizedListingSearchText } from '@/lib/search/normalize-vi';
 import { recordTelemetryEvent } from '@/lib/telemetry';
 import { slugifyVietnamese } from '@/lib/utils';
+import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/lib/outbox';
+import { refundAppointmentStakeIfAnyInTx } from '@/modules/camcoin';
 import {
   cleanupOrphanedDraftImagesForUser,
   markEntityMediaPendingDeleteInTx,
@@ -36,7 +39,6 @@ import {
   verifyAndAttachMediaAssetsInTx,
   type MediaAssetReference,
 } from '@/modules/media';
-import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/modules/outbox';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
 const MAX_LISTING_IMAGE_URL_LENGTH = 720_000;
@@ -583,9 +585,6 @@ export async function deleteMyListingForUser(
       if (openAppts.length > 0) {
         const stakedAppts = openAppts.filter((a) => a.stakedCamcoinEach > 0);
         if (stakedAppts.length > 0) {
-          const { refundAppointmentStakeIfAnyInTx } = await import(
-            '@/services/camcoin.service'
-          );
           for (const appt of stakedAppts) {
             await refundAppointmentStakeIfAnyInTx(
               tx,
@@ -729,100 +728,282 @@ export async function submitListingReportForUser(
     );
   }
 
-  const targetRows = await database
-    .select({
-      id: listings.id,
-      sellerId: listings.sellerId,
-      slug: listings.slug,
-      status: listings.status,
-    })
-    .from(listings)
-    .where(
-      and(eq(listings.id, parsed.data.listingId), isNull(listings.deletedAt))
-    )
-    .limit(1);
-
-  const target = targetRows[0];
-  if (!target) {
-    return actionErr('VALIDATION_ERROR', 'Tin đăng không tồn tại.');
-  }
-
-  if (target.sellerId === reporterId) {
-    return actionErr(
-      'FORBIDDEN',
-      'Bạn không thể tự báo cáo tin đăng của chính mình.'
-    );
-  }
-
-  const dup = await database
-    .select({ id: reports.id })
-    .from(reports)
-    .where(
-      and(
-        eq(reports.listingId, target.id),
-        eq(reports.reporterId, reporterId)
-      )
-    )
-    .limit(1);
-
-  if (dup.length > 0) {
-    return actionErr(
-      'CONFLICT',
-      'Bạn đã gửi báo cáo cho tin đăng này trước đó.'
-    );
-  }
-
-  await database.insert(reports).values({
-    listingId: target.id,
-    reporterId,
-    reason: parsed.data.reason,
-    detail: parsed.data.detail,
-    status: 'OPEN',
-  });
-
   const threeDaysAgo = new Date(
     referenceNow.getTime() - 3 * 24 * 60 * 60 * 1000
   );
 
-  const trustedCountRows = await database
-    .select({
-      count: sql<number>`count(distinct ${reports.reporterId})::int`,
-    })
-    .from(reports)
-    .innerJoin(users, eq(reports.reporterId, users.id))
-    .where(
-      and(
-        eq(reports.listingId, target.id),
-        eq(reports.status, 'OPEN'),
-        eq(users.isBanned, false),
-        isNull(users.deletedAt),
-        lte(users.createdAt, threeDaysAgo),
-        or(
-          eq(users.isEduVerified, true),
-          gte(users.completedPassesCount, 1)
+  const txOutcome = await database.transaction(
+    async (
+      tx
+    ): Promise<
+      | {
+          ok: true;
+          slug: string;
+          autoHidden: boolean;
+          trustedReportersCount: number;
+        }
+      | { ok: false; result: ActionResult<never> }
+    > => {
+      // Khóa dòng listings FOR UPDATE ngay đầu transaction để chống race giữa báo cáo & chốt lịch hẹn
+      const targetRows = await tx
+        .select({
+          id: listings.id,
+          sellerId: listings.sellerId,
+          slug: listings.slug,
+          status: listings.status,
+        })
+        .from(listings)
+        .where(
+          and(eq(listings.id, parsed.data.listingId), isNull(listings.deletedAt))
         )
-      )
-    );
+        .limit(1)
+        .for('update');
 
-  const trustedReportersCount = Number(trustedCountRows[0]?.count ?? 0);
-  let autoHidden = false;
+      const target = targetRows[0];
+      if (!target) {
+        return {
+          ok: false,
+          result: actionErr('VALIDATION_ERROR', 'Tin đăng không tồn tại.'),
+        };
+      }
 
-  if (trustedReportersCount >= 3 && target.status === 'ACTIVE') {
-    await database
-      .update(listings)
-      .set({
-        status: 'HIDDEN_REPORTED',
-        updatedAt: new Date(),
-      })
-      .where(eq(listings.id, target.id));
+      if (target.sellerId === reporterId) {
+        return {
+          ok: false,
+          result: actionErr(
+            'FORBIDDEN',
+            'Bạn không thể tự báo cáo tin đăng của chính mình.'
+          ),
+        };
+      }
 
-    autoHidden = true;
+      const dup = await tx
+        .select({ id: reports.id })
+        .from(reports)
+        .where(
+          and(
+            eq(reports.listingId, target.id),
+            eq(reports.reporterId, reporterId)
+          )
+        )
+        .limit(1);
+
+      if (dup.length > 0) {
+        return {
+          ok: false,
+          result: actionErr(
+            'CONFLICT',
+            'Bạn đã gửi báo cáo cho tin đăng này trước đó.'
+          ),
+        };
+      }
+
+      await tx.insert(reports).values({
+        listingId: target.id,
+        reporterId,
+        reason: parsed.data.reason,
+        detail: parsed.data.detail,
+        status: 'OPEN',
+      });
+
+      const trustedCountRows = await tx
+        .select({
+          count: sql<number>`count(distinct ${reports.reporterId})::int`,
+        })
+        .from(reports)
+        .innerJoin(users, eq(reports.reporterId, users.id))
+        .where(
+          and(
+            eq(reports.listingId, target.id),
+            eq(reports.status, 'OPEN'),
+            eq(users.isBanned, false),
+            isNull(users.deletedAt),
+            lte(users.createdAt, threeDaysAgo),
+            or(
+              eq(users.isEduVerified, true),
+              gte(users.completedPassesCount, 1)
+            )
+          )
+        );
+
+      const trustedReportersCount = Number(trustedCountRows[0]?.count ?? 0);
+      let autoHidden = false;
+
+      // Chỉ tự động tạm ẩn khi tin đang ACTIVE hoặc PENDING_REVIEW;
+      // tuyệt đối bảo toàn RESERVED (đang giữ cọc lịch hẹn) và PASSED (đã bàn giao).
+      const canAutoHide =
+        target.status === 'ACTIVE' || target.status === 'PENDING_REVIEW';
+
+      if (trustedReportersCount >= 3 && canAutoHide) {
+        await tx
+          .update(listings)
+          .set({
+            status: 'HIDDEN_REPORTED',
+            updatedAt: referenceNow,
+          })
+          .where(
+            and(
+              eq(listings.id, target.id),
+              inArray(listings.status, ['ACTIVE', 'PENDING_REVIEW'])
+            )
+          );
+        autoHidden = true;
+      }
+
+      return {
+        ok: true,
+        slug: target.slug,
+        autoHidden,
+        trustedReportersCount,
+      };
+    }
+  );
+
+  if (!txOutcome.ok) {
+    return txOutcome.result;
+  }
+
+  if (txOutcome.autoHidden) {
     recordTelemetryEvent('listing.auto_hidden', {
-      trustedReportersCount,
+      trustedReportersCount: txOutcome.trustedReportersCount,
     });
-    invalidateListingCaches(target.slug);
+    invalidateListingCaches(txOutcome.slug);
   }
 
   recordTelemetryEvent('listing.reported', { reason: parsed.data.reason });
-  return actionOk({ reported: true, autoHidden });
+  return actionOk({ reported: true, autoHidden: txOutcome.autoHidden });
+}
+
+/* -------------------------------------------------------------------------- */
+/* $0 Anti-Spam Listing View Counter (In-Memory Bounded Dedupe + Atomic SQL)  */
+/* -------------------------------------------------------------------------- */
+
+const VIEW_DEDUPE_MAX_ENTRIES = 25_000;
+const VIEW_DEDUPE_TTL_MS = 30 * 60 * 1000; // 30 phút
+const listingViewUuidSchema = z.string().uuid();
+const listingViewDedupeMap = new Map<string, number>();
+
+export function clearListingViewDedupeMemory(): void {
+  listingViewDedupeMap.clear();
+}
+
+function buildListingViewDedupeHash(
+  viewerOrIp: string,
+  listingId: string
+): string {
+  return crypto
+    .createHash('sha256')
+    .update(`${viewerOrIp}:${listingId}`, 'utf8')
+    .digest('hex');
+}
+
+function pruneListingViewDedupeIfNeeded(nowMs: number): void {
+  if (listingViewDedupeMap.size < VIEW_DEDUPE_MAX_ENTRIES) {
+    return;
+  }
+  for (const [key, expiresAtMs] of listingViewDedupeMap) {
+    if (expiresAtMs <= nowMs) {
+      listingViewDedupeMap.delete(key);
+    }
+  }
+  while (listingViewDedupeMap.size >= VIEW_DEDUPE_MAX_ENTRIES) {
+    const oldestKey = listingViewDedupeMap.keys().next().value;
+    if (!oldestKey) {
+      break;
+    }
+    listingViewDedupeMap.delete(oldestKey);
+  }
+}
+
+export interface RecordListingViewResult {
+  counted: boolean;
+  reason: 'COUNTED' | 'INVALID_ID' | 'DEDUPED' | 'SKIPPED';
+  viewsCount?: number;
+}
+
+/**
+ * Ghi nhận lượt xem tin đăng (`listings.views_count`) chống spam F5 với chi phí $0:
+ * - Bộ lọc khử trùng Bounded Map trên RAM (`max 25_000 entries`, TTL 30 phút) theo `sha256(viewerUserId ?? clientIp : listingId)`.
+ * - 1 câu `UPDATE` nguyên tử nhẹ; bỏ qua chính chủ tự xem bài (`seller_id <> viewerUserId`) và tin không ở trạng thái `ACTIVE`.
+ * - Không xóa cache `'use cache'` của Storefront để bảo toàn 128MB RAM cache.
+ */
+export async function recordListingViewIfEligible(
+  params: {
+    listingId: string;
+    viewerUserId?: string | null;
+    clientIp: string;
+    nowMs?: number;
+  },
+  database: AppDatabase = db
+): Promise<RecordListingViewResult> {
+  const parsedId = listingViewUuidSchema.safeParse(params.listingId);
+  if (!parsedId.success) {
+    return { counted: false, reason: 'INVALID_ID' };
+  }
+
+  const nowMs = params.nowMs ?? Date.now();
+  const normalizedViewerId = params.viewerUserId?.trim() || null;
+  const dedupeIdentity =
+    normalizedViewerId ?? (params.clientIp.trim() || 'unknown');
+  const dedupeKey = buildListingViewDedupeHash(dedupeIdentity, parsedId.data);
+
+  const existingExpiry = listingViewDedupeMap.get(dedupeKey);
+  if (existingExpiry !== undefined && existingExpiry > nowMs) {
+    return { counted: false, reason: 'DEDUPED' };
+  }
+
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+
+  const whereClause = normalizedViewerId
+    ? and(
+        eq(listings.id, parsedId.data),
+        eq(listings.status, 'ACTIVE'),
+        isNull(listings.deletedAt),
+        ne(listings.sellerId, normalizedViewerId)
+      )
+    : and(
+        eq(listings.id, parsedId.data),
+        eq(listings.status, 'ACTIVE'),
+        isNull(listings.deletedAt)
+      );
+
+  const updated = await database
+    .update(listings)
+    .set({
+      viewsCount: sql`${listings.viewsCount} + 1`,
+    })
+    .where(whereClause)
+    .returning({ viewsCount: listings.viewsCount });
+
+  pruneListingViewDedupeIfNeeded(nowMs);
+  listingViewDedupeMap.set(dedupeKey, nowMs + VIEW_DEDUPE_TTL_MS);
+
+  const row = updated[0];
+  if (!row) {
+    return { counted: false, reason: 'SKIPPED' };
+  }
+
+  return {
+    counted: true,
+    reason: 'COUNTED',
+    viewsCount: Number(row.viewsCount),
+  };
+}
+
+export async function listSellerListingsForDashboard(
+  sellerId: string,
+  database: AppDatabase = db
+) {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+
+  return database
+    .select()
+    .from(listings)
+    .where(and(eq(listings.sellerId, sellerId), isNull(listings.deletedAt)))
+    .orderBy(desc(listings.createdAt))
+    .limit(100);
 }

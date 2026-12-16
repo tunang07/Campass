@@ -1,11 +1,16 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { metric } from '@vercel/functions';
-import { db } from '@/db';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
+import { metric } from '@/lib/telemetry';
 import { extractClientIp } from '@/lib/client-ip';
 import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
+import { getEnv } from '@/lib/env';
 import { consumeRateLimit } from '@/lib/rate-limit';
-import { verifyCloudflareTurnstileToken } from '@/lib/turnstile';
+import {
+  issueMediaUploadPassToken,
+  MEDIA_UPLOAD_PASS_COOKIE_NAME,
+  MEDIA_UPLOAD_PASS_TTL_SECONDS,
+  verifyCloudflareTurnstileToken,
+  verifyMediaUploadPassToken,
+} from '@/lib/turnstile';
 import {
   isWebpSanitizerError,
   MAX_WEBP_UPLOAD_BYTES,
@@ -15,6 +20,29 @@ import {
 // Biên độ tối đa 32KB cho multipart/form-data boundaries & headers;
 // bản thân tệp WebP vẫn bị khóa cứng <= 512KB (524_288 byte).
 const MAX_MULTIPART_ENVELOPE_BYTES = MAX_WEBP_UPLOAD_BYTES + 32 * 1024;
+
+function extractCookieValue(
+  request: NextRequest,
+  cookieName: string
+): string | undefined {
+  const fromNextCookies = request.cookies?.get(cookieName)?.value;
+  if (fromNextCookies) {
+    return fromNextCookies;
+  }
+  const rawHeader = request.headers.get('cookie');
+  if (!rawHeader) {
+    return undefined;
+  }
+  for (const part of rawHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (key === cookieName) {
+      return decodeURIComponent(part.slice(eqIdx + 1).trim());
+    }
+  }
+  return undefined;
+}
 
 async function readBodyWithinLimit(
   request: NextRequest,
@@ -157,32 +185,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     const clientIp = extractClientIp(request.headers);
 
-    // 3. Cloudflare Turnstile Bot Check (No-op cục bộ khi TURNSTILE_SECRET_KEY rỗng)
-    const turnstile = await verifyCloudflareTurnstileToken({
-      token: turnstileToken,
-      remoteIp: clientIp,
-    });
-    if (!turnstile.success) {
-      metricOutcome = 'turnstile_failed';
-      return NextResponse.json(
-        {
-          ok: false,
-          code: 'FORBIDDEN',
-          message:
-            'Xác thực chống bot Cloudflare Turnstile không hợp lệ. Vui lòng tải lại trang.',
-        },
-        { status: 403 }
-      );
-    }
-
-    await ensureDatabaseReady();
-
-    // 4. Rate limit theo userId và verified IP (dùng helper chuẩn, không bypass)
+    // 3. Rate limit theo userId (15/giờ) và verified IP (120/giờ)
     const userRl = await consumeRateLimit({
       key: `media_upload:${user.id}`,
       limit: 15,
       windowSeconds: 3600,
-      database: db,
     });
     if (!userRl.allowed) {
       metricOutcome = 'rate_limited_user';
@@ -198,26 +205,58 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       );
     }
 
-    if (clientIp !== 'unknown') {
-      const ipRl = await consumeRateLimit({
-        key: `media_upload_ip:${clientIp}`,
-        limit: 120,
-        windowSeconds: 3600,
-        database: db,
+    const ipRateLimitKey =
+      clientIp === 'unknown'
+        ? 'upload:ip:unknown_fallback'
+        : `media_upload_ip:${clientIp}`;
+    const ipRl = await consumeRateLimit({
+      key: ipRateLimitKey,
+      limit: 120,
+      windowSeconds: 3600,
+    });
+    if (!ipRl.allowed) {
+      metricOutcome = 'rate_limited_ip';
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'RATE_LIMITED',
+          message:
+            'Mạng khu vực hiện có lưu lượng tải ảnh bất thường. Vui lòng thử lại sau ít phút.',
+          resetAt: ipRl.resetAt.toISOString(),
+        },
+        { status: 429 }
+      );
+    }
+
+    // 4. Signed Media Upload Pass (10 phút, ràng buộc chặt vào user.id) hoặc Cloudflare Turnstile
+    const rawUploadPass = extractCookieValue(
+      request,
+      MEDIA_UPLOAD_PASS_COOKIE_NAME
+    );
+    const hasValidUploadPass = verifyMediaUploadPassToken(
+      rawUploadPass,
+      user.id
+    );
+    let shouldIssueNewUploadPass = false;
+
+    if (!hasValidUploadPass) {
+      const turnstile = await verifyCloudflareTurnstileToken({
+        token: turnstileToken,
+        remoteIp: clientIp,
       });
-      if (!ipRl.allowed) {
-        metricOutcome = 'rate_limited_ip';
+      if (!turnstile.success) {
+        metricOutcome = 'turnstile_failed';
         return NextResponse.json(
           {
             ok: false,
-            code: 'RATE_LIMITED',
+            code: 'FORBIDDEN',
             message:
-              'Mạng khu vực hiện có lưu lượng tải ảnh bất thường. Vui lòng thử lại sau ít phút.',
-            resetAt: ipRl.resetAt.toISOString(),
+              'Xác thực chống bot Cloudflare Turnstile không hợp lệ hoặc đã hết hạn. Vui lòng thử lại.',
           },
-          { status: 429 }
+          { status: 403 }
         );
       }
+      shouldIssueNewUploadPass = true;
     }
 
     // 5. Trích xuất tệp WebP từ FormData
@@ -265,11 +304,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const staged = await stageUploadedWebpMediaForUser({
       ownerId: user.id,
       rawBytes,
-      database: db,
     });
 
     metricOutcome = 'success';
-    return NextResponse.json(
+    const response = NextResponse.json(
       {
         assetId: staged.assetId,
         url: staged.url,
@@ -277,9 +315,25 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         byteSize: staged.byteSize,
         width: staged.width,
         height: staged.height,
+        turnstileConsumed: shouldIssueNewUploadPass,
       },
       { status: 201 }
     );
+
+    if (shouldIssueNewUploadPass) {
+      const signedPass = issueMediaUploadPassToken(user.id);
+      response.cookies.set({
+        name: MEDIA_UPLOAD_PASS_COOKIE_NAME,
+        value: signedPass,
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: getEnv().NODE_ENV === 'production',
+        path: '/api/media/upload',
+        maxAge: MEDIA_UPLOAD_PASS_TTL_SECONDS,
+      });
+    }
+
+    return response;
   } catch (error) {
     if (isWebpSanitizerError(error)) {
       metricOutcome = error.code.toLowerCase();

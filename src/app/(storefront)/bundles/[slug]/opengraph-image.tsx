@@ -9,7 +9,7 @@ export const contentType = 'image/png';
 
 const OG_CACHE_HEADERS = {
   'Cache-Control':
-    'public, max-age=300, s-maxage=1800, stale-while-revalidate=86400',
+    'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600',
 };
 
 function nfc(text: string): string {
@@ -20,25 +20,26 @@ export default async function BundleOpenGraphImage({
   params,
 }: {
   params: Promise<{ slug: string }>;
-}): Promise<ImageResponse> {
+}): Promise<Response> {
   const { slug } = await params;
-  const [detail, fonts] = await Promise.all([
-    getBundleDetailBySlug(slug),
-    getVietnameseOgFonts(),
-  ]);
+  const detail = await getBundleDetailBySlug(slug);
+  if (!detail || detail.bundle.status !== 'ACTIVE') {
+    return new Response('Not Found', {
+      status: 404,
+      headers: { 'Cache-Control': 'private, no-store' },
+    });
+  }
 
-  const title = nfc(
-    detail?.bundle.title ?? 'Combo Chuyển Trọ Sinh Viên Hà Nội'
-  );
+  const fonts = await getVietnameseOgFonts();
+
+  const title = nfc(detail.bundle.title);
   const counterText = nfc(
-    detail
-      ? `Còn ${detail.remainingActiveCount}/${detail.totalItemsCount} món sẵn sàng`
-      : 'Combo 1-Chạm'
+    `Còn ${detail.remainingActiveCount}/${detail.totalItemsCount} món sẵn sàng`
   );
   const districtText = nfc(
-    detail ? HANOI_DISTRICT_LABELS[detail.bundle.hanoiDistrict] : 'TP. Hà Nội'
+    HANOI_DISTRICT_LABELS[detail.bundle.hanoiDistrict]
   );
-  const previewItems = (detail?.items ?? []).slice(0, 4);
+  const previewItems = detail.items.slice(0, 4);
 
   return new ImageResponse(
     (

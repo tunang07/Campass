@@ -273,11 +273,97 @@ export const DEMO_USERS = {
   },
 } as const;
 
+export const SEED_FATAL_ERROR_MESSAGE =
+  'FATAL: Refusing to execute demo seed (campass_admin) against production/remote database';
+
+const SAFE_LOCAL_SEED_HOSTS = new Set([
+  'localhost',
+  '127.0.0.1',
+  '::1',
+  'pglite',
+]);
+
+function isSafeLocalOrPgliteSeedUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.startsWith('pglite://') ||
+    trimmed.startsWith('memory://') ||
+    trimmed.startsWith('file:')
+  ) {
+    return true;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    const normalizedHost = parsed.hostname
+      .trim()
+      .toLowerCase()
+      .replace(/^\[|\]$/g, '');
+    return SAFE_LOCAL_SEED_HOSTS.has(normalizedHost);
+  } catch {
+    return false;
+  }
+}
+
+export interface SafeSeedEnvironmentCheckInput {
+  nodeEnv?: string;
+  databaseUrl?: string;
+  directUrl?: string;
+  allowRemoteDevSeed?: string;
+}
+
+/**
+ * Chốt chặn cứng chống chạy nhầm seed tài khoản demo (`campass_admin`) lên CSDL Production / Remote.
+ */
+export function assertSafeSeedEnvironment(
+  input?: SafeSeedEnvironmentCheckInput
+): void {
+  const nodeEnv = (input?.nodeEnv ?? process.env.NODE_ENV ?? '').trim();
+  if (nodeEnv === 'production') {
+    throw new Error(SEED_FATAL_ERROR_MESSAGE);
+  }
+
+  const databaseUrl = (
+    input?.databaseUrl ??
+    process.env.DATABASE_URL ??
+    ''
+  ).trim();
+  const directUrl = (
+    input?.directUrl ??
+    (input?.databaseUrl !== undefined ? '' : (process.env.DIRECT_URL ?? ''))
+  ).trim();
+  const allowRemoteDevSeed = (
+    input?.allowRemoteDevSeed ??
+    process.env.CAMPASS_ALLOW_REMOTE_DEV_SEED ??
+    ''
+  ).trim();
+
+  const candidateUrls = [databaseUrl, directUrl].filter(
+    (u) => u.length > 0
+  );
+
+  for (const url of candidateUrls) {
+    if (
+      !isSafeLocalOrPgliteSeedUrl(url) &&
+      allowRemoteDevSeed !== 'I_UNDERSTAND_NON_PROD'
+    ) {
+      throw new Error(SEED_FATAL_ERROR_MESSAGE);
+    }
+  }
+}
+
 export async function seedDatabase(targetDb?: AppDatabase): Promise<{
   categoriesCount: number;
   landmarksCount: number;
   demoListingsCount: number;
 }> {
+  if (targetDb) {
+    assertSafeSeedEnvironment({ databaseUrl: 'pglite://injected-target-db' });
+  } else {
+    assertSafeSeedEnvironment();
+  }
+
   const database = targetDb ?? createDatabaseConnection();
 
   // 1. Seed Categories (idempotent upsert by slug)
@@ -1094,6 +1180,7 @@ if (isDirectExecution) {
   dotenv.config({ path: path.resolve(process.cwd(), '.env'), quiet: true });
 
   (async () => {
+    assertSafeSeedEnvironment();
     try {
       await runDatabaseMigrations();
       const summary = await seedDatabase();

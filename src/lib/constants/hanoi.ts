@@ -4,8 +4,18 @@ import {
   HANOI_DISTRICT_LABELS,
   type HanoiDistrict,
 } from '@/lib/constants/locations';
+import {
+  HANOI_LANDMARK_DISTRICT_BY_SLUG,
+  getLandmarkDistrictBySlug,
+} from '@/lib/constants/hanoi-slug-map';
 
-export { HANOI_DISTRICTS, HANOI_DISTRICT_LABELS, type HanoiDistrict };
+export {
+  HANOI_DISTRICTS,
+  HANOI_DISTRICT_LABELS,
+  HANOI_LANDMARK_DISTRICT_BY_SLUG,
+  getLandmarkDistrictBySlug,
+  type HanoiDistrict,
+};
 
 export interface SeedCategoryItem {
   slug: string;
@@ -750,10 +760,4 @@ export function getLandmarkBySlug(
 ): SeedLandmarkItem | null {
   if (!slug) return null;
   return LANDMARK_BY_SLUG_MAP.get(slug.trim()) ?? null;
-}
-
-export function getLandmarkDistrictBySlug(
-  slug: string | null | undefined
-): HanoiDistrict | null {
-  return getLandmarkBySlug(slug)?.district ?? null;
 }

@@ -24,8 +24,8 @@ import {
   setUserBanStatusAsStaff,
   toggleSafeSpotAsAdmin,
   warnUserAsStaff,
-} from '@/lib/admin/admin-mutations';
-import { listAdminAuditLogs } from '@/lib/admin/audit';
+} from '@/modules/moderation';
+import { listAdminAuditLogs } from '@/modules/moderation';
 import { listMyBundles, setMyBundleStatus } from '@/lib/bundles/my-bundles';
 import { encryptSensitiveText } from '@/lib/crypto';
 import {
@@ -42,7 +42,7 @@ import {
 } from '@/lib/dal/admin';
 import type { DalAuthContextOptions } from '@/lib/dal/auth';
 import { huntSemesterTextbooks } from '@/lib/wishlist/semester-book-hunter';
-import { grantEduVerifiedBonusInDatabase } from '@/services/camcoin.service';
+import { grantEduVerifiedBonusInDatabase } from '@/modules/camcoin';
 
 const MODERATOR_A = {
   id: '44444444-4444-4444-8444-444444444444',

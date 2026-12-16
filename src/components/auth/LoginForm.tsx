@@ -3,18 +3,13 @@
 import React, { useEffect, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Compass,
-  Lock,
-  Mail,
-  PackageOpen,
-  ShieldCheck,
-  Sparkles,
-  UserCheck,
-} from 'lucide-react';
+import { AlertTriangle, Mail } from 'lucide-react';
 import { signInLocalDemoAccountAction } from '@/actions/auth.actions';
+import {
+  LoginBrandingColumn,
+  LoginLocalDemoCard,
+  type LocalDemoAccountKey,
+} from '@/components/auth/LoginBrandingAndDemo';
 import { TurnstileWidget } from '@/components/security/TurnstileWidget';
 import { WebViewGuideSheet } from '@/components/shared/WebViewGuardBanner';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
@@ -24,7 +19,6 @@ import {
 } from '@/lib/webview';
 import { Button } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
-import { Badge } from '@/components/ui/badge';
 
 function GoogleLogoSvg(): React.JSX.Element {
   return (
@@ -65,9 +59,13 @@ export function LoginForm({
   const [isSignUp, setIsSignUp] = useState(false);
   const [webViewInfo, setWebViewInfo] = useState<WebViewDetection | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
-  const [turnstileToken, setTurnstileToken] = useState<string | undefined>(
-    undefined
-  );
+  const [turnstileToken, setTurnstileToken] = useState<string>('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+
+  const resetTurnstile = () => {
+    setTurnstileToken('');
+    setTurnstileResetKey((k) => k + 1);
+  };
 
   useEffect(() => {
     const info = detectInAppWebView(window.navigator.userAgent);
@@ -83,9 +81,10 @@ export function LoginForm({
         startTransition(async () => {
           const res = await signInLocalDemoAccountAction({
             customEmail: email,
-            turnstileToken,
+            turnstileToken: turnstileToken || undefined,
           });
           if (!res.ok) {
+            resetTurnstile();
             toast.error(res.message);
             return;
           }
@@ -105,27 +104,34 @@ export function LoginForm({
 
     startTransition(async () => {
       const supabase = createSupabaseBrowserClient();
+      const captchaToken = turnstileToken.trim() || undefined;
       if (isSignUp) {
         const { error } = await supabase.auth.signUp({
           email,
           password,
           options: {
             emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(nextPath)}`,
+            ...(captchaToken ? { captchaToken } : {}),
           },
         });
         if (error) {
+          resetTurnstile();
           toast.error(error.message);
           return;
         }
-        toast.success('Đăng ký thành công! Đang chuyển sang thiết lập nhanh 2 bước...');
+        toast.success(
+          'Đăng ký thành công! Đang chuyển sang thiết lập nhanh 2 bước...'
+        );
         router.push('/onboarding');
         router.refresh();
       } else {
         const { error } = await supabase.auth.signInWithPassword({
           email,
           password,
+          ...(captchaToken ? { options: { captchaToken } } : {}),
         });
         if (error) {
+          resetTurnstile();
           toast.error(error.message);
           return;
         }
@@ -159,9 +165,7 @@ export function LoginForm({
     }
   };
 
-  const handleDemoQuickSwitch = (
-    demoKey: 'minhHust' | 'linhFpt' | 'namMinor17' | 'adminHanoi'
-  ) => {
+  const handleDemoQuickSwitch = (demoKey: LocalDemoAccountKey) => {
     startTransition(async () => {
       const res = await signInLocalDemoAccountAction({ demoKey });
       if (!res.ok) {
@@ -176,52 +180,9 @@ export function LoginForm({
 
   return (
     <div className="space-y-5">
-      {/* Split-Card (Desktop) / Compact Single Card (Mobile) */}
       <div className="overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-[0_14px_40px_-10px_rgba(15,23,42,0.1)] md:grid md:grid-cols-12">
-        {/* Cột trái Emerald–Indigo (chỉ hiện Desktop) */}
-        <div className="relative hidden flex-col justify-between bg-gradient-to-br from-[#047857] via-[#059669] to-[#4F46E5] p-8 text-white md:col-span-5 md:flex">
-          <div className="space-y-4">
-            <div className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 text-xs font-bold backdrop-blur-xs">
-              <Compass className="h-4 w-4" />
-              CamPass Hà Nội
-            </div>
-            <h2 className="text-2xl font-bold leading-snug tracking-tight">
-              Bảng tin trao đổi đồ cũ của sinh viên quanh cổng trường
-            </h2>
-            <p className="text-xs leading-relaxed text-emerald-50/90">
-              Dành cho học sinh THPT từ đủ 16 tuổi, sinh viên Đại học và người đi làm trẻ tại TP.
-              Hà Nội.
-            </p>
-          </div>
+        <LoginBrandingColumn />
 
-          <ul className="space-y-3 text-sm font-medium">
-            <li className="flex items-center gap-2.5">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/15">
-                <CheckCircle2 className="h-4 w-4" />
-              </span>
-              <span>Gặp trực tiếp tại trường, không thu phí trung gian</span>
-            </li>
-            <li className="flex items-center gap-2.5">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/15">
-                <PackageOpen className="h-4 w-4" />
-              </span>
-              <span>Tạo Combo dọn phòng trong 1 phút để chia sẻ nhóm trường</span>
-            </li>
-            <li className="flex items-center gap-2.5">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/15">
-                <Lock className="h-4 w-4" />
-              </span>
-              <span>Ẩn số điện thoại công khai, chỉ mở khi hai bên chốt hẹn</span>
-            </li>
-          </ul>
-
-          <p className="flex items-center gap-1.5 text-[11px] text-emerald-100/80">
-            <ShieldCheck className="h-4 w-4 shrink-0" />
-            Không thu ảnh CCCD hay thẻ sinh viên
-          </p>
-        </div>
-
-        {/* Cột phải: Form Đăng nhập sạch tinh khiết */}
         <div className="space-y-5 p-6 sm:p-8 md:col-span-7">
           <div className="space-y-1">
             <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
@@ -232,7 +193,6 @@ export function LoginForm({
             </p>
           </div>
 
-          {/* Cảnh báo WebView Facebook / Zalo ngay trên nút Google */}
           {webViewInfo?.isInAppWebView ? (
             <button
               type="button"
@@ -241,8 +201,8 @@ export function LoginForm({
             >
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#EA580C]" />
               <span>
-                Đang mở từ <strong>{webViewInfo.hostApp}</strong>: Google chặn đăng nhập trong
-                app. Bấm vào đây xem cách mở bằng{' '}
+                Đang mở từ <strong>{webViewInfo.hostApp}</strong>: Google chặn đăng nhập trong app.
+                Bấm vào đây xem cách mở bằng{' '}
                 <strong className="underline">
                   {webViewInfo.platform === 'ios' ? 'Safari' : 'Chrome'}
                 </strong>{' '}
@@ -251,7 +211,6 @@ export function LoginForm({
             </button>
           ) : null}
 
-          {/* Priority #1: Google OAuth */}
           <Button
             type="button"
             variant="outline"
@@ -302,14 +261,20 @@ export function LoginForm({
               </div>
             ) : null}
 
-            <TurnstileWidget onTokenChange={setTurnstileToken} />
+            <TurnstileWidget
+              onTokenChange={setTurnstileToken}
+              resetKey={turnstileResetKey}
+            />
 
-            <Button type="submit" size="lg" className="w-full" disabled={isPending}>
+            <Button
+              type="submit"
+              size="lg"
+              className="w-full"
+              disabled={isPending}
+            >
               <Mail className="h-4 w-4" />
-              {supabaseConfigured
-                ? isSignUp
-                  ? 'Tạo tài khoản mới'
-                  : 'Tiếp tục bằng email'
+              {supabaseConfigured && isSignUp
+                ? 'Tạo tài khoản mới'
                 : 'Tiếp tục bằng email'}
             </Button>
 
@@ -328,63 +293,11 @@ export function LoginForm({
         </div>
       </div>
 
-      {/* Local Sandbox Accounts (chỉ hiển thị ở local dev) */}
       {allowLocalDemo ? (
-        <div className="surface-card space-y-3 rounded-2xl border-emerald-200/80 bg-[#ECFDF5]/60 p-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
-              <Sparkles className="h-4 w-4 text-[#059669]" />
-              Vào nhanh bằng tài khoản mẫu (Môi trường thử nghiệm)
-            </p>
-            <Badge variant="default">Thử nghiệm</Badge>
-          </div>
-          <div className="grid gap-2 sm:grid-cols-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="justify-start bg-white text-left"
-              disabled={isPending}
-              onClick={() => handleDemoQuickSwitch('minhHust')}
-            >
-              <UserCheck className="h-4 w-4 shrink-0 text-[#059669]" />
-              <span className="truncate">Minh (SV Bách Khoa • .edu.vn)</span>
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="justify-start bg-white text-left"
-              disabled={isPending}
-              onClick={() => handleDemoQuickSwitch('linhFpt')}
-            >
-              <UserCheck className="h-4 w-4 shrink-0 text-[#4F46E5]" />
-              <span className="truncate">Linh (SV FPT Hòa Lạc • Combo)</span>
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="justify-start bg-white text-left"
-              disabled={isPending}
-              onClick={() => handleDemoQuickSwitch('namMinor17')}
-            >
-              <UserCheck className="h-4 w-4 shrink-0 text-amber-600" />
-              <span className="truncate">Nam (HS THPT Ams • 17 tuổi)</span>
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="justify-start bg-white text-left"
-              disabled={isPending}
-              onClick={() => handleDemoQuickSwitch('adminHanoi')}
-            >
-              <UserCheck className="h-4 w-4 shrink-0 text-slate-700" />
-              <span className="truncate">Ban Điều Hành (ADMIN)</span>
-            </Button>
-          </div>
-        </div>
+        <LoginLocalDemoCard
+          isPending={isPending}
+          onSelectDemo={handleDemoQuickSwitch}
+        />
       ) : null}
 
       {webViewInfo ? (

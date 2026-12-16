@@ -9,7 +9,7 @@ output "cloudflare_dns_a_status_ipv4" {
 }
 
 output "arm_prod_public_ip" {
-  description = "Direct Public IPv4 of the ARM Production VM (traffic should enter via NLB IPv4)."
+  description = "Direct Public IPv4 of the ARM Production VM (null/empty by default since assign_public_ip=false)."
   value       = oci_core_instance.campass_arm_prod.public_ip
 }
 
@@ -21,6 +21,11 @@ output "arm_prod_instance_ocid" {
 output "arm_prod_private_ip" {
   description = "ARM Production VM Private IP inside VCN (target for OCI Bastion)."
   value       = oci_core_instance.campass_arm_prod.private_ip
+}
+
+output "arm_db_private_ip" {
+  description = "Dedicated Private DB ARM VM Private IP (set as POSTGRES_HOST when enable_dedicated_db_arm_vm=true)."
+  value       = var.enable_dedicated_db_arm_vm ? oci_core_instance.campass_arm_db[0].private_ip : null
 }
 
 output "object_storage_namespace" {

@@ -1,15 +1,17 @@
 import Link from 'next/link';
-import { and, asc, eq, isNull } from 'drizzle-orm';
 import { redirect } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { CreateBundleForm } from '@/components/bundles/CreateBundleForm';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
-import { db } from '@/db';
-import { hanoiLandmarks, listings } from '@/db/schema';
+import {
+  filterLandmarksForAgeTier,
+  MINOR_16_17_MAX_PRICE_VND,
+} from '@/lib/age-guard';
 import {
   getAuthenticatedIdentity,
   getCurrentUserProfile,
 } from '@/lib/auth/session';
+import { listAllHanoiLandmarks } from '@/lib/dal/reference-data';
+import { listSellerActiveListingsForBundle } from '@/modules/bundles';
 import { Button } from '@/components/ui/button';
 
 export default async function NewBundlePage(): Promise<React.JSX.Element> {
@@ -23,25 +25,26 @@ export default async function NewBundlePage(): Promise<React.JSX.Element> {
     redirect('/onboarding');
   }
 
-  await ensureDatabaseReady();
-
-  const [myActiveListings, landmarks] = await Promise.all([
-    db
-      .select({
-        id: listings.id,
-        title: listings.title,
-        priceVnd: listings.priceVnd,
-      })
-      .from(listings)
-      .where(
-        and(
-          eq(listings.sellerId, profile.id),
-          eq(listings.status, 'ACTIVE'),
-          isNull(listings.deletedAt)
-        )
-      ),
-    db.select().from(hanoiLandmarks).orderBy(asc(hanoiLandmarks.name)),
+  const [rawActiveListings, landmarks] = await Promise.all([
+    listSellerActiveListingsForBundle(profile.id),
+    listAllHanoiLandmarks(),
   ]);
+
+  const myActiveListings =
+    profile.ageTier === 'MINOR_16_17'
+      ? rawActiveListings.filter(
+          (item) =>
+            !item.requiresAdult18Plus &&
+            (item.isGiveaway || item.priceVnd <= MINOR_16_17_MAX_PRICE_VND)
+        )
+      : rawActiveListings;
+
+  const safeLandmarks = filterLandmarksForAgeTier(landmarks, profile.ageTier);
+  const initialDefaultLmId =
+    profile.primaryLandmarkId &&
+    safeLandmarks.some((l) => l.id === profile.primaryLandmarkId)
+      ? profile.primaryLandmarkId
+      : (safeLandmarks[0]?.id ?? landmarks[0]?.id ?? 1);
 
   return (
     <div className="mx-auto max-w-3xl space-y-5 px-4 py-6 sm:px-6">
@@ -64,14 +67,16 @@ export default async function NewBundlePage(): Promise<React.JSX.Element> {
 
       <CreateBundleForm
         defaultOpen
+        sellerAgeTier={profile.ageTier}
         myActiveListings={myActiveListings}
         landmarks={landmarks.map((l) => ({
           id: l.id,
           name: l.name,
           district: l.district,
+          isMinorSafeSpot: l.isMinorSafeSpot,
         }))}
         defaultDistrict={profile.hanoiDistrict}
-        defaultLandmarkId={profile.primaryLandmarkId ?? landmarks[0]?.id ?? 1}
+        defaultLandmarkId={initialDefaultLmId}
       />
     </div>
   );

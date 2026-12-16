@@ -1,6 +1,13 @@
 'use client';
 
-import React, { useEffect, useId, useRef } from 'react';
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useRef,
+} from 'react';
 
 interface TurnstileApi {
   render: (
@@ -14,6 +21,7 @@ interface TurnstileApi {
       'error-callback'?: () => void;
     }
   ) => string;
+  reset: (widgetId?: string) => void;
   remove: (widgetId: string) => void;
 }
 
@@ -21,6 +29,16 @@ declare global {
   interface Window {
     turnstile?: TurnstileApi;
   }
+}
+
+export interface TurnstileWidgetHandle {
+  reset: () => void;
+}
+
+export interface TurnstileWidgetProps {
+  onTokenChange: (token: string) => void;
+  className?: string;
+  resetKey?: number;
 }
 
 const TURNSTILE_SCRIPT_ID = 'cf-turnstile-api-script';
@@ -54,28 +72,64 @@ function ensureTurnstileScriptLoaded(onReady: () => void): void {
 }
 
 /**
- * Cloudflare Turnstile Widget thật cho các biểu mẫu trọng yếu (OTP .edu.vn, Onboarding, Đặt hẹn, Tải ảnh):
+ * Cloudflare Turnstile Widget thật cho các biểu mẫu trọng yếu (OTP .edu.vn, Onboarding, Đặt hẹn, Tải ảnh, Đăng nhập):
  * - Chỉ hiển thị khi `NEXT_PUBLIC_TURNSTILE_SITE_KEY` được cấu hình (trên Production / Staging).
- * - Ở môi trường phát triển cục bộ không đặt khóa, widget tự ẩn hoàn toàn (0 ma sát).
+ * - Hỗ trợ reset chủ động qua `resetKey` hoặc `ref` (`TurnstileWidgetHandle.reset()`), đồng thời tự xóa token hết hạn về `''`.
  */
-export function TurnstileWidget({
-  onTokenChange,
-  className,
-}: {
-  onTokenChange: (token: string | undefined) => void;
-  className?: string;
-}): React.JSX.Element | null {
+export const TurnstileWidget = forwardRef<
+  TurnstileWidgetHandle,
+  TurnstileWidgetProps
+>(function TurnstileWidget(
+  { onTokenChange, className, resetKey },
+  ref
+): React.JSX.Element | null {
   const siteKey = (
     process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? ''
   ).trim();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const widgetIdRef = useRef<string | null>(null);
   const callbackRef = useRef(onTokenChange);
+  const prevResetKeyRef = useRef<number | undefined>(resetKey);
   const reactId = useId();
 
   useEffect(() => {
     callbackRef.current = onTokenChange;
   }, [onTokenChange]);
+
+  const performReset = useCallback(() => {
+    callbackRef.current('');
+    if (typeof window !== 'undefined' && widgetIdRef.current && window.turnstile) {
+      try {
+        window.turnstile.reset(widgetIdRef.current);
+      } catch {
+        // Ignore stale widget reset race
+      }
+    }
+  }, []);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      reset: performReset,
+    }),
+    [performReset]
+  );
+
+  useEffect(() => {
+    if (resetKey === undefined) {
+      prevResetKeyRef.current = undefined;
+      return;
+    }
+    if (
+      prevResetKeyRef.current !== undefined &&
+      resetKey !== prevResetKeyRef.current
+    ) {
+      prevResetKeyRef.current = resetKey;
+      performReset();
+      return;
+    }
+    prevResetKeyRef.current = resetKey;
+  }, [resetKey, performReset]);
 
   useEffect(() => {
     if (!siteKey) {
@@ -102,10 +156,10 @@ export function TurnstileWidget({
           callbackRef.current(token);
         },
         'expired-callback': () => {
-          callbackRef.current(undefined);
+          callbackRef.current('');
         },
         'error-callback': () => {
-          callbackRef.current(undefined);
+          callbackRef.current('');
         },
       });
     });
@@ -135,4 +189,4 @@ export function TurnstileWidget({
       data-testid="turnstile-widget"
     />
   );
-}
+});

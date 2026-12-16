@@ -1,15 +1,16 @@
 import React, { Suspense } from 'react';
 import Link from 'next/link';
 import { ArrowLeftRight, BookOpen, Plus } from 'lucide-react';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
-import { db } from '@/db';
 import {
   normalizeCourseCodeList,
   normalizeUniversityCode,
   type HanoiUniversityCode,
 } from '@/lib/constants/academics';
 import { getOptionalUser } from '@/lib/dal/auth';
-import { findBookSwapMatches, listFeaturedBookSeniors } from '@/modules/books';
+import {
+  getCachedBookSwapMatches,
+  getCachedFeaturedBookSeniors,
+} from '@/lib/dal/cached-storefront';
 import { BookSwapClient } from '@/components/books/BookSwapClient';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -39,9 +40,7 @@ async function BookSwapContent({
   searchParams: BookSwapSearchParams;
 }): Promise<React.JSX.Element> {
   const params = await searchParams;
-  await ensureDatabaseReady();
 
-  const viewer = await getOptionalUser();
   const uniCode: HanoiUniversityCode =
     normalizeUniversityCode(params.uni) ?? 'HUST';
   const neededCodes = params.need
@@ -51,20 +50,47 @@ async function BookSwapContent({
     ? normalizeCourseCodeList(params.offer.split(','), 10)
     : [];
 
-  const [result, realFeaturedSeniors] = await Promise.all([
+  // Đọc dữ liệu công khai từ Next.js 16 `'use cache'` song song với thông tin người xem
+  const [viewer, cachedResult, cachedFeaturedSeniors] = await Promise.all([
+    getOptionalUser(),
     neededCodes.length > 0
-      ? findBookSwapMatches(db, {
-          universityCode: uniCode,
-          neededCourseCodes: neededCodes,
-          offeringCourseCodes: offeringCodes,
-          viewerUserId: viewer?.id,
-        })
+      ? getCachedBookSwapMatches(
+          uniCode,
+          neededCodes.join(','),
+          offeringCodes.join(',')
+        )
       : Promise.resolve(null),
-    listFeaturedBookSeniors(db, {
-      viewerUserId: viewer?.id,
-      limit: 80,
-    }),
+    getCachedFeaturedBookSeniors(80),
   ]);
+
+  const viewerUsernameLower = viewer?.username.toLowerCase() ?? null;
+  const realFeaturedSeniors = viewerUsernameLower
+    ? cachedFeaturedSeniors.filter(
+        (senior) => senior.username.toLowerCase() !== viewerUsernameLower
+      )
+    : cachedFeaturedSeniors;
+
+  const result =
+    cachedResult && viewer
+      ? (() => {
+          const sellerBundles = cachedResult.sellerBundles.filter(
+            (b) => b.seller.id !== viewer.id
+          );
+          const mutualSwaps = cachedResult.mutualSwaps.filter(
+            (m) => m.partner.id !== viewer.id
+          );
+          const totalMatchedListings = sellerBundles.reduce(
+            (acc, b) => acc + b.listings.length,
+            0
+          );
+          return {
+            ...cachedResult,
+            sellerBundles,
+            mutualSwaps,
+            totalMatchedListings,
+          };
+        })()
+      : cachedResult;
 
   return (
     <BookSwapClient

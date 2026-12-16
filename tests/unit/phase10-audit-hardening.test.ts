@@ -38,9 +38,9 @@ import {
   createAppointmentInDatabase,
   getAppointmentDetailForParticipant,
   transitionAppointmentState,
-} from '@/services/appointment.service';
-import { recommendMidpointSafeSpots } from '@/services/metro-midpoint.service';
-import { dispatchUpcomingAppointmentReminders } from '@/services/reminder.service';
+} from '@/modules/appointments';
+import { recommendMidpointSafeSpots } from '@/modules/appointments';
+import { dispatchUpcomingAppointmentReminders } from '@/modules/appointments';
 
 describe('Audit Panel Hardening — P0 Security, WebView/HEIC/ImageKit, DB Quota, Chat Alerts & Hanoi Geo', () => {
   afterEach(() => {
@@ -364,10 +364,19 @@ describe('Audit Panel Hardening — P0 Security, WebView/HEIC/ImageKit, DB Quota
         now: remNow,
       });
 
+      // ACCEPT_RESERVE đã xếp hàng `appt-rem-2h:<id>` vào Outbox; quét nhắc hẹn 2 lần liên tiếp
+      // phải khử trùng tuyệt đối theo idempotency_key (0 bắn email trực tiếp trùng với Outbox).
+      const beforeRemEmails = getRecentConsoleEmailsForInspection().filter(
+        (e) => e.tag === 'APPOINTMENT_REMINDER'
+      ).length;
       const run1 = await dispatchUpcomingAppointmentReminders(testDb, remNow);
       const run2 = await dispatchUpcomingAppointmentReminders(testDb, remNow);
-      expect(run1.emailsDispatched).toBe(2);
+      expect(run1.emailsDispatched).toBe(0);
       expect(run2.emailsDispatched).toBe(0);
+      const afterRemEmails = getRecentConsoleEmailsForInspection().filter(
+        (e) => e.tag === 'APPOINTMENT_REMINDER'
+      ).length;
+      expect(afterRemEmails).toBe(beforeRemEmails);
     } finally {
       await pglite.close();
     }
@@ -469,16 +478,33 @@ describe('Audit Panel Hardening — P0 Security, WebView/HEIC/ImageKit, DB Quota
     expect(metroRecs[0]?.strategy).toBe('METRO_CORRIDOR_MIDPOINT');
     expect(metroRecs[0]?.landmark.landmarkType).toBe('METRO_STATION');
 
-    // Deep healthcheck executes real SELECT 1 against database
-    const deepResp = await getHealth(
-      new NextRequest('http://localhost:3000/api/health?deep=1')
-    );
-    expect(deepResp.status).toBe(200);
-    const body = (await deepResp.json()) as {
-      database: { probed: boolean; alive: boolean; latencyMs?: number };
-    };
-    expect(body.database.probed).toBe(true);
-    expect(body.database.alive).toBe(true);
-    expect(typeof body.database.latencyMs).toBe('number');
+    // Deep healthcheck executes real SELECT 1 against database (diagnostic details gated behind x-health-secret)
+    const prevHealthSecret = process.env.HEALTHCHECK_SECRET;
+    try {
+      process.env.HEALTHCHECK_SECRET = 'phase10-deep-probe-secret';
+      resetEnvCacheForTesting();
+
+      const deepResp = await getHealth(
+        new NextRequest('http://localhost:3000/api/health?deep=1', {
+          headers: {
+            'x-health-secret': 'phase10-deep-probe-secret',
+          },
+        })
+      );
+      expect(deepResp.status).toBe(200);
+      const body = (await deepResp.json()) as {
+        database: { probed: boolean; alive: boolean; latencyMs?: number };
+      };
+      expect(body.database.probed).toBe(true);
+      expect(body.database.alive).toBe(true);
+      expect(typeof body.database.latencyMs).toBe('number');
+    } finally {
+      if (prevHealthSecret === undefined) {
+        delete process.env.HEALTHCHECK_SECRET;
+      } else {
+        process.env.HEALTHCHECK_SECRET = prevHealthSecret;
+      }
+      resetEnvCacheForTesting();
+    }
   });
 });

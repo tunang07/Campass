@@ -13,7 +13,7 @@ import {
   normalizeVietnameseSearch,
   tokenizeVietnameseSearchQuery,
 } from '@/lib/search/normalize-vi';
-import { searchListings } from '@/services/search.service';
+import { searchListings } from '@/modules/search';
 
 describe('Phase 0 — Vietnamese Accent-Insensitive Search & Hanoi Campus Alias Normalization', () => {
   it('strips Vietnamese accents (including đ/Đ), punctuation, and expands Hanoi university aliases', () => {

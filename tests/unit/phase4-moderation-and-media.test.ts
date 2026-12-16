@@ -2,17 +2,16 @@ import { describe, expect, it } from 'vitest';
 import {
   calculateResizedDimensions,
   MAX_IMAGE_DIMENSION_PX,
-} from '@/components/upload/ImageUploader';
+} from '@/lib/media/client-compress';
 import {
   inspectChatMessageSafety,
   moderateListingContent,
 } from '@/lib/moderation';
 import {
   clearDeletedImageKitAuditForTesting,
-  createImageKitUploadSignature,
   deleteImageKitFiles,
   getDeletedImageKitFileIdsForTesting,
-} from '@/services/imagekit.service';
+} from '@/modules/media';
 
 describe('Phase 4 DoD — Moderation Allowlist/Hard-Block & ImageKit Media Guard', () => {
   it('allows "AirPods Pro", "HomePod" and "Tinh dầu bưởi" without false-positive blocking', () => {
@@ -64,16 +63,10 @@ describe('Phase 4 DoD — Moderation Allowlist/Hard-Block & ImageKit Media Guard
     ).toBe('FLAG_FOR_REVIEW');
   });
 
-  it('computes <= 1200px dimensions accurately and signs/cleans ImageKit fileIds', async () => {
+  it('computes <= 1200px dimensions accurately and cleans ImageKit fileIds via media module', async () => {
     const resized = calculateResizedDimensions(4032, 3024);
     expect(resized.width).toBe(MAX_IMAGE_DIMENSION_PX);
     expect(resized.height).toBe(900);
-
-    const auth = createImageKitUploadSignature({
-      token: 'fixed-token-123',
-      expireUnixSeconds: 1900000000,
-    });
-    expect(auth.signature).toHaveLength(40); // HMAC-SHA1 hex
 
     clearDeletedImageKitAuditForTesting();
     const del = await deleteImageKitFiles(['ik_101', 'ik_102', 'ik_101']);

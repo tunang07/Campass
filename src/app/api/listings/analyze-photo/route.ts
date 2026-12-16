@@ -1,16 +1,33 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { metric } from '@vercel/functions';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
-import { db } from '@/db';
+import { metric } from '@/lib/telemetry';
 import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
 import {
   analyzeListingPhotoForUser,
   MAX_ANALYZE_PHOTO_BYTES,
 } from '@/lib/media/analyze-photo';
+import { captureServerException } from '@/lib/telemetry';
+import {
+  isWebpSanitizerError,
+  sanitizeWebpRiffBuffer,
+} from '@/modules/media';
 
 // Cho phép biên độ nhỏ cho multipart boundary headers (tối đa +32KB),
 // đồng thời ảnh thực tế vẫn bị khóa cứng <= 500KB trước khi phân tích!
 const MAX_MULTIPART_ENVELOPE_BYTES = MAX_ANALYZE_PHOTO_BYTES + 32 * 1024;
+
+function hasWebpMagicHeader(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 12 &&
+    bytes[0] === 0x52 && // 'R'
+    bytes[1] === 0x49 && // 'I'
+    bytes[2] === 0x46 && // 'F'
+    bytes[3] === 0x46 && // 'F'
+    bytes[8] === 0x57 && // 'W'
+    bytes[9] === 0x45 && // 'E'
+    bytes[10] === 0x42 && // 'B'
+    bytes[11] === 0x50 // 'P'
+  );
+}
 
 async function readBodyWithinLimit(
   request: NextRequest,
@@ -61,6 +78,13 @@ async function readBodyWithinLimit(
   return { ok: true, buffer: combined };
 }
 
+function isMissingNextRequestScopeError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.message.includes('outside a request scope')
+  );
+}
+
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const startedAt = performance.now();
   let metricOutcome = 'error';
@@ -71,8 +95,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     try {
       user = await requireUser();
     } catch (error) {
-      metricOutcome = 'unauthorized';
       if (isDalAuthorizationError(error)) {
+        metricOutcome = error.status === 403 ? 'forbidden' : 'unauthorized';
         return NextResponse.json(
           {
             ok: false,
@@ -82,14 +106,18 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           { status: error.status }
         );
       }
-      return NextResponse.json(
-        {
-          ok: false,
-          code: 'UNAUTHORIZED',
-          message: 'Vui lòng đăng nhập để sử dụng tính năng gợi ý từ ảnh.',
-        },
-        { status: 401 }
-      );
+      if (isMissingNextRequestScopeError(error)) {
+        metricOutcome = 'unauthorized';
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'UNAUTHORIZED',
+            message: 'Vui lòng đăng nhập để sử dụng tính năng gợi ý từ ảnh.',
+          },
+          { status: 401 }
+        );
+      }
+      throw error;
     }
 
     // 2. Giới hạn dung lượng request <= 500KB (chống DoS RAM)
@@ -187,14 +215,37 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       declaredMime = contentType.split(';')[0]?.trim() || null;
     }
 
-    await ensureDatabaseReady();
+    // 2.5. Nếu tệp gửi lên là WebP, bắt buộc chạy qua sanitizeWebpRiffBuffer
+    // để bóc sạch EXIF GPS / XMP và chặn WebP Decompression Bomb trước khi gửi sang Google Gemini.
+    if (
+      declaredMime?.toLowerCase() === 'image/webp' ||
+      hasWebpMagicHeader(imageBytes)
+    ) {
+      try {
+        const sanitizedWebp = sanitizeWebpRiffBuffer(imageBytes);
+        imageBytes = sanitizedWebp.sanitized;
+      } catch (webpErr) {
+        if (isWebpSanitizerError(webpErr)) {
+          const isTooLarge = webpErr.code === 'FILE_TOO_LARGE';
+          metricOutcome = isTooLarge ? 'payload_too_large' : 'invalid_webp';
+          return NextResponse.json(
+            {
+              ok: false,
+              code: isTooLarge ? 'FILE_TOO_LARGE' : 'INVALID_WEBP',
+              message: webpErr.message,
+            },
+            { status: isTooLarge ? 413 : 400 }
+          );
+        }
+        throw webpErr;
+      }
+    }
 
     // 3. Magic-bytes check -> Rate-limit theo userId -> Graceful Degradation / Vision AI + Zod sanitize
     const result = await analyzeListingPhotoForUser({
       userId: user.id,
       imageBytes,
       declaredMime,
-      database: db,
     });
 
     if (!result.ok) {
@@ -212,18 +263,32 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     metricOutcome = result.mode;
     return NextResponse.json(result, { status: 200 });
-  } catch {
-    metricOutcome = 'error';
+  } catch (error) {
+    if (isDalAuthorizationError(error)) {
+      metricOutcome = error.status === 403 ? 'forbidden' : 'unauthorized';
+      return NextResponse.json(
+        {
+          ok: false,
+          code: error.code,
+          message: error.message,
+        },
+        { status: error.status }
+      );
+    }
+
+    metricOutcome = 'internal_error';
+    captureServerException(error, {
+      action: 'api.listings.analyze_photo',
+      stage: 'route_handler',
+    });
     return NextResponse.json(
       {
-        ok: true,
-        mode: 'manual_fallback',
-        aiAvailable: false,
-        suggestion: null,
+        ok: false,
+        code: 'INTERNAL_ERROR',
         message:
-          'Không thể phân tích ảnh lúc này — bạn vẫn có thể đăng tin thủ công bình thường.',
+          'Hệ thống đang tạm gián đoạn không thể xử lý yêu cầu phân tích ảnh. Vui lòng thử lại sau.',
       },
-      { status: 200 }
+      { status: 500 }
     );
   } finally {
     metric('campass.analyze_photo.requests', 1, { outcome: metricOutcome });

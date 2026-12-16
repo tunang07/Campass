@@ -61,16 +61,44 @@ function resolveHmacKeyBuffer(secretHexOverride?: string): Buffer {
   return Buffer.from(derived);
 }
 
+export function buildUserPhoneAad(userId: string): string {
+  return `campass:users:${userId}:phone`;
+}
+
+export function buildUserBankAccountAad(userId: string): string {
+  return `campass:users:${userId}:bank_account`;
+}
+
+export function buildAppointmentHandoverPinAad(appointmentId: string): string {
+  return `campass:appointments:${appointmentId}:handover_pin`;
+}
+
+export interface EncryptSensitiveOptions {
+  preferredVersion?: KeyVersion;
+  keys?: { v1Hex: string; v2Hex?: string };
+  aad?: string;
+}
+
+export interface DecryptSensitiveOptions {
+  keys?: { v1Hex: string; v2Hex?: string };
+  aad?: string;
+  allowLegacyUnboundV1?: boolean;
+}
+
+export interface RotateEncryptedPayloadOptions {
+  keys?: { v1Hex: string; v2Hex?: string };
+  aad?: string;
+  allowLegacyUnboundV1?: boolean;
+}
+
 /**
- * Mã hóa dữ liệu nhạy cảm (SĐT, Mã PIN bàn giao 6 số) bằng AES-256-GCM.
+ * Mã hóa dữ liệu nhạy cảm (SĐT, STK ngân hàng, Mã PIN bàn giao 6 số) bằng AES-256-GCM có hỗ trợ AAD.
  * Định dạng chuẩn: <v1|v2>:<iv_hex_24>:<tag_hex_32>:<cipher_hex>
+ * Tự động ưu tiên khóa v2 khi ENCRYPTION_KEY_V2_HEX được cấu hình.
  */
 export function encryptSensitiveText(
   plaintext: string,
-  options?: {
-    preferredVersion?: KeyVersion;
-    keys?: { v1Hex: string; v2Hex?: string };
-  }
+  options?: EncryptSensitiveOptions
 ): string {
   if (!plaintext || plaintext.trim().length === 0) {
     throw new Error('Cannot encrypt empty plaintext');
@@ -90,6 +118,10 @@ export function encryptSensitiveText(
     authTagLength: AUTH_TAG_BYTE_LENGTH,
   });
 
+  if (options?.aad && options.aad.length > 0) {
+    cipher.setAAD(Buffer.from(options.aad, 'utf8'));
+  }
+
   const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
   const authTag = cipher.getAuthTag();
 
@@ -98,13 +130,11 @@ export function encryptSensitiveText(
 
 /**
  * Giải mã chuỗi định dạng <v1|v2>:<iv_hex>:<tag_hex>:<cipher_hex>.
- * Hỗ trợ xoay khóa từ v1 sang v2 mà không làm hỏng dữ liệu cũ.
+ * Hỗ trợ xác thực ngữ cảnh AAD chống tráo cột bản mã và đọc tương thích ngược bản mã legacy v1 không AAD.
  */
 export function decryptSensitiveText(
   payload: string,
-  options?: {
-    keys?: { v1Hex: string; v2Hex?: string };
-  }
+  options?: DecryptSensitiveOptions
 ): string {
   const parts = payload.split(':');
   if (parts.length !== 4) {
@@ -141,31 +171,72 @@ export function decryptSensitiveText(
     throw new Error(`Decryption key for version ${version} is unavailable`);
   }
 
-  const decipher = crypto.createDecipheriv(ALGORITHM, key, iv, {
-    authTagLength: AUTH_TAG_BYTE_LENGTH,
-  });
-  decipher.setAuthTag(authTag);
+  const attemptDecrypt = (aadToUse: string | undefined): string => {
+    const decipher = crypto.createDecipheriv(ALGORITHM, key, iv, {
+      authTagLength: AUTH_TAG_BYTE_LENGTH,
+    });
+    if (aadToUse && aadToUse.length > 0) {
+      decipher.setAAD(Buffer.from(aadToUse, 'utf8'));
+    }
+    decipher.setAuthTag(authTag);
+    const decrypted = Buffer.concat([
+      decipher.update(ciphertext),
+      decipher.final(),
+    ]);
+    return decrypted.toString('utf8');
+  };
 
-  const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-  return decrypted.toString('utf8');
+  if (options?.aad && options.aad.length > 0) {
+    try {
+      return attemptDecrypt(options.aad);
+    } catch (primaryErr) {
+      if (version === 'v1' && options.allowLegacyUnboundV1 === true) {
+        return attemptDecrypt(undefined);
+      }
+      throw primaryErr;
+    }
+  }
+
+  return attemptDecrypt(undefined);
 }
 
 /**
- * Xoay khóa dữ liệu đang ở v1 sang v2 khi ENCRYPTION_KEY_V2_HEX đã được cấu hình.
+ * Xoay khóa dữ liệu đang ở v1 sang v2 (kèm gắn cứng AAD nếu được cung cấp) khi ENCRYPTION_KEY_V2_HEX đã cấu hình.
  */
 export function rotateEncryptedPayload(
   payload: string,
-  keys?: { v1Hex: string; v2Hex?: string }
+  optionsOrKeys?:
+    | RotateEncryptedPayloadOptions
+    | { v1Hex: string; v2Hex?: string }
 ): string {
+  const isLegacyDirectKeys =
+    optionsOrKeys !== undefined && 'v1Hex' in optionsOrKeys;
+  const keys = isLegacyDirectKeys ? optionsOrKeys : optionsOrKeys?.keys;
+  const aad = isLegacyDirectKeys ? undefined : optionsOrKeys?.aad;
+  const allowLegacyUnboundV1 = isLegacyDirectKeys
+    ? false
+    : (optionsOrKeys?.allowLegacyUnboundV1 ?? Boolean(aad));
+
   const ring = resolveKeyRing(keys);
   if (!ring.v2) {
     throw new Error('ENCRYPTION_KEY_V2_HEX is required to rotate payload to v2');
   }
   if (payload.startsWith('v2:')) {
+    if (aad && aad.length > 0) {
+      decryptSensitiveText(payload, { keys, aad });
+    }
     return payload;
   }
-  const plaintext = decryptSensitiveText(payload, { keys });
-  return encryptSensitiveText(plaintext, { preferredVersion: 'v2', keys });
+  const plaintext = decryptSensitiveText(payload, {
+    keys,
+    aad,
+    allowLegacyUnboundV1,
+  });
+  return encryptSensitiveText(plaintext, {
+    preferredVersion: 'v2',
+    keys,
+    aad,
+  });
 }
 
 /**
@@ -180,12 +251,12 @@ export function timingSafeEqualStrings(candidate: string, expected: string): boo
 }
 
 /**
- * Giải mã `handover_pin_encrypted` (AES-256-GCM) và đối chiếu bằng `crypto.timingSafeEqual`.
+ * Giải mã `handover_pin_encrypted` (AES-256-GCM + AAD) và đối chiếu bằng `crypto.timingSafeEqual`.
  */
 export function verifyEncryptedPin(
   candidatePin: string,
   encryptedPin: string,
-  options?: { keys?: { v1Hex: string; v2Hex?: string } }
+  options?: DecryptSensitiveOptions
 ): boolean {
   if (!/^\d{6}$/.test(candidatePin.trim())) {
     return false;

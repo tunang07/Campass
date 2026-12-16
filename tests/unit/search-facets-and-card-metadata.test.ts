@@ -17,7 +17,7 @@ import { formatLandmarkCardShortName } from '@/lib/constants/locations';
 import {
   getSearchFacetCounts,
   searchListings,
-} from '@/services/search.service';
+} from '@/modules/search';
 
 describe('Task 2 — Faceted District Counts, Category Hygiene & Card Location Labels', () => {
   it('computes accurate faceted district counts matching active filters (excluding district) and reclassifies Khay đựng tài liệu out of Giáo trình ĐH', async () => {

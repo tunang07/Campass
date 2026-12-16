@@ -1,10 +1,17 @@
 # ==============================================================================
-# CamPass v5.1 — Independent Monitoring Stack on Oracle AMD Micro #1
+# CamPass v5.5 — Independent Monitoring Stack on Oracle AMD Micro (Always Free $0)
 # Node Specs: VM.Standard.E2.1.Micro (1/8 OCPU, 1 GB RAM, 50 GB Boot Volume)
-# Public Status Page: https://status.doantunanghy.dpdns.org
+# Public Status Page: https://status.doantunanghy.dpdns.org (Cloudflare mTLS)
+# Runs completely decoupled from ARM production nodes so status alerts survive ARM maintenance.
 # ==============================================================================
 
 name: campass-monitor
+
+x-monitor-logging: &monitor-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
   uptime-kuma:
@@ -16,6 +23,7 @@ services:
       NODE_OPTIONS: "--max-old-space-size=256"
     volumes:
       - uptime_kuma_data:/app/data
+    logging: *monitor-logging
     deploy:
       resources:
         limits:
@@ -39,6 +47,12 @@ services:
       - /etc/campass/certs:/etc/caddy/certs:ro
       - caddy_monitor_data:/data
       - caddy_monitor_config:/config
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2020/healthz >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging: *monitor-logging
     deploy:
       resources:
         limits:
@@ -47,7 +61,10 @@ services:
       - monitor_net
 
   deep-probe:
-    image: alpine:3.21
+    build:
+      context: ../..
+      dockerfile: deploy/oracle/Dockerfile.cron
+    image: ${CAMPASS_CRON_IMAGE:-campass-cron-worker:latest}
     container_name: campass-deep-probe
     restart: unless-stopped
     env_file:
@@ -57,15 +74,14 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        apk add --no-cache curl jq tzdata >/dev/null &&
-        chmod +x /usr/local/bin/ops-monitor.sh &&
-        printf '*/2 * * * * /usr/local/bin/ops-monitor.sh >> /proc/1/fd/1 2>&1\n' > /etc/crontabs/root &&
+        printf '*/2 * * * * /bin/sh /usr/local/bin/ops-monitor.sh >> /proc/1/fd/1 2>&1\n' > /etc/crontabs/root &&
         echo "[deep-probe] Started (checks /api/health?deep=1 every 2 minutes)" &&
         exec crond -f -l 6
+    logging: *monitor-logging
     deploy:
       resources:
         limits:
-          memory: 64M
+          memory: 96M
     networks:
       - monitor_net
 

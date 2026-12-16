@@ -8,6 +8,7 @@ import {
   meetupAppointments,
   users,
 } from '@/db/schema';
+import { captureServerException } from '@/lib/telemetry';
 
 export interface ResolvedListingCacheTarget {
   listingSlug: string | null;
@@ -45,7 +46,12 @@ export async function resolveListingCacheTarget(
       bundleSlug: row?.bundleSlug ?? null,
       sellerUsername: row?.sellerUsername ?? null,
     };
-  } catch {
+  } catch (err) {
+    captureServerException(err, {
+      action: 'cache_targets.resolve_listing',
+      stage: 'resolve_cache_target',
+      extra: { listingId },
+    });
     return { listingSlug: null, bundleSlug: null, sellerUsername: null };
   }
 }
@@ -70,7 +76,12 @@ export async function resolveBundleCacheTarget(
       bundleSlug: row?.bundleSlug ?? null,
       sellerUsername: row?.sellerUsername ?? null,
     };
-  } catch {
+  } catch (err) {
+    captureServerException(err, {
+      action: 'cache_targets.resolve_bundle',
+      stage: 'resolve_cache_target',
+      extra: { bundleId },
+    });
     return { bundleSlug: null, sellerUsername: null };
   }
 }
@@ -122,7 +133,12 @@ export async function resolveAppointmentCacheTarget(
       sellerUsername: sellerRow[0]?.username ?? null,
       buyerUsername: buyerRow[0]?.username ?? null,
     };
-  } catch {
+  } catch (err) {
+    captureServerException(err, {
+      action: 'cache_targets.resolve_appointment',
+      stage: 'resolve_cache_target',
+      extra: { appointmentId },
+    });
     return {
       listingSlug: null,
       bundleSlug: null,
@@ -143,7 +159,12 @@ export async function resolveUsernameByUserId(
       .where(eq(users.id, userId))
       .limit(1);
     return rows[0]?.username ?? null;
-  } catch {
+  } catch (err) {
+    captureServerException(err, {
+      action: 'cache_targets.resolve_username',
+      stage: 'resolve_cache_target',
+      extra: { userId },
+    });
     return null;
   }
 }

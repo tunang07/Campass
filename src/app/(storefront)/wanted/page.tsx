@@ -1,15 +1,14 @@
 import React, { Suspense } from 'react';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
-import { db } from '@/db';
 import {
   HANOI_DISTRICTS,
   type HanoiDistrict,
 } from '@/lib/constants/locations';
 import { getOptionalUser } from '@/lib/dal/auth';
+import { getCachedOpenWantedRequests } from '@/lib/dal/cached-storefront';
 import {
-  listOpenWantedRequests,
   listReceivedPitchesForBuyer,
   listViewerActiveListingsForPitch,
+  listViewerPitchedWantedRequestIds,
 } from '@/modules/wanted';
 import { WantedBoardClient } from '@/components/wanted/WantedBoardClient';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -40,50 +39,62 @@ async function WantedBoardContent({
   searchParams: WantedSearchParams;
 }): Promise<React.JSX.Element> {
   const params = await searchParams;
-  await ensureDatabaseReady();
-
-  const viewer = await getOptionalUser();
   const validDistrict = HANOI_DISTRICTS.includes(params.district as HanoiDistrict)
     ? (params.district as HanoiDistrict)
     : undefined;
 
-  const [listResult, viewerActiveListings] = await Promise.all([
-    listOpenWantedRequests(
-      {
-        district: validDistrict,
-        universityCode: params.uni || undefined,
-        categorySlug: params.category || undefined,
-        query: params.q || undefined,
-        cursor: params.cursor,
-        limit: 18,
-        viewerUserId: viewer?.id,
-      },
-      db
+  // Chạy song song: kệ công khai phục vụ trực tiếp từ RAM `'use cache'` + kiểm tra người xem
+  const [viewer, listResult] = await Promise.all([
+    getOptionalUser(),
+    getCachedOpenWantedRequests(
+      validDistrict ?? '',
+      params.uni ?? '',
+      params.category ?? '',
+      params.q ?? '',
+      params.cursor ?? '',
+      18
     ),
-    viewer
-      ? listViewerActiveListingsForPitch(viewer.id, db)
-      : Promise.resolve([]),
   ]);
 
+  const pageIds = listResult.items.map((it) => it.id);
   const ownOpenIds = viewer
     ? listResult.items
         .filter((it) => it.buyerId === viewer.id)
         .map((it) => it.id)
     : [];
 
-  const receivedPitchesByRequestId =
-    viewer && ownOpenIds.length > 0
-      ? await listReceivedPitchesForBuyer(viewer.id, ownOpenIds, db)
-      : {};
+  const [viewerActiveListings, receivedPitchesByRequestId, viewerPitchedIds] =
+    viewer
+      ? await Promise.all([
+          listViewerActiveListingsForPitch(viewer.id),
+          ownOpenIds.length > 0
+            ? listReceivedPitchesForBuyer(viewer.id, ownOpenIds)
+            : Promise.resolve({}),
+          pageIds.length > 0
+            ? listViewerPitchedWantedRequestIds(viewer.id, pageIds)
+            : Promise.resolve([]),
+        ])
+      : [[], {}, []];
+
+  const viewerPitchedSet = new Set(viewerPitchedIds);
+  const hydratedItems =
+    viewer && viewerPitchedSet.size > 0
+      ? listResult.items.map((item) =>
+          viewerPitchedSet.has(item.id)
+            ? { ...item, viewerHasPitched: true }
+            : item
+        )
+      : listResult.items;
 
   return (
     <div className="mx-auto max-w-6xl px-3.5 py-5 sm:px-6 sm:py-6">
       <WantedBoardClient
         viewerId={viewer?.id ?? null}
+        viewerAgeTier={viewer?.ageTier ?? null}
         viewerDefaultDistrict={viewer?.hanoiDistrict ?? 'HAI_BA_TRUNG'}
         viewerActiveListings={viewerActiveListings}
         receivedPitchesByRequestId={receivedPitchesByRequestId}
-        items={listResult.items}
+        items={hydratedItems}
         nextCursor={listResult.nextCursor}
         filters={{
           district: validDistrict,

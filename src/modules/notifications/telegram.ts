@@ -1,10 +1,11 @@
 import 'server-only';
 
 import crypto from 'node:crypto';
-import { metric } from '@vercel/functions';
+import { metric } from '@/lib/telemetry';
 import { and, eq, isNull, ne } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type AppDatabase } from '@/db';
+import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { notificationChannels, users } from '@/db/schema';
 import { getEnv, type ServerEnv } from '@/lib/env';
 
@@ -387,6 +388,9 @@ export async function getNotificationStatusForUser(
   userId: string,
   database: AppDatabase = db
 ): Promise<UserNotificationStatusDto> {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
   const rows = await database
     .select({
       channelType: notificationChannels.channelType,
@@ -422,6 +426,9 @@ export async function processTelegramWebhookUpdate(
   }
 
   const database = deps?.database ?? db;
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
   const now = deps?.now ?? new Date();
   const chatId = String(parsed.data.message.chat.id);
   const text = parsed.data.message.text.trim();

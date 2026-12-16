@@ -1,4 +1,4 @@
-name: CamPass v4.1 — CI Quality Gate (Typecheck, Lint, Unit & Postgres Integration, Build)
+name: CamPass v5.5 — CI Quality Gate (Security AST, Typecheck, Lint, Vitest, Build & Playwright E2E)
 
 on:
   push:
@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify Strict TypeScript, ESLint, 3-Tier Tests & Production Build
+    name: Verify Strict TypeScript, ESLint, Security AST, Vitest & Production Build
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -31,9 +31,7 @@ jobs:
       BREVO_SENDER_EMAIL: noreply@doantunanghy.dpdns.org
       BREVO_SENDER_NAME: CamPass Cong Dong Sinh Vien Ha Noi
       ENABLE_EDU_OTP_UI: 'true'
-      ENABLE_CAMCOIN_ECONOMY: 'false'
       ENABLE_WISHLIST_EMAILS: 'false'
-      ENABLE_FULL_HANOI_EXPANSION: 'false'
 
     steps:
       - name: Checkout repository
@@ -44,31 +42,90 @@ jobs:
         with:
           version: 10
 
-      - name: Setup Node.js 26 LTS
+      - name: Setup Node.js 22 LTS
         uses: actions/setup-node@v4
         with:
-          node-version: '26'
+          node-version: '22'
           cache: 'pnpm'
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile || pnpm install
+        run: pnpm install --frozen-lockfile
+
+      - name: Security AST Gate (100% ActionGateway & Zero IDOR)
+        run: pnpm run verify:security-ast
 
       - name: TypeScript Strict Check (tsc --noEmit)
-        run: pnpm exec tsc --noEmit
+        run: pnpm run typecheck
 
-      - name: ESLint Check (Zero any / Zero ts-ignore)
-        run: pnpm lint
+      - name: ESLint Check (Zero any / Zero ts-ignore / Module Boundaries)
+        run: pnpm run lint
 
-      - name: Run Database Migrations (0001..0005) & Hanoi Seed
+      - name: Run Database Migrations (0001..0013) & Hanoi Seed
         run: |
           pnpm db:migrate
           pnpm db:seed
 
-      - name: Run Unit Tests (Vitest)
-        run: pnpm test:unit
-
-      - name: Run Real PostgreSQL Integration Tests (RLS, PostgREST REVOKE, Triggers, Partial Unique Index, pg_trgm)
-        run: pnpm test:integration
+      - name: Run Full Vitest Suite (Unit, Integration & Phase Suites)
+        run: pnpm test
 
       - name: Run Production Next.js Build
         run: pnpm build
+
+  e2e-smoke:
+    name: Playwright E2E Smoke (Node 22 + Cloudflare Turnstile Always-Pass Test Keys)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      NEXT_PUBLIC_APP_URL: http://localhost:3100
+      NEXT_PUBLIC_SUPPORT_EMAIL: support@doantunanghy.dpdns.org
+      DATABASE_URL: pglite://./.local-pgdata
+      DIRECT_URL: pglite://./.local-pgdata
+      NEXT_PUBLIC_SUPABASE_URL: https://campass-demo.supabase.co
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.campass-ci-anon-key
+      ENCRYPTION_KEY_V1_HEX: 4a8f19c2e7b305d68129fa4c73e0b1d85f92a6c4e107b3d9284f6a1c0e5b7d39
+      NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT: https://ik.imagekit.io/campass
+      NEXT_PUBLIC_IMAGEKIT_PUBLIC_KEY: public_local_dev_key
+      IMAGEKIT_PRIVATE_KEY: private_local_dev_key
+      EMAIL_MODE: console
+      BREVO_SENDER_EMAIL: noreply@doantunanghy.dpdns.org
+      BREVO_SENDER_NAME: CamPass Cong Dong Sinh Vien Ha Noi
+      ENABLE_EDU_OTP_UI: 'true'
+      ENABLE_WISHLIST_EMAILS: 'false'
+      ALLOW_LOCAL_DEMO_AUTH: 'true'
+      # Cloudflare Official Always-Pass Turnstile Testing Keys
+      NEXT_PUBLIC_TURNSTILE_SITE_KEY: '1x00000000000000000000AA'
+      TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright Chromium Browser
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Migrate & Seed Local PGlite Database
+        run: |
+          pnpm db:migrate
+          pnpm db:seed
+
+      - name: Build Production Bundle with Turnstile Test Keys
+        run: pnpm build
+
+      - name: Run Playwright E2E Smoke Suite
+        run: pnpm run test:e2e

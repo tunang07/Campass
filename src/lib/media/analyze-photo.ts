@@ -2,11 +2,17 @@ import 'server-only';
 
 import { z } from 'zod';
 import { db, type AppDatabase } from '@/db';
+import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { getEnv } from '@/lib/env';
 import { validateUploadedImageBytes } from '@/lib/media/validate-upload';
 import { moderateListingContent } from '@/lib/moderation';
 import { consumeRateLimit } from '@/lib/rate-limit';
 import { recordTelemetryEvent } from '@/lib/telemetry';
+import {
+  isGeminiCircuitOpen,
+  recordGeminiUpstreamFailure,
+  recordGeminiUpstreamSuccess,
+} from '@/modules/ai';
 
 export const MAX_ANALYZE_PHOTO_BYTES = 500 * 1024; // 500KB strict request ceiling
 export const ANALYZE_PHOTO_RATE_LIMIT_PER_HOUR = 10;
@@ -25,6 +31,12 @@ export const ALLOWED_ANALYZE_CATEGORY_SLUGS = [
   'phuong-tien-dang-ky-18-plus',
 ] as const;
 
+const AI_URL_SCRUB_REGEX =
+  /(?:https?:\/\/[^\s]+|www\.[^\s]+|\b[a-z0-9-]+\.(?:com|vn|net|org|io|me|xyz|info|edu\.vn)(?:\/[^\s]*)?)/gi;
+const AI_VN_PHONE_SCRUB_REGEX = /(?:\+?84|0)(?:[\s.-]*\d){8,10}\b/g;
+const AI_BANK_ACCOUNT_SCRUB_REGEX =
+  /(?:\b(?:stk|số\s*tài\s*khoản|so\s*tai\s*khoan)\b[:\s-]*\d{6,}|\b\d{9,19}\b)/gi;
+
 function stripUnsafeText(input: string): string {
   const noTags = input.replace(/<[^>]*>/g, ' ');
   let cleaned = '';
@@ -35,10 +47,19 @@ function stripUnsafeText(input: string): string {
   return cleaned.replace(/\s+/g, ' ').trim();
 }
 
+function scrubAiGeneratedPiiText(input: string): string {
+  return stripUnsafeText(input)
+    .replace(AI_URL_SCRUB_REGEX, ' ')
+    .replace(AI_VN_PHONE_SCRUB_REGEX, ' ')
+    .replace(AI_BANK_ACCOUNT_SCRUB_REGEX, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export const photoAnalysisSuggestionSchema = z.object({
   title: z
     .string()
-    .transform(stripUnsafeText)
+    .transform(scrubAiGeneratedPiiText)
     .pipe(z.string().min(4).max(120)),
   categorySlug: z
     .enum(ALLOWED_ANALYZE_CATEGORY_SLUGS)
@@ -68,7 +89,7 @@ export const photoAnalysisSuggestionSchema = z.object({
     .string()
     .optional()
     .default('')
-    .transform((v) => stripUnsafeText(v).slice(0, 500)),
+    .transform((v) => scrubAiGeneratedPiiText(v).slice(0, 500)),
 });
 
 export type PhotoAnalysisSuggestion = z.infer<
@@ -153,7 +174,11 @@ export async function analyzeListingPhotoForUser(params: {
   now?: Date;
 }): Promise<AnalyzePhotoServiceResult> {
   const database = params.database ?? db;
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
   const now = params.now ?? new Date();
+  const nowMs = now.getTime();
 
   // 1. Kiểm tra kích thước <= 500KB + Magic Bytes TRƯỚC khi tốn quota hay gọi Vision API
   const validation = validateUploadedImageBytes(params.imageBytes, {
@@ -214,6 +239,23 @@ export async function analyzeListingPhotoForUser(params: {
     };
   }
 
+  // 3.5. Shared Gemini Circuit Breaker (3 lỗi liên tiếp / 30s -> fallback 0ms không treo request)
+  if (isGeminiCircuitOpen(nowMs)) {
+    recordTelemetryEvent('listing.photo_analyzed', {
+      mode: 'manual_fallback',
+    });
+    return {
+      ok: true,
+      mode: 'manual_fallback',
+      aiAvailable: false,
+      detectedMime: validation.detectedMime,
+      remainingQuotaThisHour: rl.remaining,
+      suggestion: null,
+      message:
+        'Dịch vụ gợi ý ảnh đang tạm nghỉ sau nhiều lỗi liên tiếp — bạn hãy điền nhanh bằng các chip bên dưới.',
+    };
+  }
+
   // 4. Gọi Gemini Vision API (chỉ khi đã qua magic-byte & rate-limit)
   const fetchImpl = params.fetchImpl ?? fetch;
   try {
@@ -225,10 +267,13 @@ export async function analyzeListingPhotoForUser(params: {
     ].join(' ');
 
     const response = await fetchImpl(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent',
       {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
         signal: AbortSignal.timeout(VISION_API_TIMEOUT_MS),
         body: JSON.stringify({
           contents: [
@@ -254,6 +299,7 @@ export async function analyzeListingPhotoForUser(params: {
     );
 
     if (!response.ok) {
+      recordGeminiUpstreamFailure(nowMs);
       return {
         ok: true,
         mode: 'manual_fallback',
@@ -279,6 +325,7 @@ export async function analyzeListingPhotoForUser(params: {
     const rawJson = extractJsonObjectFromText(rawText);
     const suggestion = sanitizePhotoAnalysisOutput(rawJson);
 
+    recordGeminiUpstreamSuccess();
     recordTelemetryEvent('listing.photo_analyzed', {
       mode: suggestion ? 'ai_vision' : 'manual_fallback',
     });
@@ -295,6 +342,7 @@ export async function analyzeListingPhotoForUser(params: {
         : 'Chưa nhận diện rõ món đồ — bạn hãy chọn nhanh bằng chip bên dưới.',
     };
   } catch {
+    recordGeminiUpstreamFailure(nowMs);
     return {
       ok: true,
       mode: 'manual_fallback',

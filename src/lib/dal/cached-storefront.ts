@@ -6,7 +6,6 @@ import {
   asc,
   desc,
   eq,
-  inArray,
   isNotNull,
   isNull,
   notInArray,
@@ -34,12 +33,26 @@ import {
   profileCacheTag,
 } from '@/lib/cache';
 import { getCampusClusterBySlug } from '@/lib/constants/clusters';
-import type { HanoiDistrict } from '@/lib/constants/locations';
-import { parseMannerTempCelsius } from '@/modules/trust';
 import {
-  searchListings,
-  type ListingCardDto,
-} from '@/services/search.service';
+  HANOI_DISTRICTS,
+  type HanoiDistrict,
+} from '@/lib/constants/locations';
+import type {
+  FeaturedBookSeniorCardData,
+  HanoiUniversityCode,
+} from '@/lib/constants/academics';
+import {
+  findBookSwapMatches,
+  listFeaturedBookSeniors,
+  type BookSwapMatchesResult,
+} from '@/modules/books';
+import { parseMannerTempCelsius } from '@/modules/trust';
+import { queryPublicActiveBundles } from '@/modules/bundles';
+import { searchListings, type ListingCardDto } from '@/modules/search';
+import {
+  listOpenWantedRequests,
+  type ListOpenWantedRequestsResult,
+} from '@/modules/wanted';
 
 export interface PublicCategoryDto {
   id: number;
@@ -244,130 +257,29 @@ function normalizeQuickFilter(
   return 'all';
 }
 
-async function queryPublicActiveBundles(
-  limit: number
-): Promise<CachedActiveBundleSummaryDto[]> {
-  await ensureDatabaseReady();
-
-  const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 50);
-
-  const bundleRows = await db
-    .select({
-      id: listingBundles.id,
-      slug: listingBundles.slug,
-      sellerId: listingBundles.sellerId,
-      title: listingBundles.title,
-      description: listingBundles.description,
-      hanoiDistrict: listingBundles.hanoiDistrict,
-      landmarkId: listingBundles.landmarkId,
-      landmarkName: hanoiLandmarks.name,
-      landmarkShortName: hanoiLandmarks.shortName,
-      moveOutDeadline: listingBundles.moveOutDeadline,
-      bundleDiscountNote: listingBundles.bundleDiscountNote,
-      sellerUsername: users.username,
-      sellerFullName: users.fullName,
-      sellerIsEduVerified: users.isEduVerified,
-    })
-    .from(listingBundles)
-    .innerJoin(users, eq(listingBundles.sellerId, users.id))
-    .innerJoin(
-      hanoiLandmarks,
-      eq(listingBundles.landmarkId, hanoiLandmarks.id)
-    )
-    .where(
-      and(
-        eq(listingBundles.status, 'ACTIVE'),
-        isNull(users.deletedAt),
-        eq(users.isBanned, false)
-      )
-    )
-    .orderBy(desc(listingBundles.createdAt))
-    .limit(safeLimit);
-
-  if (bundleRows.length === 0) {
-    return [];
-  }
-
-  const bundleIds = bundleRows.map((b) => b.id);
-  const bundleItems = await db
-    .select({
-      id: listings.id,
-      bundleId: listings.bundleId,
-      title: listings.title,
-      priceVnd: listings.priceVnd,
-      isGiveaway: listings.isGiveaway,
-      status: listings.status,
-      images: listings.images,
-    })
-    .from(listings)
-    .where(
-      and(
-        inArray(listings.bundleId, bundleIds),
-        isNull(listings.deletedAt),
-        notInArray(listings.status, [
-          'REMOVED',
-          'HIDDEN_REPORTED',
-          'PENDING_REVIEW',
-        ])
-      )
-    )
-    .orderBy(asc(listings.createdAt))
-    .limit(120);
-
-  const itemsByBundle = new Map<
-    string,
-    Array<{
-      title: string;
-      priceVnd: number;
-      isGiveaway: boolean;
-      status: string;
-      imageUrl: string;
-    }>
-  >();
-
-  for (const row of bundleItems) {
-    if (!row.bundleId) continue;
-    const list = itemsByBundle.get(row.bundleId) ?? [];
-    list.push({
-      title: row.title,
-      priceVnd: row.priceVnd,
-      isGiveaway: row.isGiveaway,
-      status: row.status,
-      imageUrl: row.images[0]?.url ?? '',
-    });
-    itemsByBundle.set(row.bundleId, list);
-  }
-
-  return bundleRows.map((b) => {
-    const items = itemsByBundle.get(b.id) ?? [];
-    const activeItems = items.filter((item) => item.status === 'ACTIVE');
-    return {
-      id: b.id,
-      slug: b.slug,
-      sellerId: b.sellerId,
-      title: b.title,
-      description: b.description,
-      hanoiDistrict: b.hanoiDistrict,
-      landmarkId: b.landmarkId,
-      landmarkName: b.landmarkName,
-      landmarkShortName: b.landmarkShortName,
-      moveOutDeadlineIso: b.moveOutDeadline.toISOString(),
-      bundleDiscountNote: b.bundleDiscountNote,
-      sellerUsername: b.sellerUsername,
-      sellerFullName: b.sellerFullName,
-      sellerIsEduVerified: b.sellerIsEduVerified,
-      totalItemsCount: items.length,
-      remainingActiveCount: activeItems.length,
-      remainingReferencePriceVnd: activeItems.reduce(
-        (acc, it) => acc + (it.isGiveaway ? 0 : it.priceVnd),
-        0
-      ),
-      previewImages: items.slice(0, 4).map((it) => ({
-        url: it.imageUrl,
-        title: it.title,
-      })),
-    };
-  });
+function toCachedActiveBundleSummaryDto(
+  row: Awaited<ReturnType<typeof queryPublicActiveBundles>>[number]
+): CachedActiveBundleSummaryDto {
+  return {
+    id: row.id,
+    slug: row.slug,
+    sellerId: row.sellerId,
+    title: row.title,
+    description: row.description,
+    hanoiDistrict: row.hanoiDistrict,
+    landmarkId: row.landmarkId,
+    landmarkName: row.landmarkName,
+    landmarkShortName: row.landmarkShortName,
+    moveOutDeadlineIso: row.moveOutDeadlineIso,
+    bundleDiscountNote: row.bundleDiscountNote,
+    sellerUsername: row.sellerUsername,
+    sellerFullName: row.sellerFullName,
+    sellerIsEduVerified: row.sellerIsEduVerified,
+    totalItemsCount: row.totalItemsCount,
+    remainingActiveCount: row.remainingActiveCount,
+    remainingReferencePriceVnd: row.remainingReferencePriceVnd,
+    previewImages: row.previewImages,
+  };
 }
 
 /**
@@ -438,7 +350,7 @@ export async function getCachedStorefrontHomeFeed(
 
   await ensureDatabaseReady();
 
-  const [feedRes, activeBundles] = await Promise.all([
+  const [feedRes, activeBundlesRaw] = await Promise.all([
     searchListings({
       district: activeCluster.district ?? undefined,
       onlyGiveaway: activeFilter === 'free',
@@ -446,8 +358,9 @@ export async function getCachedStorefrontHomeFeed(
       onlyEduVerified: activeFilter === 'edu',
       limit: safeLimit,
     }),
-    queryPublicActiveBundles(30),
+    queryPublicActiveBundles(30, db),
   ]);
+  const activeBundles = activeBundlesRaw.map(toCachedActiveBundleSummaryDto);
 
   const feedListings = feedRes.items;
   let nearbyFallbackListings: ListingCardDto[] = [];
@@ -505,7 +418,8 @@ export async function getCachedActiveBundles(
   cacheLife('minutes');
   cacheTag(CACHE_TAGS.STOREFRONT_HOME);
 
-  return queryPublicActiveBundles(limit);
+  const rows = await queryPublicActiveBundles(limit, db);
+  return rows.map(toCachedActiveBundleSummaryDto);
 }
 
 /**
@@ -746,6 +660,7 @@ export async function getCachedBundleDetailBySlug(
     .where(
       and(
         eq(listingBundles.slug, slug),
+        eq(listingBundles.status, 'ACTIVE'),
         isNull(users.deletedAt),
         eq(users.isBanned, false)
       )
@@ -753,7 +668,7 @@ export async function getCachedBundleDetailBySlug(
     .limit(1);
 
   const head = bundleRows[0];
-  if (!head) {
+  if (!head || head.status !== 'ACTIVE') {
     return null;
   }
 
@@ -1057,4 +972,152 @@ export async function getCachedProfileByUsername(
     })),
     joinedAtIso: u.createdAt.toISOString(),
   };
+}
+
+/**
+ * Danh sách Đàn anh sẵn giáo trình công khai (`/book-swap`):
+ * cacheLife('minutes'), cacheTag('listings', 'book-swap').
+ */
+export async function getCachedFeaturedBookSeniors(
+  limit = 80
+): Promise<FeaturedBookSeniorCardData[]> {
+  'use cache';
+  try {
+    cacheLife('minutes');
+    cacheTag(CACHE_TAGS.LISTINGS, CACHE_TAGS.BOOK_SWAP);
+  } catch (err) {
+    if (process.env.VITEST !== 'true') {
+      throw err;
+    }
+  }
+
+  return listFeaturedBookSeniors(db, { limit });
+}
+
+/**
+ * Kết quả ghép cặp Đổi Giáo Trình công khai theo trường + mã môn (`/book-swap`):
+ * cacheLife('minutes'), cacheTag('listings', 'book-swap', 'wanted-requests').
+ */
+export async function getCachedBookSwapMatches(
+  universityCode: HanoiUniversityCode,
+  neededCodesKey: string,
+  offeringCodesKey = ''
+): Promise<BookSwapMatchesResult> {
+  'use cache';
+  try {
+    cacheLife('minutes');
+    cacheTag(
+      CACHE_TAGS.LISTINGS,
+      CACHE_TAGS.BOOK_SWAP,
+      CACHE_TAGS.WANTED_REQUESTS
+    );
+  } catch (err) {
+    if (process.env.VITEST !== 'true') {
+      throw err;
+    }
+  }
+
+  const neededCourseCodes = neededCodesKey
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const offeringCourseCodes = offeringCodesKey
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  return findBookSwapMatches(db, {
+    universityCode,
+    neededCourseCodes,
+    offeringCourseCodes,
+  });
+}
+
+/**
+ * Bảng tin Cần mua công khai (`/wanted`) theo bộ lọc chuẩn hóa:
+ * cacheLife('minutes'), cacheTag('wanted-requests').
+ */
+export async function getCachedOpenWantedRequests(
+  district = '',
+  universityCode = '',
+  categorySlug = '',
+  query = '',
+  cursor = '',
+  limit = 18
+): Promise<ListOpenWantedRequestsResult> {
+  'use cache';
+  try {
+    cacheLife('minutes');
+    cacheTag(CACHE_TAGS.WANTED_REQUESTS);
+  } catch (err) {
+    if (process.env.VITEST !== 'true') {
+      throw err;
+    }
+  }
+
+  const validDistrict = HANOI_DISTRICTS.includes(district as HanoiDistrict)
+    ? (district as HanoiDistrict)
+    : undefined;
+  const normalizedQuery = query.trim().toLowerCase().slice(0, 120);
+
+  return listOpenWantedRequests(
+    {
+      district: validDistrict,
+      universityCode: universityCode.trim().toUpperCase() || undefined,
+      categorySlug: categorySlug.trim().toLowerCase() || undefined,
+      query: normalizedQuery || undefined,
+      cursor: cursor.trim() || undefined,
+      limit,
+    },
+    db
+  );
+}
+
+export interface QuickSearchSuggestionDto {
+  id: string;
+  slug: string;
+  title: string;
+  priceVnd: number;
+  isGiveaway: boolean;
+  landmarkShortName: string;
+  courseCode: string | null;
+}
+
+/**
+ * Gợi ý tìm kiếm nhanh trên thanh Header (`/api/search/quick`):
+ * cacheLife TTL ngắn + cacheTag('listings'), phục vụ lặp lại trực tiếp từ RAM 128 MB.
+ */
+export async function getCachedQuickSearchSuggestions(
+  normalizedQuery: string,
+  district = ''
+): Promise<QuickSearchSuggestionDto[]> {
+  'use cache';
+  try {
+    cacheLife({ stale: 30, revalidate: 60, expire: 300 });
+    cacheTag(CACHE_TAGS.LISTINGS);
+  } catch (err) {
+    if (process.env.VITEST !== 'true') {
+      throw err;
+    }
+  }
+
+  const validDistrict = HANOI_DISTRICTS.includes(district as HanoiDistrict)
+    ? (district as HanoiDistrict)
+    : undefined;
+
+  const res = await searchListings({
+    query: normalizedQuery,
+    district: validDistrict,
+    limit: 5,
+  });
+
+  return res.items.map((it) => ({
+    id: it.id,
+    slug: it.slug,
+    title: it.title,
+    priceVnd: it.priceVnd,
+    isGiveaway: it.isGiveaway,
+    landmarkShortName: it.landmarkShortName,
+    courseCode: it.academicMeta?.courseCode ?? null,
+  }));
 }

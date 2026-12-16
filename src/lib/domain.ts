@@ -30,16 +30,51 @@ export const DOMAIN_TOPOLOGY = {
   timezone: 'Asia/Ho_Chi_Minh',
 } as const;
 
-export const DEFAULT_PUBLIC_SUPPORT_EMAIL = 'support@campass.vn' as const;
+export const DEFAULT_PUBLIC_SUPPORT_EMAIL = DOMAIN_TOPOLOGY.supportEmail;
+
+const BASIC_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function resolvePublicSupportEmail(
-  configuredEmail: string | undefined = process.env.NEXT_PUBLIC_SUPPORT_EMAIL
+  configuredEmail: string | undefined = process.env.NEXT_PUBLIC_SUPPORT_EMAIL,
+  configuredAppUrl: string | undefined = process.env.NEXT_PUBLIC_APP_URL
 ): string {
   const trimmed = configuredEmail?.trim();
-  if (!trimmed || trimmed.toLowerCase().endsWith('.dpdns.org')) {
-    return DEFAULT_PUBLIC_SUPPORT_EMAIL;
+  if (
+    trimmed &&
+    BASIC_EMAIL_PATTERN.test(trimmed) &&
+    !trimmed.toLowerCase().endsWith('@campass.vn')
+  ) {
+    return trimmed;
   }
-  return trimmed;
+
+  const publicAppHostname = extractHostnameSafe(configuredAppUrl, '');
+  if (
+    publicAppHostname &&
+    publicAppHostname !== 'localhost' &&
+    publicAppHostname !== '127.0.0.1' &&
+    !publicAppHostname.endsWith('.vercel.app') &&
+    publicAppHostname !== 'campass.vn' &&
+    !publicAppHostname.endsWith('.campass.vn')
+  ) {
+    if (
+      publicAppHostname === DOMAIN_TOPOLOGY.rootDomain ||
+      publicAppHostname.endsWith(`.${DOMAIN_TOPOLOGY.rootDomain}`)
+    ) {
+      return DOMAIN_TOPOLOGY.supportEmail;
+    }
+    return `support@${publicAppHostname}`;
+  }
+
+  const senderFallback = process.env.BREVO_SENDER_EMAIL?.trim();
+  if (
+    senderFallback &&
+    BASIC_EMAIL_PATTERN.test(senderFallback) &&
+    !senderFallback.toLowerCase().endsWith('@campass.vn')
+  ) {
+    return DOMAIN_TOPOLOGY.supportEmail;
+  }
+
+  return DEFAULT_PUBLIC_SUPPORT_EMAIL;
 }
 
 export const PUBLIC_SUPPORT_EMAIL: string = resolvePublicSupportEmail();

@@ -1,14 +1,8 @@
 import React from 'react';
-import { eq } from 'drizzle-orm';
 import { unstable_rethrow } from 'next/navigation';
-import { db } from '@/db';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
-import { favorites } from '@/db/schema';
 import { getOptionalUser } from '@/lib/dal/auth';
-import {
-  countUnreadConversationsForUser,
-  getUnreadChatCandidatesForUser,
-} from '@/lib/dal/unread-chat';
+import { getHeaderUnreadChatSnapshotForUser } from '@/modules/messaging';
+import { listFavoriteListingIdsForUser } from '@/modules/wishlist';
 import {
   HeaderAuthControls,
   type HeaderViewerInfo,
@@ -25,14 +19,9 @@ export async function StorefrontHeaderAuthSlot(): Promise<React.JSX.Element> {
       return <HeaderAuthControls viewer={null} unreadCount={0} savedIds={[]} />;
     }
 
-    await ensureDatabaseReady();
-    const [favRows, unreadCount, unreadChatCandidates] = await Promise.all([
-      db
-        .select({ listingId: favorites.listingId })
-        .from(favorites)
-        .where(eq(favorites.userId, user.id)),
-      countUnreadConversationsForUser(user.id, db),
-      getUnreadChatCandidatesForUser(user.id, db),
+    const [savedIds, unreadSnapshot] = await Promise.all([
+      listFavoriteListingIdsForUser(user.id),
+      getHeaderUnreadChatSnapshotForUser(user.id),
     ]);
 
     const viewer: HeaderViewerInfo = {
@@ -43,14 +32,14 @@ export async function StorefrontHeaderAuthSlot(): Promise<React.JSX.Element> {
       isEduVerified: user.isEduVerified,
       role: user.role,
       hanoiDistrict: user.hanoiDistrict,
-      unreadChatCandidates,
+      unreadChatCandidates: unreadSnapshot.candidates,
     };
 
     return (
       <HeaderAuthControls
         viewer={viewer}
-        unreadCount={unreadCount}
-        savedIds={favRows.map((row) => row.listingId)}
+        unreadCount={unreadSnapshot.unreadConversationsCount}
+        savedIds={savedIds}
       />
     );
   } catch (err) {

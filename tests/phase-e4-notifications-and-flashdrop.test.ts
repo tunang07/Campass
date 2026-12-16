@@ -436,7 +436,32 @@ describe('Phase E4 — Telegram 1-Tap (iPhone), Email Throttled Router & Atomic 
       expect(emailCalls).toHaveLength(0);
 
       // B. User chưa nối Telegram -> chat #1 gửi email, chat #2 trong vòng 2 giờ bị throttle (EMAIL_THROTTLED)
-      const t0 = new Date('2026-12-15T08:00:00.000Z');
+      // Kiểm tra luôn cửa sổ ưu tiên .edu.vn 15 phút đầu tiên tính tương đối từ listingEmail.createdAt
+      const tWithinEarlyWindow = new Date(
+        listingEmail.createdAt.getTime() + 5 * 60 * 1000
+      );
+      const blockedEarlyMsg = await sendChatMessageForUser(
+        buyer.id,
+        {
+          conversationId: convEmail.data.conversationId,
+          content: 'Mình hỏi sớm lúc mới đăng 5 phút',
+          messageType: 'TEXT',
+        },
+        testDb,
+        tWithinEarlyWindow
+      );
+      expect(blockedEarlyMsg.ok).toBe(false);
+      if (!blockedEarlyMsg.ok) {
+        expect(blockedEarlyMsg.code).toBe('FORBIDDEN');
+      }
+
+      // Sau khi qua 15 phút ưu tiên .edu.vn (tính tương đối từ listingEmail.createdAt và >= thời điểm DB hiện tại)
+      const t0 = new Date(
+        Math.max(
+          Date.now() + 60 * 1000,
+          listingEmail.createdAt.getTime() + 125 * 60 * 1000
+        )
+      );
       const msgEmail1 = await sendChatMessageForUser(
         buyer.id,
         {

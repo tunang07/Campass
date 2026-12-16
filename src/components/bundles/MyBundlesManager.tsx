@@ -8,6 +8,7 @@ import { Download, ExternalLink, Lock, Unlock } from 'lucide-react';
 import { toggleMyBundleStatusAction } from '@/actions/bundle.actions';
 import type { MyBundleRow } from '@/lib/bundles/my-bundles';
 import { HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
+import { formatVnDate } from '@/lib/datetime-vn';
 import { formatReferencePriceVnd } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -70,7 +71,7 @@ export function MyBundlesManager({
               <p className="text-xs text-zinc-500">
                 {bundle.landmarkShortName} • {HANOI_DISTRICT_LABELS[bundle.hanoiDistrict]} • Hạn
                 trả phòng{' '}
-                {new Date(bundle.moveOutDeadline).toLocaleDateString('vi-VN')}
+                {formatVnDate(bundle.moveOutDeadline)}
               </p>
               <p className="text-xs text-zinc-700 tabular-nums">
                 Còn <strong>{bundle.remainingActiveCount}</strong>/{bundle.totalItemsCount} món •

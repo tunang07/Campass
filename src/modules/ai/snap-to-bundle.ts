@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { metric } from '@vercel/functions';
+import { metric } from '@/lib/telemetry';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type AppDatabase } from '@/db';
@@ -12,7 +12,13 @@ import { recordTelemetryEvent } from '@/lib/telemetry';
 import {
   VALID_CATEGORY_SLUGS,
   type ValidCategorySlug,
-} from '@/modules/catalog';
+} from '@/lib/constants/categories';
+import {
+  isGeminiCircuitOpen,
+  recordGeminiUpstreamFailure,
+  recordGeminiUpstreamSuccess,
+  resetGeminiCircuitBreakerForTesting,
+} from './circuit-breaker';
 import {
   isWebpSanitizerError,
   MAX_WEBP_UPLOAD_BYTES,
@@ -49,27 +55,8 @@ export type SnapToBundleDegradedReason =
   | 'INVALID_RESPONSE'
   | 'ASSET_FETCH_FAILED';
 
-// Lightweight in-memory circuit breaker (opens after 3 consecutive upstream failures for 30s)
-const CIRCUIT_BREAKER_THRESHOLD = 3;
-const CIRCUIT_BREAKER_COOLDOWN_MS = 30_000;
-let consecutiveUpstreamFailures = 0;
-let circuitOpenUntilMs = 0;
-
 export function resetSnapToBundleCircuitBreakerForTesting(): void {
-  consecutiveUpstreamFailures = 0;
-  circuitOpenUntilMs = 0;
-}
-
-function recordUpstreamSuccess(): void {
-  consecutiveUpstreamFailures = 0;
-  circuitOpenUntilMs = 0;
-}
-
-function recordUpstreamFailure(nowMs: number): void {
-  consecutiveUpstreamFailures += 1;
-  if (consecutiveUpstreamFailures >= CIRCUIT_BREAKER_THRESHOLD) {
-    circuitOpenUntilMs = nowMs + CIRCUIT_BREAKER_COOLDOWN_MS;
-  }
+  resetGeminiCircuitBreakerForTesting();
 }
 
 export function escapeXmlForPrompt(input: string): string {
@@ -515,8 +502,8 @@ export async function snapRoomPhotoToBundleItemsForUser(params: {
       return degradedResult('MISSING_API_KEY');
     }
 
-    // 3. Circuit Breaker check
-    if (circuitOpenUntilMs > nowMs) {
+    // 3. Shared Gemini Circuit Breaker check (3 lỗi liên tiếp / 30s)
+    if (isGeminiCircuitOpen(nowMs)) {
       metricOutcome = 'degraded_circuit_open';
       recordTelemetryEvent('ai.snap_to_bundle', { outcome: metricOutcome });
       return degradedResult('CIRCUIT_OPEN');
@@ -527,10 +514,13 @@ export async function snapRoomPhotoToBundleItemsForUser(params: {
     let response: Response;
     try {
       response = await fetchImpl(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent',
         {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: {
+            'content-type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
           signal: AbortSignal.timeout(SNAP_TO_BUNDLE_TIMEOUT_MS),
           body: JSON.stringify({
             contents: [
@@ -555,7 +545,7 @@ export async function snapRoomPhotoToBundleItemsForUser(params: {
         }
       );
     } catch (error) {
-      recordUpstreamFailure(nowMs);
+      recordGeminiUpstreamFailure(nowMs);
       const isTimeout =
         error instanceof Error &&
         (error.name === 'TimeoutError' || error.name === 'AbortError');
@@ -565,14 +555,14 @@ export async function snapRoomPhotoToBundleItemsForUser(params: {
     }
 
     if (response.status === 429) {
-      recordUpstreamFailure(nowMs);
+      recordGeminiUpstreamFailure(nowMs);
       metricOutcome = 'degraded_rate_limited';
       recordTelemetryEvent('ai.snap_to_bundle', { outcome: metricOutcome });
       return degradedResult('UPSTREAM_RATE_LIMITED');
     }
 
     if (!response.ok) {
-      recordUpstreamFailure(nowMs);
+      recordGeminiUpstreamFailure(nowMs);
       metricOutcome = 'degraded_upstream';
       recordTelemetryEvent('ai.snap_to_bundle', { outcome: metricOutcome });
       return degradedResult('UPSTREAM_ERROR');
@@ -586,7 +576,7 @@ export async function snapRoomPhotoToBundleItemsForUser(params: {
     try {
       payload = (await response.json()) as typeof payload;
     } catch {
-      recordUpstreamFailure(nowMs);
+      recordGeminiUpstreamFailure(nowMs);
       metricOutcome = 'degraded_invalid_json';
       recordTelemetryEvent('ai.snap_to_bundle', { outcome: metricOutcome });
       return degradedResult('INVALID_RESPONSE');
@@ -600,13 +590,13 @@ export async function snapRoomPhotoToBundleItemsForUser(params: {
     const extracted = extractJsonFromModelText(rawText);
     const sanitized = sanitizeSnapToBundleModelOutput(extracted);
     if (!sanitized.ok) {
-      recordUpstreamFailure(nowMs);
+      recordGeminiUpstreamFailure(nowMs);
       metricOutcome = 'degraded_invalid_schema';
       recordTelemetryEvent('ai.snap_to_bundle', { outcome: metricOutcome });
       return degradedResult('INVALID_RESPONSE');
     }
 
-    recordUpstreamSuccess();
+    recordGeminiUpstreamSuccess();
     metricOutcome = 'success';
     recordTelemetryEvent('ai.snap_to_bundle', {
       outcome: 'success',

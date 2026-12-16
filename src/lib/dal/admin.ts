@@ -354,11 +354,23 @@ export async function getAdminSystemHealth(
 /* Moderation queue (Tab 1)                                                   */
 /* -------------------------------------------------------------------------- */
 
+const DEFAULT_MODERATION_QUEUE_LIMIT = 100;
+const MAX_MODERATION_QUEUE_LIMIT = 250;
+
+export interface AdminModerationQueueOptions extends DalAuthContextOptions {
+  limit?: number;
+}
+
 export async function getAdminModerationQueue(
-  options?: DalAuthContextOptions
+  options?: AdminModerationQueueOptions
 ): Promise<AdminModerationEntry[]> {
   const { database } = await authorizeStaff(options);
   const reporter = alias(users, 'reporter_user');
+  const rawLimit = options?.limit;
+  const effectiveLimit =
+    typeof rawLimit === 'number' && Number.isFinite(rawLimit)
+      ? Math.min(MAX_MODERATION_QUEUE_LIMIT, Math.max(1, Math.trunc(rawLimit)))
+      : DEFAULT_MODERATION_QUEUE_LIMIT;
 
   const [flaggedIdRows, openReportRows] = await Promise.all([
     database
@@ -369,7 +381,12 @@ export async function getAdminModerationQueue(
           isNull(listings.deletedAt),
           inArray(listings.status, [...FLAGGED_LISTING_STATUSES])
         )
-      ),
+      )
+      .orderBy(
+        sql`CASE WHEN ${listings.status} = 'HIDDEN_REPORTED' THEN 0 ELSE 1 END`,
+        desc(listings.updatedAt)
+      )
+      .limit(effectiveLimit),
     database
       .select({
         id: reports.id,
@@ -382,7 +399,8 @@ export async function getAdminModerationQueue(
       .from(reports)
       .innerJoin(reporter, eq(reports.reporterId, reporter.id))
       .where(eq(reports.status, 'OPEN'))
-      .orderBy(desc(reports.createdAt)),
+      .orderBy(desc(reports.createdAt))
+      .limit(effectiveLimit),
   ]);
 
   const listingIds = Array.from(
@@ -390,7 +408,7 @@ export async function getAdminModerationQueue(
       ...flaggedIdRows.map((row) => row.id),
       ...openReportRows.map((row) => row.listingId),
     ])
-  );
+  ).slice(0, effectiveLimit);
   if (listingIds.length === 0) {
     return [];
   }
@@ -419,7 +437,8 @@ export async function getAdminModerationQueue(
     })
     .from(listings)
     .innerJoin(users, eq(listings.sellerId, users.id))
-    .where(and(inArray(listings.id, listingIds), isNull(listings.deletedAt)));
+    .where(and(inArray(listings.id, listingIds), isNull(listings.deletedAt)))
+    .limit(effectiveLimit);
 
   const sellerIds = Array.from(new Set(listingRows.map((row) => row.sellerId)));
 

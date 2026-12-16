@@ -17,7 +17,10 @@ import {
   type VerifiedSession,
 } from '@/lib/dal/auth';
 import { isDirectVercelOriginBypass } from '@/lib/domain';
-import { consumeRateLimit } from '@/lib/rate-limit';
+import {
+  consumeRateLimit,
+  peekRateLimitMemoryShield,
+} from '@/lib/rate-limit';
 import { captureServerException } from '@/lib/telemetry';
 import { verifyCloudflareTurnstileToken } from '@/lib/turnstile';
 import { actionErr, type ActionResult } from '@/types/actions';
@@ -71,12 +74,24 @@ export interface PublicActionContext<TInput> {
   input: TInput;
 }
 
+const AUTH_INFRA_UNAVAILABLE_MESSAGE =
+  'Hệ thống đang bận hoặc gián đoạn kết nối tạm thời. Vui lòng thử lại sau ít giây.';
+
 const idempotencyKeyFormatSchema = z
   .string()
   .trim()
   .min(6, 'Idempotency key tối thiểu 6 ký tự.')
   .max(128, 'Idempotency key tối đa 128 ký tự.')
   .regex(/^[A-Za-z0-9:_-]+$/, 'Idempotency key chứa ký tự không hợp lệ.');
+
+export function buildActionIpRateLimitKey(
+  actionName: string,
+  clientIp: string
+): string {
+  return clientIp === 'unknown'
+    ? `ip:unknown_fallback:${actionName}`
+    : `act:${actionName}:ip:${clientIp}`;
+}
 
 async function resolveRequestEdgeSecurity(): Promise<
   | { ok: true; clientIp: string }
@@ -106,8 +121,9 @@ async function resolveRequestEdgeSecurity(): Promise<
 
 /**
  * Thực thi Server Action đã xác thực qua chuỗi 7 chốt chặn Zero-Trust:
- * Origin Guard -> Verified IP -> Session & Fresh DB Ban Check -> CGNAT Rate Limit ->
- * Zod Strict Schema -> Turnstile / Idempotency -> Domain Service.
+ * Origin Guard & IP -> Tier-1 RAM Shield -> Session & Fresh DB RBAC (tách lỗi hạ tầng DB) ->
+ * Zod Strict Schema & Idempotency -> Tier-2 Atomic SQL Rate Limit (kể cả unknown IP fallback) ->
+ * Turnstile -> Domain Service.
  */
 export async function executeAuthenticatedAction<
   TSchema extends z.ZodTypeAny,
@@ -128,7 +144,19 @@ export async function executeAuthenticatedAction<
     }
     const { clientIp } = edge;
 
-    // 2. Verified Session & Fresh DB RBAC (is_banned = false AND deleted_at IS NULL)
+    // 2. Tầng 1 RAM IP Flood Shield (0ms, 0 kết nối DB khi IP đang bị chặn sẵn)
+    const ipRlKey = config.ipRateLimit
+      ? buildActionIpRateLimitKey(config.actionName, clientIp)
+      : null;
+    if (config.ipRateLimit && ipRlKey && peekRateLimitMemoryShield(ipRlKey)) {
+      return actionErr(
+        'RATE_LIMITED',
+        config.ipRateLimit.message ??
+          'Mạng khu vực hiện đang gửi quá nhiều yêu cầu cùng lúc. Vui lòng chờ ít phút.'
+      );
+    }
+
+    // 3. Verified Session & Fresh DB RBAC (is_banned = false AND deleted_at IS NULL)
     let user: AuthenticatedDalUser;
     try {
       user =
@@ -142,21 +170,56 @@ export async function executeAuthenticatedAction<
           authErr.message
         );
       }
-      return actionErr(
-        'UNAUTHORIZED',
-        'Vui lòng đăng nhập để thực hiện thao tác này.'
-      );
+      captureServerException(authErr, {
+        action: config.actionName,
+        stage: 'auth_resolution',
+      });
+      return actionErr('INTERNAL_ERROR', AUTH_INFRA_UNAVAILABLE_MESSAGE);
     }
 
-    await ensureDatabaseReady();
-
-    // 3. CGNAT-Aware Rate Limit (Chặt theo User, rộng theo IP để bảo vệ Wifi Ký túc xá)
     const userLimitCfg = config.rateLimit ?? {
       limit: 60,
       windowSeconds: 60,
     };
+    const userRlKey = `act:${config.actionName}:u:${user.id}`;
+    if (peekRateLimitMemoryShield(userRlKey)) {
+      return actionErr(
+        'RATE_LIMITED',
+        userLimitCfg.message ??
+          'Bạn thao tác quá nhanh. Vui lòng chờ ít phút rồi thử lại.'
+      );
+    }
+
+    // 4. Zod Strict Schema & Idempotency Format Validation ở tầng CPU (0 truy vấn ghi rate_limits khi payload lỗi)
+    const parsed = schema.safeParse(rawInput);
+    if (!parsed.success) {
+      return actionErr(
+        'VALIDATION_ERROR',
+        parsed.error.issues[0]?.message ?? 'Dữ liệu đầu vào không hợp lệ.'
+      );
+    }
+    const validInput = parsed.data as z.output<TSchema>;
+
+    let idempotencyKey: string | undefined;
+    if (config.extractIdempotencyKey) {
+      const candidateKey = config.extractIdempotencyKey(validInput);
+      if (candidateKey !== undefined && candidateKey.trim().length > 0) {
+        const parsedKey = idempotencyKeyFormatSchema.safeParse(candidateKey);
+        if (!parsedKey.success) {
+          return actionErr(
+            'VALIDATION_ERROR',
+            parsedKey.error.issues[0]?.message ?? 'Idempotency key không hợp lệ.'
+          );
+        }
+        idempotencyKey = parsedKey.data;
+      }
+    }
+
+    // 5. CGNAT-Aware Atomic SQL Rate Limit (User + IP với khóa dự phòng khi clientIp === 'unknown')
+    await ensureDatabaseReady();
+
     const userRl = await consumeRateLimit({
-      key: `act:${config.actionName}:u:${user.id}`,
+      key: userRlKey,
       limit: userLimitCfg.limit,
       windowSeconds: userLimitCfg.windowSeconds,
     });
@@ -168,9 +231,9 @@ export async function executeAuthenticatedAction<
       );
     }
 
-    if (config.ipRateLimit && clientIp !== 'unknown') {
+    if (config.ipRateLimit && ipRlKey) {
       const ipRl = await consumeRateLimit({
-        key: `act:${config.actionName}:ip:${clientIp}`,
+        key: ipRlKey,
         limit: config.ipRateLimit.limit,
         windowSeconds: config.ipRateLimit.windowSeconds,
       });
@@ -183,17 +246,7 @@ export async function executeAuthenticatedAction<
       }
     }
 
-    // 4. Zod Strict Schema Validation (Mọi UUID qua z.string().uuid() chặn lỗi Postgres 22P02)
-    const parsed = schema.safeParse(rawInput);
-    if (!parsed.success) {
-      return actionErr(
-        'VALIDATION_ERROR',
-        parsed.error.issues[0]?.message ?? 'Dữ liệu đầu vào không hợp lệ.'
-      );
-    }
-    const validInput = parsed.data as z.output<TSchema>;
-
-    // 5. Optional Cloudflare Turnstile Verification
+    // 6. Optional Cloudflare Turnstile Verification
     if (config.requireTurnstile) {
       const token = config.extractTurnstileToken
         ? config.extractTurnstileToken(validInput)
@@ -207,22 +260,6 @@ export async function executeAuthenticatedAction<
           'FORBIDDEN',
           'Xác thực chống bot Cloudflare Turnstile chưa hợp lệ. Vui lòng thử lại.'
         );
-      }
-    }
-
-    // 6. Optional Idempotency Key Format Validation
-    let idempotencyKey: string | undefined;
-    if (config.extractIdempotencyKey) {
-      const candidateKey = config.extractIdempotencyKey(validInput);
-      if (candidateKey !== undefined && candidateKey.trim().length > 0) {
-        const parsedKey = idempotencyKeyFormatSchema.safeParse(candidateKey);
-        if (!parsedKey.success) {
-          return actionErr(
-            'VALIDATION_ERROR',
-            parsedKey.error.issues[0]?.message ?? 'Idempotency key không hợp lệ.'
-          );
-        }
-        idempotencyKey = parsedKey.data;
       }
     }
 
@@ -278,7 +315,44 @@ export async function executePreOnboardingAction<
     }
     const { clientIp } = edge;
 
-    const identity = await verifySession();
+    const ipRlKey = config.ipRateLimit
+      ? buildActionIpRateLimitKey(config.actionName, clientIp)
+      : null;
+    if (config.ipRateLimit && ipRlKey && peekRateLimitMemoryShield(ipRlKey)) {
+      return actionErr(
+        'RATE_LIMITED',
+        config.ipRateLimit.message ??
+          'Mạng khu vực hiện đang gửi quá nhiều yêu cầu cùng lúc.'
+      );
+    }
+
+    let identity: VerifiedSession | null;
+    let isBanned = false;
+    try {
+      identity = await verifySession();
+      if (identity) {
+        await ensureDatabaseReady();
+        const existingRows = await db
+          .select({ isBanned: users.isBanned })
+          .from(users)
+          .where(eq(users.id, identity.userId))
+          .limit(1);
+        isBanned = Boolean(existingRows[0]?.isBanned);
+      }
+    } catch (authErr) {
+      if (isDalAuthorizationError(authErr)) {
+        return actionErr(
+          authErr.code === 'UNAUTHENTICATED' ? 'UNAUTHORIZED' : 'FORBIDDEN',
+          authErr.message
+        );
+      }
+      captureServerException(authErr, {
+        action: config.actionName,
+        stage: 'auth_resolution',
+      });
+      return actionErr('INTERNAL_ERROR', AUTH_INFRA_UNAVAILABLE_MESSAGE);
+    }
+
     if (!identity) {
       return actionErr(
         'UNAUTHORIZED',
@@ -286,15 +360,8 @@ export async function executePreOnboardingAction<
       );
     }
 
-    await ensureDatabaseReady();
-
     // Kiểm tra tươi DB: Tài khoản đã bị khóa không bao giờ được lách qua Pre-Onboarding Action
-    const existingRows = await db
-      .select({ isBanned: users.isBanned })
-      .from(users)
-      .where(eq(users.id, identity.userId))
-      .limit(1);
-    if (existingRows[0]?.isBanned) {
+    if (isBanned) {
       return actionErr(
         'FORBIDDEN',
         'Tài khoản của bạn đã bị khóa do vi phạm quy định cộng đồng.'
@@ -305,8 +372,26 @@ export async function executePreOnboardingAction<
       limit: 15,
       windowSeconds: 300,
     };
+    const userRlKey = `act:${config.actionName}:u:${identity.userId}`;
+    if (peekRateLimitMemoryShield(userRlKey)) {
+      return actionErr(
+        'RATE_LIMITED',
+        userLimitCfg.message ??
+          'Bạn gửi quá nhiều yêu cầu. Vui lòng thử lại sau ít phút.'
+      );
+    }
+
+    const parsed = schema.safeParse(rawInput);
+    if (!parsed.success) {
+      return actionErr(
+        'VALIDATION_ERROR',
+        parsed.error.issues[0]?.message ?? 'Dữ liệu đầu vào không hợp lệ.'
+      );
+    }
+    const validInput = parsed.data as z.output<TSchema>;
+
     const rl = await consumeRateLimit({
-      key: `act:${config.actionName}:u:${identity.userId}`,
+      key: userRlKey,
       limit: userLimitCfg.limit,
       windowSeconds: userLimitCfg.windowSeconds,
     });
@@ -318,9 +403,9 @@ export async function executePreOnboardingAction<
       );
     }
 
-    if (config.ipRateLimit && clientIp !== 'unknown') {
+    if (config.ipRateLimit && ipRlKey) {
       const ipRl = await consumeRateLimit({
-        key: `act:${config.actionName}:ip:${clientIp}`,
+        key: ipRlKey,
         limit: config.ipRateLimit.limit,
         windowSeconds: config.ipRateLimit.windowSeconds,
       });
@@ -332,15 +417,6 @@ export async function executePreOnboardingAction<
         );
       }
     }
-
-    const parsed = schema.safeParse(rawInput);
-    if (!parsed.success) {
-      return actionErr(
-        'VALIDATION_ERROR',
-        parsed.error.issues[0]?.message ?? 'Dữ liệu đầu vào không hợp lệ.'
-      );
-    }
-    const validInput = parsed.data as z.output<TSchema>;
 
     if (config.requireTurnstile) {
       const token = config.extractTurnstileToken
@@ -388,7 +464,7 @@ export function createPreOnboardingAction<
 
 /**
  * Dành riêng cho thao tác trước đăng nhập (`signInLocalDemoAccountAction`, `signOutAction`)
- * với giới hạn tốc độ theo IP và kiểm chứng Zod nghiêm ngặt.
+ * với giới hạn tốc độ theo IP (kể cả fallback khi IP = 'unknown') và kiểm chứng Zod ở tầng CPU trước DB.
  */
 export async function executePublicRateLimitedAction<
   TSchema extends z.ZodTypeAny,
@@ -408,10 +484,30 @@ export async function executePublicRateLimitedAction<
     }
     const { clientIp } = edge;
 
-    if (config.ipRateLimit && clientIp !== 'unknown') {
+    const ipRlKey = config.ipRateLimit
+      ? buildActionIpRateLimitKey(config.actionName, clientIp)
+      : null;
+    if (config.ipRateLimit && ipRlKey && peekRateLimitMemoryShield(ipRlKey)) {
+      return actionErr(
+        'RATE_LIMITED',
+        config.ipRateLimit.message ??
+          'Quá nhiều yêu cầu từ mạng hiện tại. Vui lòng thử lại sau ít phút.'
+      );
+    }
+
+    const parsed = schema.safeParse(rawInput);
+    if (!parsed.success) {
+      return actionErr(
+        'VALIDATION_ERROR',
+        parsed.error.issues[0]?.message ?? 'Dữ liệu đầu vào không hợp lệ.'
+      );
+    }
+    const validInput = parsed.data as z.output<TSchema>;
+
+    if (config.ipRateLimit && ipRlKey) {
       await ensureDatabaseReady();
       const ipRl = await consumeRateLimit({
-        key: `act:${config.actionName}:ip:${clientIp}`,
+        key: ipRlKey,
         limit: config.ipRateLimit.limit,
         windowSeconds: config.ipRateLimit.windowSeconds,
       });
@@ -423,15 +519,6 @@ export async function executePublicRateLimitedAction<
         );
       }
     }
-
-    const parsed = schema.safeParse(rawInput);
-    if (!parsed.success) {
-      return actionErr(
-        'VALIDATION_ERROR',
-        parsed.error.issues[0]?.message ?? 'Dữ liệu đầu vào không hợp lệ.'
-      );
-    }
-    const validInput = parsed.data as z.output<TSchema>;
 
     if (config.requireTurnstile) {
       const token = config.extractTurnstileToken

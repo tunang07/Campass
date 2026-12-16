@@ -30,12 +30,12 @@ function StaticLocationAndSearchFallback(): React.JSX.Element {
   const defaultCluster = HANOI_CAMPUS_CLUSTERS[0]!;
   return (
     <>
-      <div className="hidden h-10 shrink-0 items-center gap-1.5 rounded-lg border border-[#E7E5E0] bg-white px-3 text-xs font-medium text-[#1C1917] shadow-[0_1px_2px_rgba(28,25,23,0.04)] md:inline-flex">
+      <div className="inline-flex h-10 shrink-0 items-center gap-1 rounded-lg border border-[#E7E5E0] bg-white px-2 text-xs font-medium text-[#1C1917] shadow-[0_1px_2px_rgba(28,25,23,0.04)] sm:gap-1.5 sm:px-3">
         <MapPin
           className="h-3.5 w-3.5 shrink-0 text-[#065F46]"
           strokeWidth={1.85}
         />
-        <span className="max-w-[148px] truncate">
+        <span className="max-w-[74px] truncate sm:max-w-[148px]">
           {defaultCluster.shortLabel}
         </span>
         <ChevronDown

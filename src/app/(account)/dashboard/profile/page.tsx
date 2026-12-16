@@ -2,14 +2,12 @@ import { redirect } from 'next/navigation';
 import { PayoutBankCard } from '@/components/auth/PayoutBankCard';
 import { ProfileManager } from '@/components/auth/ProfileManager';
 import { TelegramNotificationCard } from '@/components/notifications/TelegramNotificationCard';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
-import { db } from '@/db';
-import { hanoiLandmarks } from '@/db/schema';
 import {
   getAuthenticatedIdentity,
   getCurrentUserProfile,
 } from '@/lib/auth/session';
 import { decryptSensitiveText, maskVietnamPhone } from '@/lib/crypto';
+import { listAllHanoiLandmarks } from '@/lib/dal/reference-data';
 import { getNotificationStatusForUser } from '@/modules/notifications';
 import {
   buildPayoutBankSummaryFromUserRow,
@@ -27,17 +25,17 @@ export default async function DashboardProfilePage(): Promise<React.JSX.Element>
     redirect('/onboarding');
   }
 
-  await ensureDatabaseReady();
-  const [landmarks, notificationStatus] = await Promise.all([
-    db
-      .select({
-        id: hanoiLandmarks.id,
-        name: hanoiLandmarks.name,
-        district: hanoiLandmarks.district,
-      })
-      .from(hanoiLandmarks),
-    getNotificationStatusForUser(profile.id, db),
+  const [allLandmarks, notificationStatus] = await Promise.all([
+    listAllHanoiLandmarks(),
+    getNotificationStatusForUser(profile.id),
   ]);
+  const landmarks = allLandmarks.map((l) => ({
+    id: l.id,
+    name: l.name,
+    district: l.district,
+    isMinorSafeSpot: l.isMinorSafeSpot,
+    safeSpotHint: l.safeSpotHint,
+  }));
 
   let maskedPhone: string | null = null;
   if (profile.phoneEncrypted) {

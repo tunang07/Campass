@@ -3,6 +3,9 @@ import { revalidatePath, revalidateTag, updateTag } from 'next/cache';
 export const CACHE_TAGS = {
   REFERENCE_DATA: 'reference-data',
   STOREFRONT_HOME: 'storefront-home',
+  LISTINGS: 'listings',
+  BOOK_SWAP: 'book-swap',
+  WANTED_REQUESTS: 'wanted-requests',
 } as const;
 
 export function listingCacheTag(slug: string): string {
@@ -20,8 +23,13 @@ export function profileCacheTag(username: string): string {
 export interface StorefrontCacheInvalidationTarget {
   home?: boolean;
   referenceData?: boolean;
+  listings?: boolean;
+  bookSwap?: boolean;
+  wantedRequests?: boolean;
   listingSlug?: string | null;
+  extraListingSlugs?: Array<string | null | undefined>;
   bundleSlug?: string | null;
+  extraBundleSlugs?: Array<string | null | undefined>;
   profileUsername?: string | null;
   extraProfileUsernames?: Array<string | null | undefined>;
 }
@@ -32,15 +40,41 @@ function collectStorefrontCacheTags(
   const tags = new Set<string>();
   if (target.home) {
     tags.add(CACHE_TAGS.STOREFRONT_HOME);
+    tags.add(CACHE_TAGS.LISTINGS);
   }
   if (target.referenceData) {
     tags.add(CACHE_TAGS.REFERENCE_DATA);
   }
+  if (target.listings) {
+    tags.add(CACHE_TAGS.LISTINGS);
+  }
+  if (target.bookSwap) {
+    tags.add(CACHE_TAGS.BOOK_SWAP);
+  }
+  if (target.wantedRequests) {
+    tags.add(CACHE_TAGS.WANTED_REQUESTS);
+  }
   if (target.listingSlug) {
     tags.add(listingCacheTag(target.listingSlug));
+    tags.add(CACHE_TAGS.LISTINGS);
+  }
+  if (target.extraListingSlugs) {
+    for (const slug of target.extraListingSlugs) {
+      if (slug) {
+        tags.add(listingCacheTag(slug));
+        tags.add(CACHE_TAGS.LISTINGS);
+      }
+    }
   }
   if (target.bundleSlug) {
     tags.add(bundleCacheTag(target.bundleSlug));
+  }
+  if (target.extraBundleSlugs) {
+    for (const slug of target.extraBundleSlugs) {
+      if (slug) {
+        tags.add(bundleCacheTag(slug));
+      }
+    }
   }
   if (target.profileUsername) {
     tags.add(profileCacheTag(target.profileUsername));
@@ -82,6 +116,8 @@ export function invalidateListingCaches(
 ): void {
   const tags = collectStorefrontCacheTags({
     home: true,
+    listings: true,
+    bookSwap: true,
     ...options,
     listingSlug: slug ?? null,
   });
@@ -97,6 +133,10 @@ export function invalidateListingCaches(
   try {
     revalidatePath('/');
     revalidatePath('/search');
+    revalidatePath('/book-swap');
+    if (options?.wantedRequests) {
+      revalidatePath('/wanted');
+    }
     if (slug) {
       revalidatePath(`/items/${slug}`);
     }

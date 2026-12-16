@@ -16,8 +16,8 @@ import {
   getAppointmentDetailForParticipant,
   revealAppointmentPhoneForParticipant,
   transitionAppointmentState,
-} from '@/services/appointment.service';
-import { searchListings } from '@/services/search.service';
+} from '@/modules/appointments';
+import { searchListings } from '@/modules/search';
 
 describe('Phase 6 DoD (Core MVP Milestone #1) — Chat Realtime RLS, Appointment State Machine, Partial Unique Index & 0 IDOR', () => {
   it('completes full end-to-end flow: Search -> Chat -> Book -> Reserve (Partial Unique Index & Phone Decrypt) -> Complete Pass with 0 IDOR', async () => {

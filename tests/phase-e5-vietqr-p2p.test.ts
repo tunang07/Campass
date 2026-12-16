@@ -31,7 +31,7 @@ import { getTrustPassportByUsername } from '@/modules/trust';
 import {
   getListingDetailBySlug,
   searchListings,
-} from '@/services/search.service';
+} from '@/modules/search';
 
 function parseEmvTlvMap(payload: string): Map<string, string> {
   const result = new Map<string, string>();

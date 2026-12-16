@@ -1,148 +1,32 @@
 import { stripVietnameseAccents } from '@/lib/search/normalize-vi';
-import type { AcademicTerm } from '@/db/schema';
-import type { HanoiDistrict } from '@/lib/constants/locations';
+import {
+  ACADEMIC_TERM_LABELS,
+  ACADEMIC_TERM_OPTIONS,
+  HANOI_UNIVERSITIES,
+  HANOI_UNIVERSITY_BY_CODE,
+  HANOI_UNIVERSITY_CODES,
+  QUICK_RADIUS_ANCHOR_SLUGS,
+  QUICK_RADIUS_KM_OPTIONS,
+  getQuickRadiusAnchorBySlug,
+  getUniversityLabel,
+  type HanoiUniversityCode,
+  type HanoiUniversityOption,
+  type QuickRadiusAnchorOption,
+} from '@/lib/constants/academics-light';
 
-export const HANOI_UNIVERSITY_CODES = [
-  'HUST',
-  'FPTU',
-  'VNU',
-  'NEU',
-  'NUCE',
-  'PTIT',
-  'HNUE',
-  'AJC',
-  'TMU',
-  'HMU',
-  'FTU',
-  'HLU',
-  'OTHER',
-] as const;
-
-export type HanoiUniversityCode = (typeof HANOI_UNIVERSITY_CODES)[number];
-
-export interface HanoiUniversityOption {
-  code: HanoiUniversityCode;
-  shortName: string;
-  fullName: string;
-  clusterLabel: string;
-  sampleCourseCodes: readonly string[];
-}
-
-export const HANOI_UNIVERSITIES: readonly HanoiUniversityOption[] = [
-  {
-    code: 'HUST',
-    shortName: 'Bách Khoa (HUST)',
-    fullName: 'Đại học Bách khoa Hà Nội',
-    clusterLabel: 'Bách – Kinh – Xây',
-    sampleCourseCodes: ['MI1111', 'MI1141', 'PH1110', 'IT3011'],
-  },
-  {
-    code: 'FPTU',
-    shortName: 'FPT Hòa Lạc (FPTU)',
-    fullName: 'Đại học FPT Hà Nội (Hòa Lạc)',
-    clusterLabel: 'Hòa Lạc',
-    sampleCourseCodes: ['PRF192', 'PRO192', 'CSD201', 'DBI202'],
-  },
-  {
-    code: 'VNU',
-    shortName: 'ĐHQGHN (VNU/UET)',
-    fullName: 'Đại học Quốc gia Hà Nội (UET / HUS / ULIS)',
-    clusterLabel: 'Cầu Giấy • Hòa Lạc',
-    sampleCourseCodes: ['INT2204', 'MAT1093', 'INT2210', 'PHY1100'],
-  },
-  {
-    code: 'NEU',
-    shortName: 'Kinh tế Quốc dân (NEU)',
-    fullName: 'Đại học Kinh tế Quốc dân',
-    clusterLabel: 'Bách – Kinh – Xây',
-    sampleCourseCodes: ['KHMI1101', 'KHMA1101', 'NLKT1101'],
-  },
-  {
-    code: 'NUCE',
-    shortName: 'Xây dựng (NUCE/HUCE)',
-    fullName: 'Trường Đại học Xây dựng Hà Nội',
-    clusterLabel: 'Bách – Kinh – Xây',
-    sampleCourseCodes: ['SBVL1', 'CHKC1', 'VLXD1'],
-  },
-  {
-    code: 'PTIT',
-    shortName: 'Bưu chính VT (PTIT)',
-    fullName: 'Học viện Công nghệ Bưu chính Viễn thông',
-    clusterLabel: 'Hà Đông',
-    sampleCourseCodes: ['INT1306', 'INT1313', 'BAS1203'],
-  },
-  {
-    code: 'HNUE',
-    shortName: 'Sư phạm HN (HNUE)',
-    fullName: 'Trường Đại học Sư phạm Hà Nội',
-    clusterLabel: 'Cầu Giấy',
-    sampleCourseCodes: ['MATH101', 'PHYS101'],
-  },
-  {
-    code: 'AJC',
-    shortName: 'Báo chí (AJC)',
-    fullName: 'Học viện Báo chí và Tuyên truyền',
-    clusterLabel: 'Cầu Giấy',
-    sampleCourseCodes: ['BC101', 'PR102'],
-  },
-  {
-    code: 'TMU',
-    shortName: 'Thương mại (TMU)',
-    fullName: 'Trường Đại học Thương mại',
-    clusterLabel: 'Cầu Giấy',
-    sampleCourseCodes: ['ECO0111', 'MKT0111'],
-  },
-  {
-    code: 'HMU',
-    shortName: 'ĐH Y Hà Nội (HMU)',
-    fullName: 'Trường Đại học Y Hà Nội',
-    clusterLabel: 'Đống Đa',
-    sampleCourseCodes: ['GP101', 'SH102'],
-  },
-  {
-    code: 'FTU',
-    shortName: 'Ngoại thương (FTU)',
-    fullName: 'Trường Đại học Ngoại thương',
-    clusterLabel: 'Đống Đa',
-    sampleCourseCodes: ['KTE201', 'TMA302'],
-  },
-  {
-    code: 'HLU',
-    shortName: 'ĐH Luật HN (HLU)',
-    fullName: 'Trường Đại học Luật Hà Nội',
-    clusterLabel: 'Đống Đa',
-    sampleCourseCodes: ['LDS101', 'LHS102'],
-  },
-  {
-    code: 'OTHER',
-    shortName: 'Trường khác tại Hà Nội',
-    fullName: 'Trường Đại học / Học viện khác tại Hà Nội',
-    clusterLabel: 'Toàn Hà Nội',
-    sampleCourseCodes: [],
-  },
-] as const;
-
-export const HANOI_UNIVERSITY_BY_CODE: Readonly<
-  Record<HanoiUniversityCode, HanoiUniversityOption>
-> = Object.fromEntries(
-  HANOI_UNIVERSITIES.map((u) => [u.code, u])
-) as Record<HanoiUniversityCode, HanoiUniversityOption>;
-
-export const ACADEMIC_TERM_OPTIONS: ReadonlyArray<{
-  value: AcademicTerm;
-  label: string;
-}> = [
-  { value: 'KY_1', label: 'Học kỳ 1' },
-  { value: 'KY_2', label: 'Học kỳ 2' },
-  { value: 'KY_HE', label: 'Kỳ hè' },
-  { value: 'ON_THI', label: 'Ôn thi / Đề cương' },
-] as const;
-
-export const ACADEMIC_TERM_LABELS: Readonly<Record<AcademicTerm, string>> = {
-  KY_1: 'Học kỳ 1',
-  KY_2: 'Học kỳ 2',
-  KY_HE: 'Kỳ hè',
-  ON_THI: 'Ôn thi / Đề cương',
+export {
+  ACADEMIC_TERM_LABELS,
+  ACADEMIC_TERM_OPTIONS,
+  HANOI_UNIVERSITIES,
+  HANOI_UNIVERSITY_BY_CODE,
+  HANOI_UNIVERSITY_CODES,
+  QUICK_RADIUS_ANCHOR_SLUGS,
+  QUICK_RADIUS_KM_OPTIONS,
+  getQuickRadiusAnchorBySlug,
+  getUniversityLabel,
+  type HanoiUniversityCode,
+  type HanoiUniversityOption,
+  type QuickRadiusAnchorOption,
 };
 
 const UNIVERSITY_CODE_ALIASES: Readonly<Record<string, HanoiUniversityCode>> = {
@@ -274,64 +158,6 @@ export function normalizeUniversityCode(
 
   return null;
 }
-
-export function getUniversityLabel(code: string | null | undefined): string {
-  if (!code) return '';
-  const found = HANOI_UNIVERSITY_BY_CODE[code as HanoiUniversityCode];
-  return found ? found.shortName : code;
-}
-
-export interface QuickRadiusAnchorOption {
-  slug: string;
-  label: string;
-  district: HanoiDistrict;
-}
-
-/**
- * Điểm mốc neo (Anchor Landmarks) phổ biến nhất để lọc nhanh theo bán kính trên `/search`.
- */
-export const QUICK_RADIUS_ANCHOR_SLUGS: readonly QuickRadiusAnchorOption[] = [
-  {
-    slug: 'dh-bach-khoa-hust',
-    label: 'Bách – Kinh – Xây',
-    district: 'HAI_BA_TRUNG',
-  },
-  {
-    slug: 'dh-fpt-hoa-lac',
-    label: 'Hòa Lạc (FPT)',
-    district: 'THACH_THAT',
-  },
-  {
-    slug: 'dhqghn-xuan-thuy-vnu',
-    label: 'Cầu Giấy (ĐHQGHN)',
-    district: 'CAU_GIAY',
-  },
-  {
-    slug: 'dh-ngoai-thuong-ftu',
-    label: 'Chùa Láng – Đống Đa',
-    district: 'DONG_DA',
-  },
-  {
-    slug: 'hv-buu-chinh-vien-thong-ptit',
-    label: 'Hà Đông (PTIT)',
-    district: 'HA_DONG',
-  },
-  {
-    slug: 'hv-nong-nghiep-vnua-vinuni',
-    label: 'Gia Lâm (VNUA)',
-    district: 'GIA_LAM',
-  },
-] as const;
-
-export function getQuickRadiusAnchorBySlug(
-  slug: string | null | undefined
-): QuickRadiusAnchorOption | null {
-  if (!slug) return null;
-  const trimmed = slug.trim();
-  return QUICK_RADIUS_ANCHOR_SLUGS.find((a) => a.slug === trimmed) ?? null;
-}
-
-export const QUICK_RADIUS_KM_OPTIONS = [1, 3, 5, 10] as const;
 
 export interface HanoiCourseOption {
   code: string;
@@ -1042,6 +868,150 @@ export function resolveCourseInputToCode(
   return normalizeCourseCode(trimmed);
 }
 
+export interface UniversityCoursePackSuggestion {
+  id: string;
+  title: string;
+  trackLabel: string;
+  universityCode: HanoiUniversityCode;
+  universityShortName: string;
+  courseCodes: readonly string[];
+  recommendedSafeSpot: string;
+}
+
+/**
+ * Danh mục tổ hợp học phần đại cương & chuyên ngành thực tế theo từng trường ĐH Hà Nội
+ * (100% minh bạch: không mạo danh sinh viên hư cấu, không gắn huy hiệu .edu.vn hay nhiệt độ uy tín giả).
+ */
+export const CURATED_UNIVERSITY_COURSE_PACKS: readonly UniversityCoursePackSuggestion[] =
+  [
+    {
+      id: 'pack-hust-1',
+      title: 'Tổ hợp Toán – Lý – Tin Đại cương',
+      trackLabel: 'Năm 1 • Khối Kỹ thuật & CNTT',
+      universityCode: 'HUST',
+      universityShortName: 'Bách Khoa (HUST)',
+      courseCodes: ['MI1111', 'MI1141', 'PH1110', 'IT1110'],
+      recommendedSafeSpot: 'Cổng Parabol / Thư viện Tạ Quang Bửu',
+    },
+    {
+      id: 'pack-hust-2',
+      title: 'Tổ hợp Cơ sở ngành Khoa học Máy tính',
+      trackLabel: 'Năm 2 • Viện CNTT-TT (SoICT)',
+      universityCode: 'HUST',
+      universityShortName: 'Bách Khoa (HUST)',
+      courseCodes: ['IT3011', 'IT3020', 'IT3090', 'IT3100'],
+      recommendedSafeSpot: 'Sảnh Nhà B1 / Thư viện Tạ Quang Bửu',
+    },
+    {
+      id: 'pack-hust-3',
+      title: 'Tổ hợp Lý luận & Xác suất Thống kê',
+      trackLabel: 'Kỳ 2–3 • Đại cương bắt buộc',
+      universityCode: 'HUST',
+      universityShortName: 'Bách Khoa (HUST)',
+      courseCodes: ['MI1121', 'PH1120', 'MI2020', 'SSH1111'],
+      recommendedSafeSpot: 'Cổng Trần Đại Nghĩa • KTX B7',
+    },
+    {
+      id: 'pack-fptu-1',
+      title: 'Tổ hợp Nền tảng Kỹ thuật Phần mềm',
+      trackLabel: 'Kỳ 1–3 • Software Engineering',
+      universityCode: 'FPTU',
+      universityShortName: 'FPT Hòa Lạc (FPTU)',
+      courseCodes: ['PRF192', 'PRO192', 'CSD201', 'DBI202'],
+      recommendedSafeSpot: 'Sảnh Tòa Alpha • FPT Hòa Lạc',
+    },
+    {
+      id: 'pack-fptu-2',
+      title: 'Tổ hợp Toán Kỹ thuật & Khoa học Máy tính',
+      trackLabel: 'Kỳ 1–4 • SE / AI / IA',
+      universityCode: 'FPTU',
+      universityShortName: 'FPT Hòa Lạc (FPTU)',
+      courseCodes: ['MAE101', 'MAD101', 'MAS291', 'CSI104'],
+      recommendedSafeSpot: 'Cổng Dom A • FPT Hòa Lạc',
+    },
+    {
+      id: 'pack-fptu-3',
+      title: 'Tổ hợp Hệ thống, Mạng & Java Web',
+      trackLabel: 'Kỳ 2–4 • Chuyên ngành CNTT',
+      universityCode: 'FPTU',
+      universityShortName: 'FPT Hòa Lạc (FPTU)',
+      courseCodes: ['OSG202', 'NWC203', 'CEA201', 'PRJ301'],
+      recommendedSafeSpot: 'Sảnh Tòa Beta • FPT Hòa Lạc',
+    },
+    {
+      id: 'pack-vnu-1',
+      title: 'Tổ hợp Cốt lõi CNTT ĐH Công nghệ (UET)',
+      trackLabel: 'Năm 1–2 • VNU-UET',
+      universityCode: 'VNU',
+      universityShortName: 'ĐHQGHN (VNU/UET)',
+      courseCodes: ['INT2204', 'INT2210', 'MAT1093', 'INT2211'],
+      recommendedSafeSpot: 'Cổng 144 Xuân Thủy / Ga Metro ĐHQGHN',
+    },
+    {
+      id: 'pack-vnu-2',
+      title: 'Tổ hợp Toán – Lý Khoa học Tự nhiên',
+      trackLabel: 'Năm 1 • VNU-HUS / UET',
+      universityCode: 'VNU',
+      universityShortName: 'ĐHQGHN (VNU/UET)',
+      courseCodes: ['MAT1041', 'MAT1042', 'MAT1093', 'PHY1100'],
+      recommendedSafeSpot: 'Cổng 334 Nguyễn Trãi / Ga Thượng Đình',
+    },
+    {
+      id: 'pack-neu-1',
+      title: 'Tổ hợp Kinh tế Vi mô – Vĩ mô – Kế toán',
+      trackLabel: 'Năm 1 • Đại cương Kinh tế NEU',
+      universityCode: 'NEU',
+      universityShortName: 'Kinh tế Quốc dân (NEU)',
+      courseCodes: ['KHMI1101', 'KHMA1101', 'NLKT1101', 'TOCB1101'],
+      recommendedSafeSpot: 'Sảnh Tòa A2 • ĐH KTQD',
+    },
+    {
+      id: 'pack-neu-2',
+      title: 'Tổ hợp Marketing – Quản trị – Thống kê',
+      trackLabel: 'Năm 1–2 • Quản trị & Tài chính',
+      universityCode: 'NEU',
+      universityShortName: 'Kinh tế Quốc dân (NEU)',
+      courseCodes: ['MKMA1104', 'QTKD1102', 'TOKT1145', 'LLNL1105'],
+      recommendedSafeSpot: 'Cổng 207 Giải Phóng • ĐH KTQD',
+    },
+    {
+      id: 'pack-nuce-1',
+      title: 'Tổ hợp Cơ học & Vật liệu Xây dựng',
+      trackLabel: 'Năm 1–2 • Xây dựng Dân dụng',
+      universityCode: 'NUCE',
+      universityShortName: 'Xây dựng (NUCE/HUCE)',
+      courseCodes: ['SBVL1', 'CHKC1', 'VLXD1', 'HHKT1'],
+      recommendedSafeSpot: 'Cổng 55 Giải Phóng • ĐH Xây dựng',
+    },
+    {
+      id: 'pack-ptit-1',
+      title: 'Tổ hợp Đại cương & CTDL Bưu chính',
+      trackLabel: 'Năm 1–2 • CNTT PTIT',
+      universityCode: 'PTIT',
+      universityShortName: 'Bưu chính VT (PTIT)',
+      courseCodes: ['INT1306', 'INT1313', 'BAS1203', 'BAS1201'],
+      recommendedSafeSpot: 'Cổng PTIT Km10 Nguyễn Trãi / Ga Văn Quán',
+    },
+    {
+      id: 'pack-ftu-1',
+      title: 'Tổ hợp Kinh tế & Thương mại Quốc tế',
+      trackLabel: 'Năm 1–2 • Ngoại thương FTU',
+      universityCode: 'FTU',
+      universityShortName: 'Ngoại thương (FTU)',
+      courseCodes: ['KTE201', 'TMA302', 'KHMI1101'],
+      recommendedSafeSpot: 'Cổng 91 Chùa Láng • FTU',
+    },
+    {
+      id: 'pack-hlu-1',
+      title: 'Tổ hợp Luật Dân sự & Luật Hình sự',
+      trackLabel: 'Năm 1–2 • ĐH Luật Hà Nội',
+      universityCode: 'HLU',
+      universityShortName: 'ĐH Luật HN (HLU)',
+      courseCodes: ['LAW201', 'LDS101', 'LHS102'],
+      recommendedSafeSpot: 'Cổng 87 Nguyễn Chí Thanh • HLU',
+    },
+  ] as const;
+
 export interface FeaturedBookSeniorCardData {
   id: string;
   username: string;
@@ -1062,330 +1032,24 @@ export interface FeaturedBookSeniorCardData {
 }
 
 /**
- * Dữ liệu gợi ý "Đàn anh đang sẵn nhiều sách kỳ này" theo từng cụm trường để khử Cold Start
- * khi DB chưa có đủ 3–4 đàn anh đăng cùng lúc cho trường đó.
+ * @deprecated Giữ lại tương thích cấu trúc cho unit test danh mục học phần;
+ * Giao diện `/book-swap` tuyệt đối chỉ hiển thị người dùng thật từ PostgreSQL và `CURATED_UNIVERSITY_COURSE_PACKS`.
  */
 export const CURATED_FEATURED_BOOK_SENIORS: readonly FeaturedBookSeniorCardData[] =
-  [
-    // HUST
-    {
-      id: 'sample-hust-1',
-      username: 'ducanh_bk_k66',
-      fullName: 'Trần Đức Anh',
-      cohortLabel: 'K66 • Viện CNTT-TT',
-      avatarUrl: null,
-      isEduVerified: true,
-      mannerTempCelsius: 38.6,
-      universityCode: 'HUST',
-      universityShortName: 'Bách Khoa (HUST)',
-      booksCount: 6,
-      highlightedCourseCodes: ['MI1111', 'MI1141', 'PH1110', 'IT3011'],
-      safeSpotShortName: 'Cổng Parabol • ĐH Bách Khoa',
-      safeSpotHint: 'Sảnh Thư viện Tạ Quang Bửu hoặc Cổng Parabol Giải Phóng',
-      profileHref: null,
-      isCuratedSuggestion: true,
-    },
-    {
-      id: 'sample-hust-2',
-      username: 'minhchau_hust_k67',
-      fullName: 'Lê Minh Châu',
-      cohortLabel: 'K67 • Khoa học Máy tính',
-      avatarUrl: null,
-      isEduVerified: true,
-      mannerTempCelsius: 37.9,
-      universityCode: 'HUST',
-      universityShortName: 'Bách Khoa (HUST)',
-      booksCount: 5,
-      highlightedCourseCodes: ['MI1121', 'IT3020', 'IT3090', 'IT3100'],
-      safeSpotShortName: 'Thư viện Tạ Quang Bửu',
-      safeSpotHint: 'Bàn chờ tầng 1 Thư viện Tạ Quang Bửu khung 11h30–13h',
-      profileHref: null,
-      isCuratedSuggestion: true,
-    },
-    {
-      id: 'sample-hust-3',
-      username: 'quanghuy_bk_k66',
-      fullName: 'Phạm Quang Huy',
-      cohortLabel: 'K66 • Điện – Điện tử',
-      avatarUrl: null,
-      isEduVerified: true,
-      mannerTempCelsius: 38.2,
-      universityCode: 'HUST',
-      universityShortName: 'Bách Khoa (HUST)',
-      booksCount: 4,
-      highlightedCourseCodes: ['PH1110', 'PH1120', 'MI2020', 'SSH1111'],
-      safeSpotShortName: 'Cổng Trần Đại Nghĩa • KTX B7',
-      safeSpotHint: 'Sảnh KTX B7 hoặc Cổng Trần Đại Nghĩa sau giờ học',
-      profileHref: null,
-      isCuratedSuggestion: true,
-    },
-    {
-      id: 'sample-hust-4',
-      username: 'thao_hust_k67',
-      fullName: 'Nguyễn Phương Thảo',
-      cohortLabel: 'K67 • Kinh tế & Quản lý',
-      avatarUrl: null,
-      isEduVerified: true,
-      mannerTempCelsius: 37.5,
-      universityCode: 'HUST',
-      universityShortName: 'Bách Khoa (HUST)',
-      booksCount: 4,
-      highlightedCourseCodes: ['MI1111', 'EM1170', 'SSH1111', 'IT1110'],
-      safeSpotShortName: 'Nhà C1 • ĐH Bách Khoa',
-      safeSpotHint: 'Sảnh nhà C1 cạnh sân trường Bách Khoa',
-      profileHref: null,
-      isCuratedSuggestion: true,
-    },
-
-    // FPTU Hòa Lạc
-    {
-      id: 'sample-fptu-1',
-      username: 'haidang_fpt_k17',
-      fullName: 'Nguyễn Hải Đăng',
-      cohortLabel: 'K17 • Kỹ thuật phần mềm',
-      avatarUrl: null,
-      isEduVerified: true,
-      mannerTempCelsius: 39.1,
-      universityCode: 'FPTU',
-      universityShortName: 'FPT Hòa Lạc (FPTU)',
-      booksCount: 6,
-      highlightedCourseCodes: ['PRF192', 'PRO192', 'CSD201', 'DBI202'],
-      safeSpotShortName: 'Sảnh Tòa Alpha • FPT Hòa Lạc',
-      safeSpotHint: 'Sảnh tầng 1 tòa Alpha cạnh quầy nước 7-Eleven',
-      profileHref: null,
-      isCuratedSuggestion: true,
-    },
-    {
-      id: 'sample-fptu-2',
-      username: 'thaovy_fptu_k18',
-      fullName: 'Vũ Thảo Vy',
-      cohortLabel: 'K18 • Trí tuệ nhân tạo',
-      avatarUrl: null,
-      isEduVerified: true,
-      mannerTempCelsius: 38.4,
-      universityCode: 'FPTU',
-      universityShortName: 'FPT Hòa Lạc (FPTU)',
-      booksCount: 5,
-      highlightedCourseCodes: ['MAE101', 'MAD101', 'MAS291', 'CSI104'],
-      safeSpotShortName: 'Cổng Dom A • FPT Hòa Lạc',
-      safeSpotHint: 'Khu ghế đá trước Dom A hoặc căng tin nhà ăn 1',
-      profileHref: null,
-      isCuratedSuggestion: true,
-    },
-    {
-      id: 'sample-fptu-3',
-      username: 'khanhduy_hl_k17',
-      fullName: 'Đỗ Khánh Duy',
-      cohortLabel: 'K17 • An toàn thông tin',
-      avatarUrl: null,
-      isEduVerified: true,
-      mannerTempCelsius: 37.8,
-      universityCode: 'FPTU',
-      universityShortName: 'FPT Hòa Lạc (FPTU)',
-      booksCount: 4,
-      highlightedCourseCodes: ['OSG202', 'NWC203', 'CEA201', 'PRJ301'],
-      safeSpotShortName: 'Tòa Beta • FPT Hòa Lạc',
-      safeSpotHint: 'Sảnh Tòa Beta hoặc ngã ba Tân Xá buổi chiều',
-      profileHref: null,
-      isCuratedSuggestion: true,
-    },
-    {
-      id: 'sample-fptu-4',
-      username: 'ngocanh_fpt_k18',
-      fullName: 'Hoàng Ngọc Ánh',
-      cohortLabel: 'K18 • Kỹ thuật phần mềm',
-      avatarUrl: null,
-      isEduVerified: true,
-      mannerTempCelsius: 38.0,
-      universityCode: 'FPTU',
-      universityShortName: 'FPT Hòa Lạc (FPTU)',
-      booksCount: 4,
-      highlightedCourseCodes: ['PRF192', 'WED201', 'LAB211', 'DBI202'],
-      safeSpotShortName: 'Cổng Dom B • FPT Hòa Lạc',
-      safeSpotHint: 'Sảnh Dom B sau slot 4',
-      profileHref: null,
-      isCuratedSuggestion: true,
-    },
-
-    // VNU / UET
-    {
-      id: 'sample-vnu-1',
-      username: 'giabao_uet_k67',
-      fullName: 'Đỗ Gia Bảo',
-      cohortLabel: 'K67 • ĐH Công nghệ (UET)',
-      avatarUrl: null,
-      isEduVerified: true,
-      mannerTempCelsius: 38.7,
-      universityCode: 'VNU',
-      universityShortName: 'ĐHQGHN (VNU/UET)',
-      booksCount: 5,
-      highlightedCourseCodes: ['INT2204', 'INT2210', 'MAT1093', 'INT2211'],
-      safeSpotShortName: 'Cổng 144 Xuân Thủy • ĐHQGHN',
-      safeSpotHint: 'Sảnh nhà E3 UET hoặc dưới chân Ga Metro ĐHQGHN',
-      profileHref: null,
-      isCuratedSuggestion: true,
-    },
-    {
-      id: 'sample-vnu-2',
-      username: 'hoanganh_hus_k66',
-      fullName: 'Nguyễn Hoàng Anh',
-      cohortLabel: 'K66 • ĐH KHTN (HUS)',
-      avatarUrl: null,
-      isEduVerified: true,
-      mannerTempCelsius: 38.1,
-      universityCode: 'VNU',
-      universityShortName: 'ĐHQGHN (VNU/UET)',
-      booksCount: 4,
-      highlightedCourseCodes: ['MAT1041', 'MAT1042', 'MAT1093', 'PHY1100'],
-      safeSpotShortName: 'Cổng 334 Nguyễn Trãi • HUS',
-      safeSpotHint: 'Sảnh nhà T1 ĐH KHTN hoặc Ga Thượng Đình',
-      profileHref: null,
-      isCuratedSuggestion: true,
-    },
-    {
-      id: 'sample-vnu-3',
-      username: 'tuanvu_uet_k66',
-      fullName: 'Trịnh Tuấn Vũ',
-      cohortLabel: 'K66 • Khoa học Máy tính UET',
-      avatarUrl: null,
-      isEduVerified: true,
-      mannerTempCelsius: 37.6,
-      universityCode: 'VNU',
-      universityShortName: 'ĐHQGHN (VNU/UET)',
-      booksCount: 4,
-      highlightedCourseCodes: ['INT2210', 'INT2213', 'INT2214', 'INT2204'],
-      safeSpotShortName: 'Ga Metro ĐHQGHN • Xuân Thủy',
-      safeSpotHint: 'Cửa ra Ga Metro ĐHQGHN hoặc sảnh G2',
-      profileHref: null,
-      isCuratedSuggestion: true,
-    },
-
-    // NEU
-    {
-      id: 'sample-neu-1',
-      username: 'phuonganh_neu_k64',
-      fullName: 'Bùi Phương Anh',
-      cohortLabel: 'K64 • Kinh tế đầu tư',
-      avatarUrl: null,
-      isEduVerified: true,
-      mannerTempCelsius: 39.0,
-      universityCode: 'NEU',
-      universityShortName: 'Kinh tế Quốc dân (NEU)',
-      booksCount: 5,
-      highlightedCourseCodes: ['KHMI1101', 'KHMA1101', 'NLKT1101', 'TOCB1101'],
-      safeSpotShortName: 'Sảnh Tòa A2 • ĐH KTQD',
-      safeSpotHint: 'Sảnh tòa nhà Thế kỷ A2 hoặc cổng Trần Đại Nghĩa',
-      profileHref: null,
-      isCuratedSuggestion: true,
-    },
-    {
-      id: 'sample-neu-2',
-      username: 'minhquan_neu_k65',
-      fullName: 'Hoàng Minh Quân',
-      cohortLabel: 'K65 • Tài chính – Ngân hàng',
-      avatarUrl: null,
-      isEduVerified: true,
-      mannerTempCelsius: 38.3,
-      universityCode: 'NEU',
-      universityShortName: 'Kinh tế Quốc dân (NEU)',
-      booksCount: 4,
-      highlightedCourseCodes: ['TOCB1101', 'TOKT1145', 'KHMI1101', 'LLNL1105'],
-      safeSpotShortName: 'Cổng Giải Phóng • ĐH KTQD',
-      safeSpotHint: 'Cổng chính 207 Giải Phóng hoặc KTX NEU',
-      profileHref: null,
-      isCuratedSuggestion: true,
-    },
-    {
-      id: 'sample-neu-3',
-      username: 'ngocmai_neu_k65',
-      fullName: 'Trần Ngọc Mai',
-      cohortLabel: 'K65 • Marketing',
-      avatarUrl: null,
-      isEduVerified: true,
-      mannerTempCelsius: 37.9,
-      universityCode: 'NEU',
-      universityShortName: 'Kinh tế Quốc dân (NEU)',
-      booksCount: 4,
-      highlightedCourseCodes: ['MKMA1104', 'QTKD1102', 'NLKT1101', 'KHMA1101'],
-      safeSpotShortName: 'Thư viện Phạm Văn Đồng • NEU',
-      safeSpotHint: 'Sảnh thư viện tòa A2 giờ nghỉ trưa',
-      profileHref: null,
-      isCuratedSuggestion: true,
-    },
-
-    // NUCE
-    {
-      id: 'sample-nuce-1',
-      username: 'thanhdat_huce_k66',
-      fullName: 'Nguyễn Thành Đạt',
-      cohortLabel: 'K66 • Xây dựng Dân dụng',
-      avatarUrl: null,
-      isEduVerified: true,
-      mannerTempCelsius: 38.2,
-      universityCode: 'NUCE',
-      universityShortName: 'Xây dựng (NUCE/HUCE)',
-      booksCount: 4,
-      highlightedCourseCodes: ['SBVL1', 'CHKC1', 'VLXD1', 'HHKT1'],
-      safeSpotShortName: 'Cổng 55 Giải Phóng • ĐH Xây Dựng',
-      safeSpotHint: 'Sảnh nhà H1 hoặc cổng 55 Giải Phóng',
-      profileHref: null,
-      isCuratedSuggestion: true,
-    },
-
-    // PTIT
-    {
-      id: 'sample-ptit-1',
-      username: 'vietanh_ptit_d22',
-      fullName: 'Lê Việt Anh',
-      cohortLabel: 'D22 • Công nghệ thông tin',
-      avatarUrl: null,
-      isEduVerified: true,
-      mannerTempCelsius: 38.5,
-      universityCode: 'PTIT',
-      universityShortName: 'Bưu chính VT (PTIT)',
-      booksCount: 5,
-      highlightedCourseCodes: ['INT1306', 'INT1313', 'BAS1203', 'BAS1201'],
-      safeSpotShortName: 'Cổng PTIT • Km10 Nguyễn Trãi',
-      safeSpotHint: 'Sảnh nhà A2 PTIT hoặc Ga Metro Văn Quán',
-      profileHref: null,
-      isCuratedSuggestion: true,
-    },
-
-    // FTU
-    {
-      id: 'sample-ftu-1',
-      username: 'khanhchi_ftu_k61',
-      fullName: 'Phạm Khánh Chi',
-      cohortLabel: 'K61 • Kinh tế đối ngoại',
-      avatarUrl: null,
-      isEduVerified: true,
-      mannerTempCelsius: 38.8,
-      universityCode: 'FTU',
-      universityShortName: 'Ngoại thương (FTU)',
-      booksCount: 4,
-      highlightedCourseCodes: ['KTE201', 'TMA302', 'KHMI1101'],
-      safeSpotShortName: 'Cổng 91 Chùa Láng • FTU',
-      safeSpotHint: 'Sảnh nhà A hoặc cổng chính 91 Chùa Láng',
-      profileHref: null,
-      isCuratedSuggestion: true,
-    },
-
-    // HLU
-    {
-      id: 'sample-hlu-1',
-      username: 'minhnguyet_hlu_k47',
-      fullName: 'Đặng Minh Nguyệt',
-      cohortLabel: 'K47 • Luật Kinh tế',
-      avatarUrl: null,
-      isEduVerified: true,
-      mannerTempCelsius: 38.4,
-      universityCode: 'HLU',
-      universityShortName: 'ĐH Luật HN (HLU)',
-      booksCount: 4,
-      highlightedCourseCodes: ['LAW201', 'LDS101', 'LHS102'],
-      safeSpotShortName: 'Cổng 87 Nguyễn Chí Thanh • HLU',
-      safeSpotHint: 'Sảnh nhà A ĐH Luật Hà Nội',
-      profileHref: null,
-      isCuratedSuggestion: true,
-    },
-  ] as const;
+  CURATED_UNIVERSITY_COURSE_PACKS.map((pack) => ({
+    id: pack.id,
+    username: pack.id.replace(/-/g, '_'),
+    fullName: pack.title,
+    cohortLabel: pack.trackLabel,
+    avatarUrl: null,
+    isEduVerified: true,
+    mannerTempCelsius: 36.5,
+    universityCode: pack.universityCode,
+    universityShortName: pack.universityShortName,
+    booksCount: pack.courseCodes.length,
+    highlightedCourseCodes: [...pack.courseCodes],
+    safeSpotShortName: pack.recommendedSafeSpot,
+    safeSpotHint: pack.recommendedSafeSpot,
+    profileHref: null,
+    isCuratedSuggestion: true,
+  }));

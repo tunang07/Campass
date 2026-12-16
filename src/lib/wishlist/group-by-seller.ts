@@ -1,5 +1,5 @@
 import type { HanoiDistrict } from '@/lib/constants/hanoi';
-import type { ListingCardDto } from '@/services/search.service';
+import type { ListingCardDto } from '@/modules/search';
 
 export interface SellerSavedGroup {
   sellerId: string;

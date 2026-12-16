@@ -1,9 +1,10 @@
 import 'server-only';
 
-import { metric } from '@vercel/functions';
+import { metric } from '@/lib/telemetry';
 import { and, eq, gt, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { type AppDatabase } from '@/db';
+import { db, type AppDatabase } from '@/db';
+import { ensureDatabaseReady } from '@/db/ensure-ready';
 import {
   giveawayClaims,
   listings,
@@ -13,7 +14,7 @@ import {
 import { getVietnamCurrentYmd } from '@/lib/age-guard';
 import { invalidateListingCaches } from '@/lib/cache';
 import { EARLY_ACCESS_WINDOW_MS } from '@/lib/early-access-guard';
-import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/modules/outbox';
+import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/lib/outbox';
 import { canClaimGiveaway } from '@/modules/trust';
 
 export const GIVEAWAY_HOLD_DURATION_MINUTES = 15;
@@ -173,8 +174,23 @@ export async function claimFlashGiveawayInDomain(
   try {
     const result = await database.transaction(
       async (tx): Promise<ClaimFlashGiveawayResult> => {
-        // 1. Khóa dòng người nhận để serialize chính claimer (chống đua 2 request cùng user vượt trần 2 món/ngày),
-        //    không tạo tranh chấp khóa giữa các user khác nhau.
+        // 1. Tuân thủ Hiến pháp Thứ tự Khóa Toàn cục (listings -> users) chống Deadlock 40P01:
+        //    Khóa dòng listings FOR UPDATE TRƯỚC, sau đó mới khóa dòng users FOR UPDATE.
+        const listingRows = await tx
+          .select({
+            id: listings.id,
+            slug: listings.slug,
+            sellerId: listings.sellerId,
+            isGiveaway: listings.isGiveaway,
+            status: listings.status,
+            flashDropStartsAt: listings.flashDropStartsAt,
+            deletedAt: listings.deletedAt,
+          })
+          .from(listings)
+          .where(eq(listings.id, listingId))
+          .limit(1)
+          .for('update');
+
         const claimerRows = await tx
           .select({
             id: users.id,
@@ -272,21 +288,7 @@ export async function claimFlashGiveawayInDomain(
           };
         }
 
-        // 3. Đọc tin tặng 0đ và kiểm tra khung giờ flash_drop_starts_at
-        const listingRows = await tx
-          .select({
-            id: listings.id,
-            slug: listings.slug,
-            sellerId: listings.sellerId,
-            isGiveaway: listings.isGiveaway,
-            status: listings.status,
-            flashDropStartsAt: listings.flashDropStartsAt,
-            deletedAt: listings.deletedAt,
-          })
-          .from(listings)
-          .where(eq(listings.id, listingId))
-          .limit(1);
-
+        // 3. Kiểm tra dữ liệu tin tặng 0đ (đã khóa FOR UPDATE ở Bước 1) và khung giờ flash_drop_starts_at
         const listing = listingRows[0];
         if (!listing || listing.deletedAt !== null) {
           return {
@@ -634,11 +636,14 @@ export async function releaseExpiredGiveawayHoldInDb(
  * Kiểm tra người xem hiện tại có đang giữ suất 0đ (`HOLDING` còn hạn) trên tin này hay không.
  */
 export async function getActiveGiveawayHoldForUser(
-  database: AppDatabase,
+  database: AppDatabase = db,
   listingId: string,
   claimerId: string,
   now: Date = new Date()
 ): Promise<ActiveGiveawayHoldDto | null> {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
   const rows = await database
     .select({
       id: giveawayClaims.id,

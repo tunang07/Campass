@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { metric } from '@vercel/functions';
+import { metric } from '@/lib/telemetry';
 import { and, eq } from 'drizzle-orm';
 import { db, type AppDatabase } from '@/db';
 import { notificationChannels } from '@/db/schema';
@@ -21,7 +21,9 @@ export type RoutableNotificationTopic =
   | 'NEW_CHAT_MESSAGE_NOTIFY'
   | 'PRICE_OFFER_RECEIVED'
   | 'WANTED_PITCH_RECEIVED'
-  | 'APPOINTMENT_REMINDER_2H';
+  | 'APPOINTMENT_REMINDER_2H'
+  | 'APPOINTMENT_NOTIFY'
+  | 'WISHLIST_MATCH';
 
 export type NotificationDeliveryChannel =
   | 'TELEGRAM'
@@ -171,10 +173,15 @@ export async function routeUserNotification(
   const emailRes = await emailSender(input.email, {
     database,
     maxAttempts: 1,
+    ...(deps?.signal ? { signal: deps.signal } : {}),
   });
 
   if (emailRes.delivered) {
-    if (input.topic !== 'APPOINTMENT_REMINDER_2H') {
+    const skipChatThrottleStamp =
+      input.topic === 'APPOINTMENT_REMINDER_2H' ||
+      input.topic === 'APPOINTMENT_NOTIFY' ||
+      input.topic === 'WISHLIST_MATCH';
+    if (!skipChatThrottleStamp) {
       await database
         .insert(notificationChannels)
         .values({

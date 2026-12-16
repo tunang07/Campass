@@ -3,6 +3,7 @@ import 'server-only';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, ne } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type AppDatabase } from '@/db';
+import { ensureDatabaseReady } from '@/db/ensure-ready';
 import {
   hanoiLandmarks,
   listings,
@@ -125,6 +126,9 @@ export async function findBookSwapMatches(
   database: AppDatabase = db,
   rawInput: FindBookSwapMatchesInput
 ): Promise<BookSwapMatchesResult> {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
   const parsed = findBookSwapMatchesInputSchema.safeParse(rawInput);
   if (!parsed.success) {
     return {
@@ -438,6 +442,9 @@ export async function listFeaturedBookSeniors(
     limit?: number;
   }
 ): Promise<FeaturedBookSeniorCardData[]> {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
   const safeLimit = Math.min(Math.max(options?.limit ?? 80, 10), 120);
 
   const conditions = [

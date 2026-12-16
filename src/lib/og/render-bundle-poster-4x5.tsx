@@ -1,5 +1,5 @@
 import { ImageResponse } from 'next/og';
-import { metric } from '@vercel/functions';
+import { metric } from '@/lib/telemetry';
 import { db, type AppDatabase } from '@/db';
 import { HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
 import { DOMAIN_TOPOLOGY, getActiveCanonicalHost } from '@/lib/domain';

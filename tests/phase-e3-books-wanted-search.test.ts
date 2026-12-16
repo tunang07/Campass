@@ -23,7 +23,7 @@ import {
   listOpenWantedRequests,
   pitchListingToWantedForSeller,
 } from '@/modules/wanted';
-import { searchListings } from '@/services/search.service';
+import { searchListings } from '@/modules/search';
 
 describe('Phase E3 — Hanoi Slang & Radius Search, Book-Swap Matcher & Wanted Board', () => {
   let hustLandmarkId = 1;

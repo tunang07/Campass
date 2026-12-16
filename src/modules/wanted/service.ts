@@ -14,7 +14,9 @@ import {
 } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type AppDatabase } from '@/db';
+import { ensureDatabaseReady } from '@/db/ensure-ready';
 import {
+  categories,
   hanoiLandmarks,
   listings,
   users,
@@ -24,19 +26,30 @@ import {
   type WantedRequestStatus,
 } from '@/db/schema';
 import {
+  evaluateDynamicAgeTier,
+  MINOR_16_17_MAX_PRICE_VND,
+} from '@/lib/age-guard';
+import {
   normalizeCourseCode,
   normalizeUniversityCode,
 } from '@/lib/constants/academics';
-import { VALID_CATEGORY_SLUGS } from '@/lib/constants/categories';
+import {
+  CAMPASS_CATEGORIES,
+  VALID_CATEGORY_SLUGS,
+} from '@/lib/constants/categories';
 import { HANOI_DISTRICTS, type HanoiDistrict } from '@/lib/constants/hanoi';
 import { formatLandmarkCardShortName } from '@/lib/constants/locations';
 import { hmacSha256Hex, timingSafeEqualStrings } from '@/lib/crypto';
+import {
+  optionalIdempotencyKeySchema,
+  runWithTransactionalIdempotency,
+} from '@/lib/idempotency';
 import { moderateListingContent } from '@/lib/moderation';
 import {
   escapeSqlLikeToken,
   stripVietnameseAccents,
 } from '@/lib/search/normalize-vi';
-import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/modules/outbox';
+import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/lib/outbox';
 import { expandHanoiSearchQuery } from '@/modules/search';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
@@ -130,6 +143,7 @@ export const createWantedRequestSchema = z.object({
     .optional()
     .nullable()
     .transform((v) => (v && v.length > 0 ? v : null)),
+  idempotencyKey: optionalIdempotencyKeySchema,
 });
 
 export type CreateWantedRequestInput = z.input<
@@ -326,33 +340,99 @@ export async function createWantedRequestForUser(
     universityCode: normalizedUniversityCode,
   });
 
+  let selectedLandmark: { id: number; isMinorSafeSpot: boolean } | null = null;
   if (input.landmarkId) {
     const lmRows = await database
-      .select({ id: hanoiLandmarks.id })
+      .select({
+        id: hanoiLandmarks.id,
+        isMinorSafeSpot: hanoiLandmarks.isMinorSafeSpot,
+      })
       .from(hanoiLandmarks)
       .where(eq(hanoiLandmarks.id, input.landmarkId))
       .limit(1);
     if (!lmRows[0]) {
       return actionErr('VALIDATION_ERROR', 'Điểm mốc hẹn gặp không tồn tại.');
     }
+    selectedLandmark = lmRows[0];
+  }
+
+  let categoryRequiresAdult18Plus = false;
+  if (input.categorySlug) {
+    const catRows = await database
+      .select({ requiresAdult18Plus: categories.requiresAdult18Plus })
+      .from(categories)
+      .where(eq(categories.slug, input.categorySlug))
+      .limit(1);
+    const staticCat = CAMPASS_CATEGORIES.find(
+      (c) => c.slug === input.categorySlug
+    );
+    categoryRequiresAdult18Plus = Boolean(
+      catRows[0]?.requiresAdult18Plus || staticCat?.requiresAdult18Plus
+    );
   }
 
   const expiresAt = new Date(
     referenceNow.getTime() + WANTED_REQUEST_TTL_DAYS * 24 * 60 * 60 * 1000
   );
 
-  const txResult = await database.transaction(
+  const txResult = await runWithTransactionalIdempotency(
+    database,
+    {
+      scope: 'wanted.create_request',
+      userId: actorUserId,
+      idempotencyKey: input.idempotencyKey,
+      now: referenceNow,
+    },
     async (tx): Promise<ActionResult<CreatedWantedRequestDto>> => {
-      // Khóa dòng user để chống race condition lách giới hạn 5 tin OPEN
+      // Khóa dòng user để chống race condition lách giới hạn 5 tin OPEN & kiểm tra rào chắn độ tuổi động
       const userRows = await tx
-        .select({ id: users.id })
+        .select({
+          id: users.id,
+          dateOfBirth: users.dateOfBirth,
+          isBanned: users.isBanned,
+        })
         .from(users)
         .where(and(eq(users.id, actorUserId), isNull(users.deletedAt)))
         .limit(1)
         .for('update');
 
-      if (!userRows[0]) {
+      const actorUser = userRows[0];
+      if (!actorUser) {
         return actionErr('UNAUTHORIZED', 'Tài khoản không tồn tại hoặc đã bị xóa.');
+      }
+      if (actorUser.isBanned) {
+        return actionErr('FORBIDDEN', 'Tài khoản đã bị khóa.');
+      }
+
+      const ageTier = evaluateDynamicAgeTier(
+        actorUser.dateOfBirth,
+        referenceNow
+      );
+      if (ageTier === 'UNDER_16') {
+        return actionErr(
+          'AGE_RESTRICTED',
+          'Tài khoản dưới 16 tuổi không được phép đăng tin cần mua trên CamPass.'
+        );
+      }
+      if (ageTier === 'MINOR_16_17') {
+        if (categoryRequiresAdult18Plus) {
+          return actionErr(
+            'AGE_RESTRICTED',
+            'Thành viên 16–17 tuổi không được đăng tìm các danh mục tài sản yêu cầu từ đủ 18 tuổi trở lên.'
+          );
+        }
+        if (input.maxBudgetVnd > MINOR_16_17_MAX_PRICE_VND) {
+          return actionErr(
+            'AGE_RESTRICTED',
+            'Thành viên 16–17 tuổi chỉ được đăng tin cần tìm với ngân sách tối đa 3.000.000 VNĐ.'
+          );
+        }
+        if (selectedLandmark && !selectedLandmark.isMinorSafeSpot) {
+          return actionErr(
+            'AGE_RESTRICTED',
+            'Thành viên 16–17 tuổi chỉ được chọn Điểm hẹn công cộng an toàn có bảo vệ.'
+          );
+        }
       }
 
       // Đánh dấu EXPIRED cho các tin cũ đã quá hạn của chính user trước khi đếm
@@ -682,6 +762,9 @@ export async function listOpenWantedRequests(
   filter: ListOpenWantedRequestsFilter = {},
   database: AppDatabase = db
 ): Promise<ListOpenWantedRequestsResult> {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
   const pageSize = Math.min(
     Math.max(Math.trunc(filter.limit ?? 18), 1),
     WANTED_LIST_MAX_LIMIT
@@ -859,6 +942,9 @@ export async function listViewerActiveListingsForPitch(
   viewerUserId: string,
   database: AppDatabase = db
 ): Promise<ViewerActiveListingOptionDto[]> {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
   const rows = await database
     .select({
       id: listings.id,
@@ -902,6 +988,9 @@ export async function listReceivedPitchesForBuyer(
 ): Promise<Record<string, BuyerReceivedPitchDto[]>> {
   if (wantedRequestIds.length === 0) {
     return {};
+  }
+  if (database === db) {
+    await ensureDatabaseReady();
   }
 
   const rows = await database
@@ -962,4 +1051,34 @@ export async function listReceivedPitchesForBuyer(
   }
 
   return grouped;
+}
+
+/**
+ * Trả về tập ID các tin Cần tìm mà `viewerUserId` đã từng chào món (`wanted_pitches`),
+ * tách riêng khỏi danh sách công khai `'use cache'` để khách vãng lai đạt 0ms RAM cache.
+ */
+export async function listViewerPitchedWantedRequestIds(
+  viewerUserId: string,
+  wantedRequestIds: readonly string[],
+  database: AppDatabase = db
+): Promise<string[]> {
+  if (wantedRequestIds.length === 0) {
+    return [];
+  }
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+
+  const rows = await database
+    .select({ wantedRequestId: wantedPitches.wantedRequestId })
+    .from(wantedPitches)
+    .where(
+      and(
+        inArray(wantedPitches.wantedRequestId, [...wantedRequestIds]),
+        eq(wantedPitches.sellerId, viewerUserId)
+      )
+    )
+    .limit(WANTED_LIST_MAX_LIMIT);
+
+  return rows.map((row) => row.wantedRequestId);
 }

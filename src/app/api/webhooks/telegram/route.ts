@@ -1,9 +1,7 @@
 import 'server-only';
 
-import { metric } from '@vercel/functions';
+import { metric } from '@/lib/telemetry';
 import { NextResponse, type NextRequest } from 'next/server';
-import { db } from '@/db';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
 import {
   processTelegramWebhookUpdate,
   verifyTelegramWebhookSecret,
@@ -41,10 +39,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
 
   try {
-    await ensureDatabaseReady();
-    const result = await processTelegramWebhookUpdate(body, {
-      database: db,
-    });
+    const result = await processTelegramWebhookUpdate(body);
 
     metric('campass.webhooks.telegram.requests', 1, {
       outcome: result.action.toLowerCase(),

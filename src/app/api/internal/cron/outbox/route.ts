@@ -1,10 +1,8 @@
 import 'server-only';
 
 import crypto from 'node:crypto';
-import { metric } from '@vercel/functions';
+import { metric } from '@/lib/telemetry';
 import { NextResponse, type NextRequest } from 'next/server';
-import { db } from '@/db';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { getEnv } from '@/lib/env';
 import { enqueuePendingAndStaleMediaPurgeToOutbox } from '@/modules/media';
 import { dispatchPendingOutboxBatch } from '@/modules/outbox';
@@ -56,14 +54,11 @@ async function handleOutboxCronRequest(
     );
   }
 
-  await ensureDatabaseReady();
-
   const sweepResult = await enqueuePendingAndStaleMediaPurgeToOutbox({
-    database: db,
     limit: CRON_BATCH_LIMIT,
   });
 
-  const stats = await dispatchPendingOutboxBatch(db, {
+  const stats = await dispatchPendingOutboxBatch(undefined, {
     limit: CRON_BATCH_LIMIT,
   });
 

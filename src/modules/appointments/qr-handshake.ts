@@ -1,22 +1,26 @@
 import 'server-only';
 
 import crypto from 'node:crypto';
-import { metric } from '@vercel/functions';
-import { eq, or, sql } from 'drizzle-orm';
+import { metric } from '@/lib/telemetry';
+import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type AppDatabase } from '@/db';
 import { listings, meetupAppointments, users } from '@/db/schema';
 import { invalidateListingCaches } from '@/lib/cache';
+import {
+  buildAppointmentHandoverPinAad,
+  decryptSensitiveText,
+} from '@/lib/crypto';
 import { getEnv } from '@/lib/env';
 import { generateQrCodeSvg } from '@/lib/og/qr-svg';
-import { recordTelemetryEvent } from '@/lib/telemetry';
+import { captureServerException, recordTelemetryEvent } from '@/lib/telemetry';
 import {
   toAppointmentActorDTO,
   type AppointmentTransitionActorDto,
   type BuyerHandshakeQrDto,
 } from '@/modules/appointments/dto';
 import { applyDealCompletedMannerTempInTx } from '@/modules/trust';
-import { settleCompletedAppointmentCamCoinInTx } from '@/services/camcoin.service';
+import { settleCompletedAppointmentCamCoinInTx } from '@/modules/camcoin';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
 export const QR_HANDSHAKE_BUCKET_MS = 60_000;
@@ -442,14 +446,44 @@ export async function completeAppointmentWithHandshakeForSeller(params: {
         );
       }
 
+      const trimmedInput = parsed.data.handshakeInput.trim();
       const verification = verifyDynamicHandshakeToken({
         appointmentId: appt.id,
         buyerId: appt.buyerId,
-        input: parsed.data.handshakeInput,
+        input: trimmedInput,
         now,
       });
 
-      if (!verification.valid) {
+      let verifiedMethod: 'qr_token' | 'fallback_code6' | 'handover_pin' | null =
+        verification.valid ? verification.method : null;
+
+      if (
+        !verifiedMethod &&
+        SIX_DIGIT_CODE_REGEX.test(trimmedInput) &&
+        appt.handoverPinEncrypted
+      ) {
+        try {
+          const decryptedPin = decryptSensitiveText(
+            appt.handoverPinEncrypted,
+            {
+              aad: buildAppointmentHandoverPinAad(appt.id),
+              allowLegacyUnboundV1: true,
+            }
+          ).trim();
+          if (timingSafeHexOrAsciiEqual(trimmedInput, decryptedPin)) {
+            verifiedMethod = 'handover_pin';
+          }
+        } catch (err) {
+          captureServerException(err, {
+            action: 'appointments.complete_with_handshake',
+            stage: 'decrypt_handover_pin',
+            userId: params.actorUserId,
+            extra: { appointmentId: appt.id },
+          });
+        }
+      }
+
+      if (!verifiedMethod) {
         const nextAttempts = failedAttempts + 1;
         await tx
           .update(meetupAppointments)
@@ -460,9 +494,11 @@ export async function completeAppointmentWithHandshakeForSeller(params: {
           .where(eq(meetupAppointments.id, appt.id));
 
         outcomeTag = 'invalid_token';
+        const expiredQr =
+          !verification.valid && verification.reason === 'EXPIRED_BUCKET';
         return actionErr(
           nextAttempts >= 5 ? 'RATE_LIMITED' : 'VALIDATION_ERROR',
-          verification.reason === 'EXPIRED_BUCKET'
+          expiredQr
             ? `Mã QR đã quá hạn 60 giây — hãy nhờ người mua làm mới mã (còn ${Math.max(0, 5 - nextAttempts)} lần thử).`
             : `Mã QR / mã 6 số không chính xác (còn ${Math.max(0, 5 - nextAttempts)} lần thử).`
         );
@@ -477,6 +513,19 @@ export async function completeAppointmentWithHandshakeForSeller(params: {
       if (!listing) {
         outcomeTag = 'not_found';
         return actionErr('VALIDATION_ERROR', 'Tin đăng gốc không tồn tại.');
+      }
+
+      // Khóa trước cả 2 dòng users theo thứ tự UUID tăng dần (meetup_appointments -> listings -> users)
+      // chống tuyệt đối Deadlock 40P01 trước mọi UPDATE users / Manner Temp / CamCoin.
+      const orderedPartyIds = Array.from(
+        new Set([appt.buyerId, appt.sellerId])
+      ).sort();
+      for (const partyId of orderedPartyIds) {
+        await tx
+          .select({ id: users.id })
+          .from(users)
+          .where(eq(users.id, partyId))
+          .for('update');
       }
 
       const finalBuyerConfirmedAt = appt.buyerConfirmedPassedAt ?? now;
@@ -501,14 +550,16 @@ export async function completeAppointmentWithHandshakeForSeller(params: {
         })
         .where(eq(listings.id, listing.id));
 
-      await tx
-        .update(users)
-        .set({
-          completedPassesCount: sql`${users.completedPassesCount} + 1`,
-          trustScore: sql`${users.trustScore} + 5`,
-          updatedAt: now,
-        })
-        .where(or(eq(users.id, appt.sellerId), eq(users.id, appt.buyerId)));
+      for (const partyId of orderedPartyIds) {
+        await tx
+          .update(users)
+          .set({
+            completedPassesCount: sql`${users.completedPassesCount} + 1`,
+            trustScore: sql`${users.trustScore} + 5`,
+            updatedAt: now,
+          })
+          .where(eq(users.id, partyId));
+      }
 
       const effectivePriceVnd = Math.max(
         appt.agreedReferencePriceVnd,
@@ -535,7 +586,7 @@ export async function completeAppointmentWithHandshakeForSeller(params: {
       invalidateListingCaches(listing.slug);
       recordTelemetryEvent('appointment.completed', {
         isGiveaway: listing.isGiveaway,
-        method: verification.method,
+        method: verifiedMethod,
       });
       outcomeTag = 'success';
 
@@ -559,3 +610,6 @@ export async function completeAppointmentWithHandshakeForSeller(params: {
     });
   }
 }
+
+export const completeAppointmentWithHandshake =
+  completeAppointmentWithHandshakeForSeller;

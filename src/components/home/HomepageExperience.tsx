@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { ArrowRight, BellPlus, X } from 'lucide-react';
 import type { CampusClusterConfig } from '@/lib/constants/locations';
 import { cn } from '@/lib/utils';
-import type { ListingCardDto } from '@/services/search.service';
+import type { ListingCardDto } from '@/modules/search';
 import { ListingCard } from '@/components/listings/ListingCard';
 import {
   FeaturedBundlesCarousel,

@@ -2,8 +2,9 @@ import React, { Suspense } from 'react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { ArrowRight } from 'lucide-react';
+import { Archive, ArrowRight } from 'lucide-react';
 import { BundleDetailInteractive } from '@/components/bundles/BundleDetailInteractive';
+import { BundleDetailSkeleton } from '@/components/bundles/detail/BundleDetailSkeleton';
 import { LegalNoticeBanner } from '@/components/layout/LegalNoticeBanner';
 import { ListingCard } from '@/components/listings/ListingCard';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -14,6 +15,8 @@ import {
   type CachedPublicBundleDetailDto,
 } from '@/lib/dal/cached-storefront';
 import { HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
+import { buildBundleJsonLd, serializeSafeJsonLd } from '@/lib/seo/json-ld';
+import { getBundleDetailBySlug } from '@/modules/bundles';
 
 export async function generateMetadata({
   params,
@@ -22,8 +25,11 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { slug } = await params;
   const data = await getCachedBundleDetailBySlug(slug);
-  if (!data) {
-    return { title: 'Không tìm thấy Combo chuyển trọ' };
+  if (!data || data.bundle.status !== 'ACTIVE') {
+    return {
+      title: 'Không tìm thấy Combo chuyển trọ',
+      robots: { index: false, follow: false },
+    };
   }
 
   const versionStamp = data.bundle.updatedAtMs;
@@ -116,7 +122,88 @@ async function BundleDetailContent({
   const detail = await getCachedBundleDetailBySlug(slug);
 
   if (!detail) {
-    notFound();
+    // Nhánh đọc xác thực riêng (0 lưu public cache): chỉ cho chính chủ hoặc MODERATOR/ADMIN xem lại Combo đã đóng
+    const viewer = await getOptionalUser();
+    if (!viewer) {
+      notFound();
+    }
+
+    const privateDetail = await getBundleDetailBySlug(slug, undefined, {
+      includeClosed: true,
+    });
+    if (!privateDetail) {
+      notFound();
+    }
+
+    const isOwner = privateDetail.bundle.sellerId === viewer.id;
+    const isStaff = viewer.role === 'ADMIN' || viewer.role === 'MODERATOR';
+    if (!isOwner && !isStaff) {
+      notFound();
+    }
+
+    const privateDto: CachedPublicBundleDetailDto = {
+      bundle: {
+        id: privateDetail.bundle.id,
+        slug: privateDetail.bundle.slug,
+        sellerId: privateDetail.bundle.sellerId,
+        title: privateDetail.bundle.title,
+        description: privateDetail.bundle.description,
+        hanoiDistrict: privateDetail.bundle.hanoiDistrict,
+        landmarkId: privateDetail.bundle.landmarkId,
+        moveOutDeadlineIso: privateDetail.bundle.moveOutDeadline.toISOString(),
+        bundleDiscountNote: privateDetail.bundle.bundleDiscountNote,
+        status: privateDetail.bundle.status,
+        updatedAtMs: privateDetail.bundle.updatedAt.getTime(),
+      },
+      sellerUsername: privateDetail.sellerUsername,
+      sellerFullName: privateDetail.sellerFullName,
+      sellerAvatarUrl: privateDetail.sellerAvatarUrl,
+      sellerIsEduVerified: privateDetail.sellerIsEduVerified,
+      sellerTrustScore: privateDetail.sellerTrustScore,
+      sellerCompletedPasses: privateDetail.sellerCompletedPasses,
+      landmarkName: privateDetail.landmarkName,
+      landmarkShortName: privateDetail.landmarkShortName,
+      landmarkSafeHint: privateDetail.landmarkSafeHint,
+      items: privateDetail.items.map((it) => ({
+        id: it.id,
+        slug: it.slug,
+        title: it.title,
+        priceVnd: it.priceVnd,
+        originalPriceVnd: it.originalPriceVnd,
+        isGiveaway: it.isGiveaway,
+        status: it.status,
+        condition: it.condition,
+        images: it.images,
+        isCrossedOut: it.isCrossedOut,
+      })),
+      totalItemsCount: privateDetail.totalItemsCount,
+      remainingActiveCount: privateDetail.remainingActiveCount,
+      remainingReferencePriceVnd: privateDetail.remainingReferencePriceVnd,
+    };
+
+    const privateInteractiveProps = buildInteractiveProps(privateDto);
+
+    return (
+      <div className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6">
+        <div
+          role="status"
+          className="flex items-center gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-950"
+        >
+          <Archive className="h-4 w-4 shrink-0 text-amber-700" />
+          <span>
+            Combo này đã đóng — Đang ẩn khỏi bảng tin công khai và ảnh chia sẻ OpenGraph. Chỉ bạn
+            hoặc Ban điều hành mới nhìn thấy trang này.
+          </span>
+        </div>
+
+        <BundleDetailInteractive
+          {...privateInteractiveProps}
+          isOwner={isOwner}
+        />
+
+        <LegalNoticeBanner compact />
+      </div>
+    );
   }
 
   const nearbyListings = await getCachedNearbyListingsForBundle(
@@ -126,15 +213,32 @@ async function BundleDetailContent({
     4
   );
 
-  const staticInteractiveProps = buildInteractiveProps(detail);
+  const bundleJsonLd = buildBundleJsonLd({
+    id: detail.bundle.id,
+    slug: detail.bundle.slug,
+    title: detail.bundle.title,
+    description: detail.bundle.description,
+    coverImageUrl:
+      detail.items.find((item) => item.images[0]?.url)?.images[0]?.url ?? null,
+    takeAllPriceVnd: detail.remainingReferencePriceVnd,
+    status: detail.bundle.status,
+    sellerName: detail.sellerFullName,
+    items: detail.items.map((item) => ({
+      id: item.id,
+      title: item.title,
+      priceVnd: item.priceVnd,
+      isGiveaway: item.isGiveaway,
+      isSold: item.status !== 'ACTIVE',
+      imageUrl: item.images[0]?.url ?? null,
+    })),
+  });
 
   return (
     <div className="mx-auto max-w-5xl space-y-8 px-4 py-6 sm:px-6">
-      <Suspense
-        fallback={
-          <BundleDetailInteractive {...staticInteractiveProps} isOwner={false} />
-        }
-      >
+      <script type="application/ld+json">
+        {serializeSafeJsonLd(bundleJsonLd)}
+      </script>
+      <Suspense fallback={<BundleDetailSkeleton />}>
         <BundleOwnerAwareInteractive detail={detail} />
       </Suspense>
 

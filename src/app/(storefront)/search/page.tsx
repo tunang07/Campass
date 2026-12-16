@@ -31,10 +31,7 @@ import {
   type HanoiDistrict,
 } from '@/lib/constants/locations';
 import { getCachedReferenceData } from '@/lib/dal/cached-storefront';
-import {
-  getSearchFacetCounts,
-  searchListings,
-} from '@/services/search.service';
+import { getSearchFacetCounts, searchListings } from '@/modules/search';
 import { Button } from '@/components/ui/button';
 import { ListingCardSkeleton, Skeleton } from '@/components/ui/skeleton';
 

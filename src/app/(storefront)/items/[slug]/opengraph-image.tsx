@@ -5,7 +5,7 @@ import {
   formatReferencePriceVnd,
   stripGiveawayTitlePrefix,
 } from '@/lib/utils';
-import { getListingDetailBySlug } from '@/services/search.service';
+import { getListingDetailBySlug } from '@/modules/search';
 
 export const size = {
   width: 1200,
@@ -16,7 +16,7 @@ export const contentType = 'image/png';
 
 const OG_CACHE_HEADERS = {
   'Cache-Control':
-    'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800',
+    'public, max-age=3600, s-maxage=86400, stale-while-revalidate=3600',
 };
 
 function nfc(text: string): string {

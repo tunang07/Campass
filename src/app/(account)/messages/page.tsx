@@ -1,23 +1,13 @@
 import Link from 'next/link';
-import { and, asc, desc, eq, inArray, or } from 'drizzle-orm';
 import { redirect } from 'next/navigation';
-import { z } from 'zod';
 import { Clock, MessageSquare, PackageOpen, ShieldAlert } from 'lucide-react';
 import type { SafeSpotChoice } from '@/components/appointments/MeetupProposalSheet';
 import {
   RealtimeChatRoom,
   type ChatActiveAppointmentDto,
+  type ChatActivePriceOfferDto,
   type ChatMessageDto,
 } from '@/components/chat/RealtimeChatRoom';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
-import { db } from '@/db';
-import {
-  conversations,
-  hanoiLandmarks,
-  listings,
-  meetupAppointments,
-  users,
-} from '@/db/schema';
 import { evaluateDynamicAgeTier } from '@/lib/age-guard';
 import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
 import { getEnv } from '@/lib/env';
@@ -29,12 +19,13 @@ import {
   stripGiveawayTitlePrefix,
 } from '@/lib/utils';
 import {
-  fetchLatestMessagePerConversation,
-  getOrCreateConversationForBuyer,
-  loadLatestConversationMessagesForPage,
+  ONE_TAP_HANDOVER_MAX_PRICE_VND,
+  recommendMidpointSafeSpots,
+} from '@/modules/appointments';
+import {
+  isSupabaseRealtimeSyncedWithDatabase,
+  loadMessagesWorkspaceForUser,
 } from '@/modules/messaging';
-import { ONE_TAP_HANDOVER_MAX_PRICE_VND } from '@/services/appointment.service';
-import { recommendMidpointSafeSpots } from '@/services/metro-midpoint.service';
 import { Button } from '@/components/ui/button';
 
 function formatConversationTimeVi(date: Date): string {
@@ -81,166 +72,50 @@ export default async function MessagesPage({
     redirect('/login?next=/messages');
   }
 
-  await ensureDatabaseReady();
   const params = await searchParams;
 
   const rawConvParam = params.c ?? params.conversationId;
-  let activeConversationId = z.string().uuid().safeParse(rawConvParam).success
-    ? rawConvParam
-    : undefined;
-  let earlyAccessBlockedMessage: string | null = null;
+  const workspace = await loadMessagesWorkspaceForUser({
+    userId: profile.id,
+    activeConversationId: rawConvParam,
+    listingId: params.listingId,
+  });
 
-  const parsedListingParam = z.string().uuid().safeParse(params.listingId);
-  if (!activeConversationId && parsedListingParam.success) {
-    const opened = await getOrCreateConversationForBuyer(
-      profile.id,
-      parsedListingParam.data,
-      db
-    );
-    if (opened.ok) {
-      activeConversationId = opened.data.conversationId;
-    } else if (opened.code === 'FORBIDDEN') {
-      earlyAccessBlockedMessage = opened.message;
-    }
-  }
+  const {
+    activeConversationId,
+    earlyAccessBlockedMessage,
+    draftListingContext,
+    myConvs,
+    counterpartyRows,
+    latestMessageByConvId,
+    selectedConv,
+    selectedCounterparty,
+    loadedLatestMessages,
+    activeAppointmentRow,
+    allLandmarks,
+    activePriceOffer: loadedActiveOffer,
+  } = workspace;
 
   const hasExplicitSelection = Boolean(
     activeConversationId || params.c || params.conversationId || params.listingId
   );
 
-  const myConvs = await db
-    .select({
-      id: conversations.id,
-      listingId: conversations.listingId,
-      buyerId: conversations.buyerId,
-      sellerId: conversations.sellerId,
-      lastMessageAt: conversations.lastMessageAt,
-      listingTitle: listings.title,
-      listingSlug: listings.slug,
-      listingPrice: listings.priceVnd,
-      listingGiveaway: listings.isGiveaway,
-      listingStatus: listings.status,
-      listingLandmarkId: listings.landmarkId,
-      listingImages: listings.images,
-    })
-    .from(conversations)
-    .innerJoin(listings, eq(conversations.listingId, listings.id))
-    .where(
-      or(
-        eq(conversations.buyerId, profile.id),
-        eq(conversations.sellerId, profile.id)
-      )
-    )
-    .orderBy(desc(conversations.lastMessageAt))
-    .limit(50);
-
-  // Tải tên đối phương và tin nhắn mới nhất mỗi hội thoại bằng DISTINCT ON (tối đa 50 dòng, 0 quét toàn bảng messages)
-  const convIds = myConvs.map((c) => c.id);
-  const counterpartyIds = Array.from(
-    new Set(
-      myConvs.map((c) => (c.buyerId === profile.id ? c.sellerId : c.buyerId))
-    )
-  );
-
-  const [counterpartyRows, latestMessageByConvId] =
-    convIds.length > 0
-      ? await Promise.all([
-          db
-            .select({
-              id: users.id,
-              fullName: users.fullName,
-              username: users.username,
-            })
-            .from(users)
-            .where(inArray(users.id, counterpartyIds))
-            .limit(50),
-          fetchLatestMessagePerConversation(convIds, db),
-        ])
-      : [
-          [],
-          new Map<
-            string,
-            { id: string; senderId: string; content: string; createdAt: Date }
-          >(),
-        ];
-
   const counterpartyById = new Map(counterpartyRows.map((u) => [u.id, u]));
-
-  const selectedConv =
-    myConvs.find((c) => c.id === activeConversationId) ?? myConvs[0] ?? null;
 
   let counterpartyFullName = 'Thành viên CamPass';
   let counterpartyHandle = '';
   let initialMessages: ChatMessageDto[] = [];
   let activeAppointment: ChatActiveAppointmentDto | null = null;
+  let activePriceOffer: ChatActivePriceOfferDto | null = loadedActiveOffer;
   let sellerSpot: SafeSpotChoice | null = null;
   let metroMidpoints: SafeSpotChoice[] = [];
   let involvesMinor1617 = profile.ageTier === 'MINOR_16_17';
 
   if (selectedConv) {
-    const counterpartyId =
-      selectedConv.buyerId === profile.id
-        ? selectedConv.sellerId
-        : selectedConv.buyerId;
-
-    const [cpRows, loadedLatestMessages, apptRows, allLandmarks] =
-      await Promise.all([
-        db
-          .select({
-            fullName: users.fullName,
-            username: users.username,
-            dateOfBirth: users.dateOfBirth,
-            // Chỉ kiểm tra có SĐT hay không — TUYỆT ĐỐI KHÔNG giải mã hay truyền plaintext xuống Client!
-            phoneEncrypted: users.phoneEncrypted,
-          })
-          .from(users)
-          .where(eq(users.id, counterpartyId))
-          .limit(1),
-        // Lấy 150 tin MỚI NHẤT (ORDER BY created_at DESC LIMIT 150 rồi đảo chiều) để chat > 150 tin không bao giờ mất tin mới
-        loadLatestConversationMessagesForPage(selectedConv.id, 150, db),
-        db
-          .select({
-            id: meetupAppointments.id,
-            appointmentCode: meetupAppointments.appointmentCode,
-            status: meetupAppointments.status,
-            agreedReferencePriceVnd: meetupAppointments.agreedReferencePriceVnd,
-            meetupScheduledAt: meetupAppointments.meetupScheduledAt,
-            buyerId: meetupAppointments.buyerId,
-            stakedCamcoinEach: meetupAppointments.stakedCamcoinEach,
-            buyerConfirmedPassedAt: meetupAppointments.buyerConfirmedPassedAt,
-            sellerConfirmedPassedAt: meetupAppointments.sellerConfirmedPassedAt,
-            landmarkName: hanoiLandmarks.name,
-            safeSpotHint: hanoiLandmarks.safeSpotHint,
-          })
-          .from(meetupAppointments)
-          .innerJoin(
-            hanoiLandmarks,
-            eq(meetupAppointments.meetupLandmarkId, hanoiLandmarks.id)
-          )
-          .where(
-            and(
-              eq(meetupAppointments.listingId, selectedConv.listingId),
-              eq(meetupAppointments.buyerId, selectedConv.buyerId),
-              inArray(meetupAppointments.status, [
-                'PENDING_ACCEPT',
-                'CONFIRMED_RESERVED',
-              ])
-            )
-          )
-          .orderBy(desc(meetupAppointments.createdAt))
-          .limit(1),
-        db
-          .select()
-          .from(hanoiLandmarks)
-          .orderBy(asc(hanoiLandmarks.name))
-          .limit(100),
-      ]);
-
-    const cp = cpRows[0];
-    if (cp) {
-      counterpartyFullName = cp.fullName;
-      counterpartyHandle = formatUsernameHandle(cp.username);
-      if (evaluateDynamicAgeTier(cp.dateOfBirth) === 'MINOR_16_17') {
+    if (selectedCounterparty) {
+      counterpartyFullName = selectedCounterparty.fullName;
+      counterpartyHandle = formatUsernameHandle(selectedCounterparty.username);
+      if (selectedCounterparty.isMinor1617) {
         involvesMinor1617 = true;
       }
     }
@@ -289,49 +164,105 @@ export default async function MessagesPage({
       }
     }
 
-    const appt = apptRows[0];
-    if (appt) {
+    if (activeAppointmentRow) {
       const effectivePrice = Math.max(
-        appt.agreedReferencePriceVnd,
+        activeAppointmentRow.agreedReferencePriceVnd,
         selectedConv.listingPrice
       );
       const requiresPinForCompletion =
         involvesMinor1617 ||
         effectivePrice > ONE_TAP_HANDOVER_MAX_PRICE_VND ||
-        Number(appt.stakedCamcoinEach ?? 0) > 0;
+        Number(activeAppointmentRow.stakedCamcoinEach ?? 0) > 0;
 
       activeAppointment = {
-        id: appt.id,
-        appointmentCode: appt.appointmentCode,
-        status: appt.status,
-        meetupScheduledAtIso: appt.meetupScheduledAt.toISOString(),
-        agreedReferencePriceVnd: appt.agreedReferencePriceVnd,
-        landmarkName: appt.landmarkName,
-        safeSpotHint: appt.safeSpotHint,
-        viewerRole: appt.buyerId === profile.id ? 'BUYER' : 'SELLER',
-        hasCounterpartyPhone: Boolean(
-          cp?.phoneEncrypted && cp.phoneEncrypted.trim().length > 0
-        ),
+        id: activeAppointmentRow.id,
+        appointmentCode: activeAppointmentRow.appointmentCode,
+        status: activeAppointmentRow.status,
+        meetupScheduledAtIso:
+          activeAppointmentRow.meetupScheduledAt.toISOString(),
+        agreedReferencePriceVnd: activeAppointmentRow.agreedReferencePriceVnd,
+        landmarkName: activeAppointmentRow.landmarkName,
+        safeSpotHint: activeAppointmentRow.safeSpotHint,
+        viewerRole:
+          activeAppointmentRow.buyerId === profile.id ? 'BUYER' : 'SELLER',
+        hasCounterpartyPhone: Boolean(selectedCounterparty?.hasPhone),
         requiresPinForCompletion,
-        buyerConfirmedAtIso: appt.buyerConfirmedPassedAt
-          ? appt.buyerConfirmedPassedAt.toISOString()
+        buyerConfirmedAtIso: activeAppointmentRow.buyerConfirmedPassedAt
+          ? activeAppointmentRow.buyerConfirmedPassedAt.toISOString()
           : null,
-        sellerConfirmedAtIso: appt.sellerConfirmedPassedAt
-          ? appt.sellerConfirmedPassedAt.toISOString()
+        sellerConfirmedAtIso: activeAppointmentRow.sellerConfirmedPassedAt
+          ? activeAppointmentRow.sellerConfirmedPassedAt.toISOString()
           : null,
       };
     }
 
     initialMessages = loadedLatestMessages;
+  } else if (draftListingContext) {
+    counterpartyFullName = draftListingContext.sellerFullName;
+    counterpartyHandle = formatUsernameHandle(draftListingContext.sellerUsername);
+    if (
+      evaluateDynamicAgeTier(draftListingContext.sellerDateOfBirth) ===
+      'MINOR_16_17'
+    ) {
+      involvesMinor1617 = true;
+    }
+
+    activePriceOffer = loadedActiveOffer;
+    const listingLm = allLandmarks.find(
+      (lm) => lm.id === draftListingContext.landmarkId
+    );
+    if (listingLm) {
+      sellerSpot = {
+        id: listingLm.id,
+        name: listingLm.name,
+        shortName: listingLm.shortName,
+        safeSpotHint: listingLm.safeSpotHint,
+        isMinorSafeSpot: listingLm.isMinorSafeSpot,
+      };
+      if (
+        profile.primaryLandmarkId &&
+        profile.primaryLandmarkId !== listingLm.id
+      ) {
+        const buyerLm = allLandmarks.find(
+          (lm) => lm.id === profile.primaryLandmarkId
+        );
+        if (buyerLm) {
+          const recs = recommendMidpointSafeSpots({
+            pointA: { lat: listingLm.lat, lng: listingLm.lng },
+            pointB: { lat: buyerLm.lat, lng: buyerLm.lng },
+            candidates: allLandmarks,
+            requireMinorSafe: involvesMinor1617,
+            limit: 3,
+          });
+          metroMidpoints = recs
+            .filter(
+              (r) =>
+                r.strategy === 'METRO_CORRIDOR_MIDPOINT' &&
+                r.landmark.id !== listingLm.id
+            )
+            .map((r) => ({
+              id: r.landmark.id,
+              name: r.landmark.name,
+              shortName: r.landmark.shortName,
+              safeSpotHint: r.landmark.safeSpotHint,
+              isMinorSafeSpot: r.landmark.isMinorSafeSpot,
+              distanceLabel: `Cách trung điểm ${r.distanceFromMidpointKm} km`,
+            }));
+        }
+      }
+    }
   }
 
   const env = getEnv();
-  const supabaseRealtimeEnabled = !env.NEXT_PUBLIC_SUPABASE_URL.includes(
-    'campass-demo.supabase.co'
-  );
+  const supabaseRealtimeEnabled = isSupabaseRealtimeSyncedWithDatabase({
+    supabaseUrl: env.NEXT_PUBLIC_SUPABASE_URL,
+    databaseUrl: env.DATABASE_URL,
+  });
 
   const showChatOnMobile = Boolean(
-    hasExplicitSelection && selectedConv && !earlyAccessBlockedMessage
+    hasExplicitSelection &&
+      (selectedConv || draftListingContext) &&
+      !earlyAccessBlockedMessage
   );
 
   return (
@@ -501,11 +432,43 @@ export default async function MessagesPage({
                 coverImageUrl: selectedConv.listingImages[0]?.url ?? null,
               }}
               initialMessages={initialMessages}
+              initialUnreadFromCounterparty={
+                selectedConv.buyerId === profile.id
+                  ? selectedConv.unreadCountBuyer
+                  : selectedConv.unreadCountSeller
+              }
               activeAppointment={activeAppointment}
+              activePriceOffer={activePriceOffer}
               sellerSpot={sellerSpot}
               metroMidpoints={metroMidpoints}
               involvesMinor1617={involvesMinor1617}
               supabaseRealtimeEnabled={supabaseRealtimeEnabled}
+              initialDraft={params.draft ?? ''}
+            />
+          ) : draftListingContext ? (
+            <RealtimeChatRoom
+              conversationId={null}
+              currentUserId={profile.id}
+              counterpartyFullName={counterpartyFullName}
+              counterpartyHandle={counterpartyHandle}
+              viewerIsBuyer
+              listing={{
+                id: draftListingContext.listingId,
+                slug: draftListingContext.slug,
+                title: stripGiveawayTitlePrefix(draftListingContext.title),
+                priceVnd: draftListingContext.priceVnd,
+                isGiveaway: draftListingContext.isGiveaway,
+                status: draftListingContext.status,
+                coverImageUrl: draftListingContext.coverImageUrl,
+              }}
+              initialMessages={[]}
+              initialUnreadFromCounterparty={0}
+              activeAppointment={null}
+              activePriceOffer={activePriceOffer}
+              sellerSpot={sellerSpot}
+              metroMidpoints={metroMidpoints}
+              involvesMinor1617={involvesMinor1617}
+              supabaseRealtimeEnabled={false}
               initialDraft={params.draft ?? ''}
             />
           ) : (

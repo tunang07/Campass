@@ -3,18 +3,29 @@ import 'server-only';
 import { and, asc, desc, eq, gt, inArray, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, extractQueryRows, type AppDatabase } from '@/db';
+import { ensureDatabaseReady } from '@/db/ensure-ready';
 import {
   conversations,
+  hanoiLandmarks,
   listings,
   meetupAppointments,
   messages,
   users,
 } from '@/db/schema';
+import { evaluateDynamicAgeTier } from '@/lib/age-guard';
 import { evaluateGiveawayEarlyAccess } from '@/lib/early-access-guard';
+import {
+  optionalIdempotencyKeySchema,
+  runWithTransactionalIdempotency,
+} from '@/lib/idempotency';
 import { inspectChatMessageSafety } from '@/lib/moderation';
 import { consumeRateLimit } from '@/lib/rate-limit';
 import { recordTelemetryEvent } from '@/lib/telemetry';
-import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/modules/outbox';
+import {
+  getActivePriceOfferForListingBuyer,
+  type ActivePriceOfferSummaryDto,
+} from '@/modules/catalog';
+import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/lib/outbox';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
 export interface PublicChatMessageMetadata {
@@ -60,6 +71,281 @@ export function sanitizePublicMessageMetadata(
 }
 
 const uuidSchema = z.string().uuid();
+const ONE_TAP_HANDOVER_MAX_PRICE_VND = 150_000;
+const CHAT_POLL_MEMORY_WINDOW_MS = 60_000;
+const CHAT_POLL_MEMORY_LIMIT_PER_MINUTE = 90;
+const CHAT_POLL_MEMORY_MAX_BUCKETS = 5_000;
+
+interface MemoryPollBucket {
+  count: number;
+  resetAtMs: number;
+}
+
+const chatPollBuckets = new Map<string, MemoryPollBucket>();
+
+/**
+ * Bộ bảo vệ đọc nhẹ trên RAM cho endpoint Delta Sync (`90 req/phút/user`, 0 ghi bảng `rate_limits`).
+ */
+export function consumeChatPollMemoryRateLimit(
+  userId: string,
+  nowMs: number = Date.now()
+): { allowed: boolean; remaining: number; resetAtMs: number } {
+  if (chatPollBuckets.size >= CHAT_POLL_MEMORY_MAX_BUCKETS) {
+    for (const [k, bucket] of chatPollBuckets) {
+      if (bucket.resetAtMs <= nowMs) {
+        chatPollBuckets.delete(k);
+      }
+    }
+    if (chatPollBuckets.size >= CHAT_POLL_MEMORY_MAX_BUCKETS) {
+      const oldestKey = chatPollBuckets.keys().next().value;
+      if (oldestKey) {
+        chatPollBuckets.delete(oldestKey);
+      }
+    }
+  }
+
+  const existing = chatPollBuckets.get(userId);
+  if (!existing || existing.resetAtMs <= nowMs) {
+    const resetAtMs = nowMs + CHAT_POLL_MEMORY_WINDOW_MS;
+    chatPollBuckets.set(userId, { count: 1, resetAtMs });
+    return {
+      allowed: true,
+      remaining: CHAT_POLL_MEMORY_LIMIT_PER_MINUTE - 1,
+      resetAtMs,
+    };
+  }
+
+  if (existing.count >= CHAT_POLL_MEMORY_LIMIT_PER_MINUTE) {
+    return {
+      allowed: false,
+      remaining: 0,
+      resetAtMs: existing.resetAtMs,
+    };
+  }
+
+  existing.count += 1;
+  return {
+    allowed: true,
+    remaining: CHAT_POLL_MEMORY_LIMIT_PER_MINUTE - existing.count,
+    resetAtMs: existing.resetAtMs,
+  };
+}
+
+export function resetChatPollMemoryRateLimitForTesting(): void {
+  chatPollBuckets.clear();
+}
+
+/**
+ * Chống lỗi Split-Brain trên Oracle ARM / Docker PostgreSQL:
+ * Chỉ bật Supabase Realtime khi `NEXT_PUBLIC_SUPABASE_URL` không phải bản demo VÀ
+ * `DATABASE_URL` thực sự trỏ tới hạ tầng Supabase (`*.supabase.co` hoặc `*.supabase.com`) khớp cùng project ref.
+ */
+export function isSupabaseRealtimeSyncedWithDatabase(params: {
+  supabaseUrl: string;
+  databaseUrl: string;
+}): boolean {
+  const rawSupa = params.supabaseUrl.trim();
+  const rawDb = params.databaseUrl.trim();
+  if (!rawSupa || !rawDb || rawDb.startsWith('pglite://')) {
+    return false;
+  }
+
+  try {
+    const supaParsed = new URL(rawSupa);
+    const supaHost = supaParsed.hostname.toLowerCase();
+    if (
+      supaHost === 'campass-demo.supabase.co' ||
+      (!supaHost.endsWith('.supabase.co') && !supaHost.endsWith('.supabase.com'))
+    ) {
+      return false;
+    }
+
+    const projectRef = supaHost.split('.')[0]?.trim() ?? '';
+    if (!projectRef || projectRef === 'campass-demo') {
+      return false;
+    }
+
+    const dbParsed = new URL(rawDb);
+    const dbHost = dbParsed.hostname.toLowerCase();
+    if (!dbHost.endsWith('.supabase.co') && !dbHost.endsWith('.supabase.com')) {
+      return false;
+    }
+
+    const dbUser = decodeURIComponent(dbParsed.username || '').toLowerCase();
+    const directHostMatch =
+      dbHost === `db.${projectRef}.supabase.co` ||
+      dbHost === `${projectRef}.supabase.co` ||
+      dbHost === `db.${projectRef}.supabase.com` ||
+      dbHost.includes(`.${projectRef}.`);
+    const poolerUserMatch =
+      dbHost.endsWith('.pooler.supabase.com') &&
+      (dbUser === `postgres.${projectRef}` || dbUser.endsWith(`.${projectRef}`));
+
+    return directHostMatch || poolerUserMatch;
+  } catch {
+    return false;
+  }
+}
+
+export interface DraftListingChatContextDto {
+  listingId: string;
+  slug: string;
+  title: string;
+  priceVnd: number;
+  isGiveaway: boolean;
+  status: string;
+  landmarkId: number;
+  coverImageUrl: string | null;
+  sellerId: string;
+  sellerFullName: string;
+  sellerUsername: string;
+  sellerDateOfBirth: string;
+}
+
+export type ResolveListingChatTargetResult =
+  | { kind: 'existing_conversation'; conversationId: string }
+  | { kind: 'draft_listing'; draftListingContext: DraftListingChatContextDto };
+
+/**
+ * Tra cứu CHỈ ĐỌC (`0` lệnh `INSERT`/`UPDATE`) cho luồng `GET /messages?listingId=...`:
+ * - Nếu đã có hội thoại giữa `(listingId, buyerId)`: trả về `conversationId` hiện có.
+ * - Nếu chưa có hội thoại và tin đăng hợp lệ của người bán khác: trả về `draftListingContext` để người mua bấm bắt đầu qua `POST`.
+ */
+export async function resolveConversationOrDraftListingForBuyer(
+  buyerId: string,
+  listingId: string,
+  database: AppDatabase = db,
+  now: Date = new Date()
+): Promise<ActionResult<ResolveListingChatTargetResult>> {
+  const parsedListingId = uuidSchema.safeParse(listingId);
+  if (!parsedListingId.success) {
+    return actionErr('VALIDATION_ERROR', 'Mã tin đăng không hợp lệ.');
+  }
+
+  const existingRows = await database
+    .select({ id: conversations.id })
+    .from(conversations)
+    .where(
+      and(
+        eq(conversations.listingId, parsedListingId.data),
+        eq(conversations.buyerId, buyerId)
+      )
+    )
+    .limit(1);
+
+  if (existingRows[0]) {
+    return actionOk({
+      kind: 'existing_conversation',
+      conversationId: existingRows[0].id,
+    });
+  }
+
+  const [itemRows, buyerRows] = await Promise.all([
+    database
+      .select({
+        item: listings,
+        sellerFullName: users.fullName,
+        sellerUsername: users.username,
+        sellerDateOfBirth: users.dateOfBirth,
+        sellerBanned: users.isBanned,
+        sellerDeletedAt: users.deletedAt,
+      })
+      .from(listings)
+      .innerJoin(users, eq(listings.sellerId, users.id))
+      .where(eq(listings.id, parsedListingId.data))
+      .limit(1),
+    database
+      .select({
+        id: users.id,
+        isEduVerified: users.isEduVerified,
+        trustScore: users.trustScore,
+        completedPassesCount: users.completedPassesCount,
+        noShowFlags: users.noShowFlags,
+        isBanned: users.isBanned,
+        deletedAt: users.deletedAt,
+      })
+      .from(users)
+      .where(eq(users.id, buyerId))
+      .limit(1),
+  ]);
+
+  const found = itemRows[0];
+  if (
+    !found ||
+    found.item.deletedAt ||
+    found.sellerBanned ||
+    found.sellerDeletedAt
+  ) {
+    return actionErr('VALIDATION_ERROR', 'Tin đăng không tồn tại.');
+  }
+
+  const { item } = found;
+  if (
+    item.status !== 'ACTIVE' &&
+    item.status !== 'RESERVED' &&
+    item.status !== 'PASSED'
+  ) {
+    return actionErr(
+      'CONFLICT',
+      'Tin đăng này hiện đang tạm ẩn hoặc chờ kiểm duyệt nên chưa thể mở hội thoại mới.'
+    );
+  }
+
+  if (item.sellerId === buyerId) {
+    return actionErr(
+      'VALIDATION_ERROR',
+      'Đây là tin đăng của bạn — hãy xem tin nhắn từ người hỏi mua trong hộp thư.'
+    );
+  }
+
+  const buyer = buyerRows[0];
+  if (!buyer || buyer.deletedAt || buyer.isBanned) {
+    return actionErr('FORBIDDEN', 'Tài khoản không hợp lệ hoặc đã bị khóa.');
+  }
+
+  const earlyAccess = evaluateGiveawayEarlyAccess({
+    listing: {
+      priceVnd: item.priceVnd,
+      isGiveaway: item.isGiveaway,
+      sellerId: item.sellerId,
+      createdAt: item.createdAt,
+    },
+    viewer: {
+      id: buyer.id,
+      isEduVerified: buyer.isEduVerified,
+      trustScore: buyer.trustScore,
+      completedPassesCount: buyer.completedPassesCount,
+      noShowFlags: buyer.noShowFlags,
+    },
+    now,
+  });
+
+  if (!earlyAccess.allowed) {
+    return actionErr(
+      'FORBIDDEN',
+      earlyAccess.reason ??
+        'Tin tặng 0đ đang trong 15 phút ưu tiên sinh viên đã xác thực .edu.vn.'
+    );
+  }
+
+  return actionOk({
+    kind: 'draft_listing',
+    draftListingContext: {
+      listingId: item.id,
+      slug: item.slug,
+      title: item.title,
+      priceVnd: item.priceVnd,
+      isGiveaway: item.isGiveaway,
+      status: item.status,
+      landmarkId: item.landmarkId,
+      coverImageUrl: item.images[0]?.url ?? null,
+      sellerId: item.sellerId,
+      sellerFullName: found.sellerFullName,
+      sellerUsername: found.sellerUsername,
+      sellerDateOfBirth: found.sellerDateOfBirth,
+    },
+  });
+}
 
 export async function getOrCreateConversationForBuyer(
   buyerId: string,
@@ -189,6 +475,7 @@ export const sendMessageSchema = z.object({
     .enum(['TEXT', 'PRICE_OFFER', 'MEETUP_PROPOSAL'])
     .default('TEXT'),
   offeredPriceVnd: z.number().int().min(0).max(50_000_000).optional(),
+  idempotencyKey: optionalIdempotencyKeySchema,
 });
 
 export type SendChatMessageInput = z.input<typeof sendMessageSchema>;
@@ -302,60 +589,67 @@ export async function sendChatMessageForUser(
   const senderIsBuyer = senderId === conv.buyerId;
   const recipientId = senderIsBuyer ? conv.sellerId : conv.buyerId;
 
-  const msg = await database.transaction(async (tx) => {
-    const inserted = await tx
-      .insert(messages)
-      .values({
-        conversationId: conv.id,
-        senderId,
-        messageType: parsed.data.messageType,
-        content: parsed.data.content,
-        metadata:
-          parsed.data.offeredPriceVnd !== undefined
-            ? { offeredPriceVnd: parsed.data.offeredPriceVnd }
-            : null,
-        createdAt: now,
-      })
-      .returning();
+  return runWithTransactionalIdempotency(
+    database,
+    {
+      scope: 'messaging.send_message',
+      userId: senderId,
+      idempotencyKey: parsed.data.idempotencyKey,
+      now,
+    },
+    async (tx) => {
+      const inserted = await tx
+        .insert(messages)
+        .values({
+          conversationId: conv.id,
+          senderId,
+          messageType: parsed.data.messageType,
+          content: parsed.data.content,
+          metadata:
+            parsed.data.offeredPriceVnd !== undefined
+              ? { offeredPriceVnd: parsed.data.offeredPriceVnd }
+              : null,
+          createdAt: now,
+        })
+        .returning();
 
-    const createdMsg = inserted[0]!;
+      const createdMsg = inserted[0]!;
 
-    await tx
-      .update(conversations)
-      .set({
-        lastMessageAt: now,
-        lastMessagePreview: preview,
-        lastMessageSenderId: senderId,
-        ...(senderIsBuyer
-          ? { unreadCountSeller: sql`${conversations.unreadCountSeller} + 1` }
-          : { unreadCountBuyer: sql`${conversations.unreadCountBuyer} + 1` }),
-      })
-      .where(eq(conversations.id, conv.id));
+      await tx
+        .update(conversations)
+        .set({
+          lastMessageAt: now,
+          lastMessagePreview: preview,
+          lastMessageSenderId: senderId,
+          ...(senderIsBuyer
+            ? { unreadCountSeller: sql`${conversations.unreadCountSeller} + 1` }
+            : { unreadCountBuyer: sql`${conversations.unreadCountBuyer} + 1` }),
+        })
+        .where(eq(conversations.id, conv.id));
 
-    await enqueueOutboxEvent(tx, {
-      topic: OUTBOX_TOPICS.NEW_CHAT_MESSAGE_NOTIFY,
-      aggregateId: createdMsg.id,
-      idempotencyKey: `chat-notify:${createdMsg.id}`,
-      payload: {
-        messageId: createdMsg.id,
-        conversationId: conv.id,
-        listingId: conv.listingId,
-        senderId,
-        recipientId,
-        messagePreview: preview,
-      },
-    });
+      await enqueueOutboxEvent(tx, {
+        topic: OUTBOX_TOPICS.NEW_CHAT_MESSAGE_NOTIFY,
+        aggregateId: createdMsg.id,
+        idempotencyKey: `chat-notify:${createdMsg.id}`,
+        payload: {
+          messageId: createdMsg.id,
+          conversationId: conv.id,
+          listingId: conv.listingId,
+          senderId,
+          recipientId,
+          messagePreview: preview,
+        },
+      });
 
-    return createdMsg;
-  });
-
-  return actionOk({
-    id: msg.id,
-    content: msg.content,
-    messageType: msg.messageType,
-    metadata: sanitizePublicMessageMetadata(msg.metadata),
-    createdAt: msg.createdAt.toISOString(),
-  });
+      return actionOk({
+        id: createdMsg.id,
+        content: createdMsg.content,
+        messageType: createdMsg.messageType,
+        metadata: sanitizePublicMessageMetadata(createdMsg.metadata),
+        createdAt: createdMsg.createdAt.toISOString(),
+      });
+    }
+  );
 }
 
 export interface SyncedChatMessageDto {
@@ -496,6 +790,252 @@ export async function syncConversationMessagesForUser(
       createdAt: m.createdAt.toISOString(),
     }))
   );
+}
+
+export interface ConversationDeltaAppointmentSummaryDto {
+  id: string;
+  appointmentCode: string;
+  status: string;
+  meetupScheduledAtIso: string;
+  agreedReferencePriceVnd: number;
+  landmarkName: string;
+  safeSpotHint: string;
+  viewerRole: 'BUYER' | 'SELLER';
+  hasCounterpartyPhone: boolean;
+  requiresPinForCompletion: boolean;
+  buyerConfirmedAtIso: string | null;
+  sellerConfirmedAtIso: string | null;
+}
+
+export interface ConversationDeltaResponseDto {
+  messages: SyncedChatMessageDto[];
+  activeAppointment: ConversationDeltaAppointmentSummaryDto | null;
+  activePriceOffer: ActivePriceOfferSummaryDto | null;
+}
+
+export type ConversationDeltaQueryResult =
+  | { ok: true; data: ConversationDeltaResponseDto }
+  | {
+      ok: false;
+      status: 400 | 403 | 404;
+      code: 'VALIDATION_ERROR' | 'FORBIDDEN' | 'NOT_FOUND';
+      message: string;
+    };
+
+const queryConversationDeltaSchema = z.object({
+  conversationId: z.string().uuid('Mã hội thoại không hợp lệ'),
+  afterCreatedAt: z.string().max(64).optional(),
+  afterId: z.string().uuid().optional(),
+});
+
+/**
+ * Truy vấn Delta Sync siêu nhẹ (`LIMIT 50`, chống IDOR chặt chẽ, kèm tóm tắt lịch hẹn mới nhất của hội thoại).
+ */
+export async function queryConversationDeltaForUser(
+  viewerUserId: string,
+  rawParams: {
+    conversationId: string;
+    afterCreatedAt?: string;
+    afterId?: string;
+  },
+  database: AppDatabase = db
+): Promise<ConversationDeltaQueryResult> {
+  const parsed = queryConversationDeltaSchema.safeParse(rawParams);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'VALIDATION_ERROR',
+      message: 'Tham số đồng bộ hội thoại không hợp lệ.',
+    };
+  }
+
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+
+  const { conversationId, afterCreatedAt, afterId } = parsed.data;
+  const convRows = await database
+    .select({
+      id: conversations.id,
+      listingId: conversations.listingId,
+      buyerId: conversations.buyerId,
+      sellerId: conversations.sellerId,
+      listingPrice: listings.priceVnd,
+    })
+    .from(conversations)
+    .innerJoin(listings, eq(conversations.listingId, listings.id))
+    .where(eq(conversations.id, conversationId))
+    .limit(1);
+
+  const conv = convRows[0];
+  if (!conv) {
+    return {
+      ok: false,
+      status: 404,
+      code: 'NOT_FOUND',
+      message: 'Cuộc hội thoại không tồn tại.',
+    };
+  }
+
+  if (conv.buyerId !== viewerUserId && conv.sellerId !== viewerUserId) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'FORBIDDEN',
+      message: 'Bạn không có quyền truy cập cuộc hội thoại này.',
+    };
+  }
+
+  let messageRows: Array<typeof messages.$inferSelect>;
+  if (afterCreatedAt) {
+    const parsedAfterDate = new Date(afterCreatedAt);
+    if (Number.isNaN(parsedAfterDate.getTime())) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'VALIDATION_ERROR',
+        message: 'Mốc thời gian afterCreatedAt không hợp lệ.',
+      };
+    }
+    const afterIsoCanonical = parsedAfterDate.toISOString();
+    const deltaWhere = afterId
+      ? and(
+          eq(messages.conversationId, conversationId),
+          or(
+            sql`${messages.createdAt} > ${afterIsoCanonical}::timestamptz`,
+            and(
+              sql`${messages.createdAt} = ${afterIsoCanonical}::timestamptz`,
+              sql`${messages.id} > ${afterId}::uuid`
+            )
+          )
+        )
+      : and(
+          eq(messages.conversationId, conversationId),
+          sql`${messages.createdAt} > ${afterIsoCanonical}::timestamptz`
+        );
+
+    messageRows = await database
+      .select()
+      .from(messages)
+      .where(deltaWhere)
+      .orderBy(asc(messages.createdAt), asc(messages.id))
+      .limit(50);
+  } else {
+    const newest = await database
+      .select()
+      .from(messages)
+      .where(eq(messages.conversationId, conversationId))
+      .orderBy(desc(messages.createdAt), desc(messages.id))
+      .limit(50);
+    messageRows = newest.reverse();
+  }
+
+  const apptRows = await database
+    .select({
+      id: meetupAppointments.id,
+      appointmentCode: meetupAppointments.appointmentCode,
+      status: meetupAppointments.status,
+      agreedReferencePriceVnd: meetupAppointments.agreedReferencePriceVnd,
+      meetupScheduledAt: meetupAppointments.meetupScheduledAt,
+      buyerId: meetupAppointments.buyerId,
+      stakedCamcoinEach: meetupAppointments.stakedCamcoinEach,
+      buyerConfirmedPassedAt: meetupAppointments.buyerConfirmedPassedAt,
+      sellerConfirmedPassedAt: meetupAppointments.sellerConfirmedPassedAt,
+      landmarkName: hanoiLandmarks.name,
+      safeSpotHint: hanoiLandmarks.safeSpotHint,
+    })
+    .from(meetupAppointments)
+    .innerJoin(
+      hanoiLandmarks,
+      eq(meetupAppointments.meetupLandmarkId, hanoiLandmarks.id)
+    )
+    .where(
+      and(
+        eq(meetupAppointments.listingId, conv.listingId),
+        eq(meetupAppointments.buyerId, conv.buyerId),
+        inArray(meetupAppointments.status, [
+          'PENDING_ACCEPT',
+          'CONFIRMED_RESERVED',
+        ])
+      )
+    )
+    .orderBy(desc(meetupAppointments.createdAt))
+    .limit(1);
+
+  let activeAppointment: ConversationDeltaAppointmentSummaryDto | null = null;
+  const appt = apptRows[0];
+  if (appt) {
+    const participantRows = await database
+      .select({
+        id: users.id,
+        dateOfBirth: users.dateOfBirth,
+        phoneEncrypted: users.phoneEncrypted,
+      })
+      .from(users)
+      .where(inArray(users.id, [conv.buyerId, conv.sellerId]))
+      .limit(2);
+
+    const counterpartyId =
+      viewerUserId === conv.buyerId ? conv.sellerId : conv.buyerId;
+    const counterpartyRow = participantRows.find(
+      (p) => p.id === counterpartyId
+    );
+    const involvesMinor = participantRows.some(
+      (p) => evaluateDynamicAgeTier(p.dateOfBirth) === 'MINOR_16_17'
+    );
+    const effectivePrice = Math.max(
+      appt.agreedReferencePriceVnd,
+      conv.listingPrice
+    );
+    const requiresPinForCompletion =
+      involvesMinor ||
+      effectivePrice > ONE_TAP_HANDOVER_MAX_PRICE_VND ||
+      Number(appt.stakedCamcoinEach ?? 0) > 0;
+
+    activeAppointment = {
+      id: appt.id,
+      appointmentCode: appt.appointmentCode,
+      status: appt.status,
+      meetupScheduledAtIso: appt.meetupScheduledAt.toISOString(),
+      agreedReferencePriceVnd: appt.agreedReferencePriceVnd,
+      landmarkName: appt.landmarkName,
+      safeSpotHint: appt.safeSpotHint,
+      viewerRole: appt.buyerId === viewerUserId ? 'BUYER' : 'SELLER',
+      hasCounterpartyPhone: Boolean(
+        counterpartyRow?.phoneEncrypted &&
+          counterpartyRow.phoneEncrypted.trim().length > 0
+      ),
+      requiresPinForCompletion,
+      buyerConfirmedAtIso: appt.buyerConfirmedPassedAt
+        ? appt.buyerConfirmedPassedAt.toISOString()
+        : null,
+      sellerConfirmedAtIso: appt.sellerConfirmedPassedAt
+        ? appt.sellerConfirmedPassedAt.toISOString()
+        : null,
+    };
+  }
+
+  const activePriceOffer = await getActivePriceOfferForListingBuyer(database, {
+    listingId: conv.listingId,
+    buyerId: conv.buyerId,
+  });
+
+  return {
+    ok: true,
+    data: {
+      messages: messageRows.map((m) => ({
+        id: m.id,
+        senderId: m.senderId,
+        messageType: m.messageType,
+        content: m.content,
+        metadata: sanitizePublicMessageMetadata(m.metadata),
+        createdAt: m.createdAt.toISOString(),
+      })),
+      activeAppointment,
+      activePriceOffer,
+    },
+  };
 }
 
 /**
@@ -773,4 +1313,336 @@ export async function markConversationRead(
       unreadCountSeller: row.unreadCountSeller,
     });
   });
+}
+
+export const markConversationReadForUser = markConversationRead;
+
+export interface HeaderUnreadCandidateDto {
+  conversationId: string;
+  lastIncomingAtIso: string;
+}
+
+export interface HeaderUnreadChatSnapshotDto {
+  unreadConversationsCount: number;
+  unreadMessagesCount: number;
+  candidates: HeaderUnreadCandidateDto[];
+}
+
+/**
+ * Gộp truy vấn đếm hội thoại chưa đọc và danh sách ứng viên chấm đỏ trên Header
+ * về đúng 1 câu SQL có Index duy nhất trên bảng `conversations` (`buyer_id` / `seller_id`).
+ */
+export async function getHeaderUnreadChatSnapshotForUser(
+  userId: string,
+  database: AppDatabase = db
+): Promise<HeaderUnreadChatSnapshotDto> {
+  const parsedUserId = uuidSchema.safeParse(userId);
+  if (!parsedUserId.success) {
+    return {
+      unreadConversationsCount: 0,
+      unreadMessagesCount: 0,
+      candidates: [],
+    };
+  }
+
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+
+  const rows = extractQueryRows<{
+    id: string;
+    last_message_at: Date | string;
+    unread_messages: number;
+    total_unread_conversations: number;
+    total_unread_messages: number;
+  }>(
+    await database.execute(sql`
+      WITH unread_convs AS (
+        SELECT
+          id,
+          last_message_at,
+          unread_count_buyer AS unread_messages
+        FROM public.conversations
+        WHERE buyer_id = ${parsedUserId.data}::uuid
+          AND unread_count_buyer > 0
+        UNION ALL
+        SELECT
+          id,
+          last_message_at,
+          unread_count_seller AS unread_messages
+        FROM public.conversations
+        WHERE seller_id = ${parsedUserId.data}::uuid
+          AND unread_count_seller > 0
+      )
+      SELECT
+        id,
+        last_message_at,
+        unread_messages,
+        COUNT(*) OVER()::int AS total_unread_conversations,
+        COALESCE(SUM(unread_messages) OVER(), 0)::int AS total_unread_messages
+      FROM unread_convs
+      ORDER BY last_message_at DESC
+      LIMIT 40
+    `)
+  );
+
+  if (rows.length === 0) {
+    return {
+      unreadConversationsCount: 0,
+      unreadMessagesCount: 0,
+      candidates: [],
+    };
+  }
+
+  const first = rows[0]!;
+  return {
+    unreadConversationsCount: Number(first.total_unread_conversations ?? 0),
+    unreadMessagesCount: Number(first.total_unread_messages ?? 0),
+    candidates: rows.map((row) => ({
+      conversationId: row.id,
+      lastIncomingAtIso: (
+        row.last_message_at instanceof Date
+          ? row.last_message_at
+          : new Date(row.last_message_at)
+      ).toISOString(),
+    })),
+  };
+}
+
+export async function loadMessagesWorkspaceForUser(
+  params: {
+    userId: string;
+    activeConversationId?: string;
+    listingId?: string;
+  },
+  database: AppDatabase = db
+) {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+
+  let activeConversationId = z
+    .string()
+    .uuid()
+    .safeParse(params.activeConversationId).success
+    ? params.activeConversationId
+    : undefined;
+  let earlyAccessBlockedMessage: string | null = null;
+  let draftListingContext: DraftListingChatContextDto | null = null;
+
+  const parsedListingParam = z.string().uuid().safeParse(params.listingId);
+  if (!activeConversationId && parsedListingParam.success) {
+    const resolved = await resolveConversationOrDraftListingForBuyer(
+      params.userId,
+      parsedListingParam.data,
+      database
+    );
+    if (resolved.ok) {
+      if (resolved.data.kind === 'existing_conversation') {
+        activeConversationId = resolved.data.conversationId;
+      } else {
+        draftListingContext = resolved.data.draftListingContext;
+      }
+    } else if (resolved.code === 'FORBIDDEN') {
+      earlyAccessBlockedMessage = resolved.message;
+    }
+  }
+
+  const myConvs = await database
+    .select({
+      id: conversations.id,
+      listingId: conversations.listingId,
+      buyerId: conversations.buyerId,
+      sellerId: conversations.sellerId,
+      lastMessageAt: conversations.lastMessageAt,
+      unreadCountBuyer: conversations.unreadCountBuyer,
+      unreadCountSeller: conversations.unreadCountSeller,
+      listingTitle: listings.title,
+      listingSlug: listings.slug,
+      listingPrice: listings.priceVnd,
+      listingGiveaway: listings.isGiveaway,
+      listingStatus: listings.status,
+      listingLandmarkId: listings.landmarkId,
+      listingImages: listings.images,
+    })
+    .from(conversations)
+    .innerJoin(listings, eq(conversations.listingId, listings.id))
+    .where(
+      or(
+        eq(conversations.buyerId, params.userId),
+        eq(conversations.sellerId, params.userId)
+      )
+    )
+    .orderBy(desc(conversations.lastMessageAt))
+    .limit(50);
+
+  const convIds = myConvs.map((c) => c.id);
+  const counterpartyIds = Array.from(
+    new Set(
+      myConvs.map((c) => (c.buyerId === params.userId ? c.sellerId : c.buyerId))
+    )
+  );
+
+  const [counterpartyRows, latestMessageByConvId] =
+    convIds.length > 0
+      ? await Promise.all([
+          database
+            .select({
+              id: users.id,
+              fullName: users.fullName,
+              username: users.username,
+            })
+            .from(users)
+            .where(inArray(users.id, counterpartyIds))
+            .limit(50),
+          fetchLatestMessagePerConversation(convIds, database),
+        ])
+      : [
+          [],
+          new Map<
+            string,
+            { id: string; senderId: string; content: string; createdAt: Date }
+          >(),
+        ];
+
+  const selectedConv = draftListingContext
+    ? null
+    : (myConvs.find((c) => c.id === activeConversationId) ?? myConvs[0] ?? null);
+
+  if (selectedConv) {
+    const counterpartyId =
+      selectedConv.buyerId === params.userId
+        ? selectedConv.sellerId
+        : selectedConv.buyerId;
+
+    const [
+      cpRows,
+      loadedLatestMessages,
+      apptRows,
+      allLandmarks,
+      activePriceOffer,
+    ] = await Promise.all([
+      database
+        .select({
+          fullName: users.fullName,
+          username: users.username,
+          dateOfBirth: users.dateOfBirth,
+          phoneEncrypted: users.phoneEncrypted,
+        })
+        .from(users)
+        .where(eq(users.id, counterpartyId))
+        .limit(1),
+      loadLatestConversationMessagesForPage(selectedConv.id, 150, database),
+      database
+        .select({
+          id: meetupAppointments.id,
+          appointmentCode: meetupAppointments.appointmentCode,
+          status: meetupAppointments.status,
+          agreedReferencePriceVnd: meetupAppointments.agreedReferencePriceVnd,
+          meetupScheduledAt: meetupAppointments.meetupScheduledAt,
+          buyerId: meetupAppointments.buyerId,
+          stakedCamcoinEach: meetupAppointments.stakedCamcoinEach,
+          buyerConfirmedPassedAt: meetupAppointments.buyerConfirmedPassedAt,
+          sellerConfirmedPassedAt: meetupAppointments.sellerConfirmedPassedAt,
+          landmarkName: hanoiLandmarks.name,
+          safeSpotHint: hanoiLandmarks.safeSpotHint,
+        })
+        .from(meetupAppointments)
+        .innerJoin(
+          hanoiLandmarks,
+          eq(meetupAppointments.meetupLandmarkId, hanoiLandmarks.id)
+        )
+        .where(
+          and(
+            eq(meetupAppointments.listingId, selectedConv.listingId),
+            eq(meetupAppointments.buyerId, selectedConv.buyerId),
+            inArray(meetupAppointments.status, [
+              'PENDING_ACCEPT',
+              'CONFIRMED_RESERVED',
+            ])
+          )
+        )
+        .orderBy(desc(meetupAppointments.createdAt))
+        .limit(1),
+      database
+        .select()
+        .from(hanoiLandmarks)
+        .orderBy(asc(hanoiLandmarks.name))
+        .limit(100),
+      getActivePriceOfferForListingBuyer(database, {
+        listingId: selectedConv.listingId,
+        buyerId: selectedConv.buyerId,
+      }),
+    ]);
+
+    const cp = cpRows[0] ?? null;
+
+    return {
+      activeConversationId,
+      earlyAccessBlockedMessage,
+      draftListingContext,
+      myConvs,
+      counterpartyRows,
+      latestMessageByConvId,
+      selectedConv,
+      selectedCounterparty: cp
+        ? {
+            fullName: cp.fullName,
+            username: cp.username,
+            isMinor1617: evaluateDynamicAgeTier(cp.dateOfBirth) === 'MINOR_16_17',
+            hasPhone: Boolean(
+              cp.phoneEncrypted && cp.phoneEncrypted.trim().length > 0
+            ),
+          }
+        : null,
+      loadedLatestMessages,
+      activeAppointmentRow: apptRows[0] ?? null,
+      allLandmarks,
+      activePriceOffer,
+    };
+  }
+
+  if (draftListingContext) {
+    const [allLandmarks, activePriceOffer] = await Promise.all([
+      database
+        .select()
+        .from(hanoiLandmarks)
+        .orderBy(asc(hanoiLandmarks.name))
+        .limit(100),
+      getActivePriceOfferForListingBuyer(database, {
+        listingId: draftListingContext.listingId,
+        buyerId: params.userId,
+      }),
+    ]);
+
+    return {
+      activeConversationId,
+      earlyAccessBlockedMessage,
+      draftListingContext,
+      myConvs,
+      counterpartyRows,
+      latestMessageByConvId,
+      selectedConv: null,
+      selectedCounterparty: null,
+      loadedLatestMessages: [],
+      activeAppointmentRow: null,
+      allLandmarks,
+      activePriceOffer,
+    };
+  }
+
+  return {
+    activeConversationId,
+    earlyAccessBlockedMessage,
+    draftListingContext: null,
+    myConvs,
+    counterpartyRows,
+    latestMessageByConvId,
+    selectedConv: null,
+    selectedCounterparty: null,
+    loadedLatestMessages: [],
+    activeAppointmentRow: null,
+    allLandmarks: [],
+    activePriceOffer: null,
+  };
 }

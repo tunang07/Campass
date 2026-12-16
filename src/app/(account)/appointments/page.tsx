@@ -1,5 +1,4 @@
 import Link from 'next/link';
-import { asc, eq } from 'drizzle-orm';
 import { redirect } from 'next/navigation';
 import { z } from 'zod';
 import { Calendar, CalendarCheck, ExternalLink, MapPin } from 'lucide-react';
@@ -7,17 +6,18 @@ import {
   CreateAppointmentCard,
   type SuggestedSpotOption,
 } from '@/components/appointments/CreateAppointmentCard';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
-import { db } from '@/db';
-import { hanoiLandmarks, listings, users } from '@/db/schema';
-import { evaluateDynamicAgeTier } from '@/lib/age-guard';
 import {
   getAuthenticatedIdentity,
   getCurrentUserProfile,
 } from '@/lib/auth/session';
+import { listAllHanoiLandmarks } from '@/lib/dal/reference-data';
+import { formatVnDateTime } from '@/lib/datetime-vn';
 import { formatReferencePriceVnd } from '@/lib/utils';
-import { listAppointmentsForUser } from '@/services/appointment.service';
-import { recommendMidpointSafeSpots } from '@/services/metro-midpoint.service';
+import {
+  getAppointmentTargetListingForCreation,
+  listAppointmentsForUser,
+  recommendMidpointSafeSpots,
+} from '@/modules/appointments';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -37,12 +37,11 @@ export default async function AppointmentsPage({
     redirect('/onboarding');
   }
 
-  await ensureDatabaseReady();
   const params = await searchParams;
 
   const [myAppointments, allLandmarks] = await Promise.all([
-    listAppointmentsForUser(profile.id, db),
-    db.select().from(hanoiLandmarks).orderBy(asc(hanoiLandmarks.name)).limit(100),
+    listAppointmentsForUser(profile.id),
+    listAllHanoiLandmarks(),
   ]);
 
   let targetListing: {
@@ -58,25 +57,11 @@ export default async function AppointmentsPage({
 
   const parsedNewListingId = z.string().uuid().safeParse(params.newListing);
   if (parsedNewListingId.success) {
-    const rows = await db
-      .select({
-        id: listings.id,
-        title: listings.title,
-        priceVnd: listings.priceVnd,
-        isGiveaway: listings.isGiveaway,
-        landmarkId: listings.landmarkId,
-        sellerId: listings.sellerId,
-        sellerDob: users.dateOfBirth,
-      })
-      .from(listings)
-      .innerJoin(users, eq(listings.sellerId, users.id))
-      .where(eq(listings.id, parsedNewListingId.data))
-      .limit(1);
-
-    const found = rows[0];
+    const found = await getAppointmentTargetListingForCreation(
+      parsedNewListingId.data
+    );
     if (found && found.sellerId !== profile.id) {
-      sellerIsMinor1617 =
-        evaluateDynamicAgeTier(found.sellerDob) === 'MINOR_16_17';
+      sellerIsMinor1617 = found.sellerIsMinor1617;
 
       // Không bao giờ truyền sellerDateOfBirth xuống Client Component (chống lộ PII ngày sinh người bán)
       targetListing = {
@@ -209,12 +194,8 @@ export default async function AppointmentsPage({
                       <MapPin className="h-3.5 w-3.5 text-emerald-600" />
                       {appt.landmarkName}
                     </span>
-                    <span>
-                      •{' '}
-                      {new Date(appt.meetupScheduledAt).toLocaleString('vi-VN', {
-                        dateStyle: 'short',
-                        timeStyle: 'short',
-                      })}
+                    <span className="tabular-nums">
+                      • {formatVnDateTime(appt.meetupScheduledAt)}
                     </span>
                     <span className="font-semibold text-[#047857] tabular-nums">
                       • {formatReferencePriceVnd(appt.agreedReferencePriceVnd)}

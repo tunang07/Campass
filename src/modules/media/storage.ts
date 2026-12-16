@@ -7,13 +7,17 @@ import {
   putObjectToOciS3,
   type OciS3Config,
 } from '@/lib/oci/s3-sigv4';
-import { deleteImageKitFiles } from '@/services/imagekit.service';
+import {
+  getPairedCardVariantStorageKey,
+  toDualVariantFullStorageKey,
+} from '@/modules/media/webp-thumbnail';
 
 export interface MediaStorageUploadInput {
   buffer: Uint8Array;
   storageKey: string;
   assetId: string;
   ownerId: string;
+  cardVariantBuffer?: Uint8Array | null;
 }
 
 export interface MediaStorageUploadResult {
@@ -33,6 +37,7 @@ export interface MediaStorageAdapter {
 }
 
 const deletedStorageKeyAuditLog: string[] = [];
+const deletedImageKitFileAuditLog: string[] = [];
 
 export function getDeletedMediaStorageKeysForTesting(): readonly string[] {
   return deletedStorageKeyAuditLog;
@@ -42,11 +47,74 @@ export function clearDeletedMediaStorageKeysForTesting(): void {
   deletedStorageKeyAuditLog.length = 0;
 }
 
+export function getDeletedImageKitFileIdsForTesting(): readonly string[] {
+  return deletedImageKitFileAuditLog;
+}
+
+export function clearDeletedImageKitAuditForTesting(): void {
+  deletedImageKitFileAuditLog.length = 0;
+}
+
+/**
+ * Xóa sạch ảnh gốc trên ImageKit khi người dùng xóa bài, hủy nháp, xóa tài khoản hoặc Admin gỡ bài.
+ */
+export async function deleteImageKitFiles(fileIds: string[]): Promise<{
+  deletedCount: number;
+  mode: 'local_stub' | 'imagekit_live';
+}> {
+  const uniqueIds = Array.from(
+    new Set(fileIds.map((id) => id.trim()).filter((id) => id.length > 0))
+  );
+
+  if (uniqueIds.length === 0) {
+    return { deletedCount: 0, mode: 'local_stub' };
+  }
+
+  const env = getEnv();
+  deletedImageKitFileAuditLog.push(...uniqueIds);
+
+  if (
+    env.IMAGEKIT_PRIVATE_KEY === 'private_local_dev_key' ||
+    env.IMAGEKIT_PRIVATE_KEY === 'private_example_key'
+  ) {
+    return { deletedCount: uniqueIds.length, mode: 'local_stub' };
+  }
+
+  const remoteFileIds = uniqueIds.filter((id) => !id.startsWith('seed_demo_'));
+  if (remoteFileIds.length === 0) {
+    return { deletedCount: uniqueIds.length, mode: 'local_stub' };
+  }
+
+  const response = await fetch(
+    'https://api.imagekit.io/v1/files/batch/deleteByFileIds',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: buildImageKitBasicAuthHeader(env.IMAGEKIT_PRIVATE_KEY),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ fileIds: remoteFileIds }),
+      signal: AbortSignal.timeout(3500),
+    }
+  );
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(
+      `[ImageKit Cleanup Failed] HTTP ${response.status}: ${errText}`
+    );
+  }
+
+  return { deletedCount: uniqueIds.length, mode: 'imagekit_live' };
+}
+
 export function buildUserMediaStorageKey(
   ownerId: string,
-  assetId: string
+  assetId: string,
+  options?: { dualVariant?: boolean }
 ): string {
-  return `users/${ownerId}/${assetId}.webp`;
+  const suffix = options?.dualVariant ? '-dv.webp' : '.webp';
+  return `users/${ownerId}/${assetId}${suffix}`;
 }
 
 export function isOciObjectStorageEnabled(): boolean {
@@ -122,8 +190,15 @@ async function resolveImageKitFileIdsByStorageKeys(
       }
     );
 
-    if (!response.ok) {
+    if (response.status === 404) {
       continue;
+    }
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(
+        `[ImageKit Lookup Failed] HTTP ${response.status} for "${normalized}": ${errText}`
+      );
     }
 
     const items = (await response.json()) as Array<{
@@ -154,21 +229,52 @@ export function createOciObjectStorageAdapter(options?: {
       const publicCdnUrl =
         options?.publicCdnUrl ?? env.NEXT_PUBLIC_OCI_MEDIA_CDN_URL;
 
+      const hasCardVariant = Boolean(
+        input.cardVariantBuffer && input.cardVariantBuffer.byteLength > 0
+      );
+      const effectiveFullKey = hasCardVariant
+        ? toDualVariantFullStorageKey(input.storageKey)
+        : input.storageKey;
+      const pairedCardKey = hasCardVariant
+        ? getPairedCardVariantStorageKey(effectiveFullKey)
+        : null;
+
       // Lưu ảnh WebP sạch EXIF với Cache-Control 1 năm (immutable) để Cloudflare CDN
       // cache 99%+ lượt xem, bảo vệ quota 50.000 API requests/tháng của OCI Object Storage Free.
-      await putObjectToOciS3({
-        config,
-        objectKey: input.storageKey,
-        body: input.buffer,
-        contentType: 'image/webp',
-        cacheControl: 'public, max-age=31536000, immutable',
-        fetchImpl: options?.fetchImpl,
-      });
+      if (hasCardVariant && pairedCardKey && input.cardVariantBuffer) {
+        await Promise.all([
+          putObjectToOciS3({
+            config,
+            objectKey: effectiveFullKey,
+            body: input.buffer,
+            contentType: 'image/webp',
+            cacheControl: 'public, max-age=31536000, immutable',
+            fetchImpl: options?.fetchImpl,
+          }),
+          putObjectToOciS3({
+            config,
+            objectKey: pairedCardKey,
+            body: input.cardVariantBuffer,
+            contentType: 'image/webp',
+            cacheControl: 'public, max-age=31536000, immutable',
+            fetchImpl: options?.fetchImpl,
+          }),
+        ]);
+      } else {
+        await putObjectToOciS3({
+          config,
+          objectKey: effectiveFullKey,
+          body: input.buffer,
+          contentType: 'image/webp',
+          cacheControl: 'public, max-age=31536000, immutable',
+          fetchImpl: options?.fetchImpl,
+        });
+      }
 
       return {
         provider: 'oci_s3',
-        url: buildOciPublicMediaUrl(publicCdnUrl, input.storageKey),
-        storageKey: input.storageKey,
+        url: buildOciPublicMediaUrl(publicCdnUrl, effectiveFullKey),
+        storageKey: effectiveFullKey,
       };
     },
 
@@ -186,13 +292,33 @@ export function createOciObjectStorageAdapter(options?: {
       let deletedCount = 0;
 
       for (const key of uniqueKeys) {
-        const res = await deleteObjectFromOciS3({
-          config,
-          objectKey: key,
-          fetchImpl: options?.fetchImpl,
-        });
-        if (res.deleted) {
-          deletedCount += 1;
+        const pairedCardKey = getPairedCardVariantStorageKey(key);
+        if (pairedCardKey) {
+          // Xóa đồng bộ cả ảnh gốc `-dv.webp` lẫn biến thể thẻ `-dv.card.webp` (404 được coi là đã xóa sạch)
+          const [fullRes] = await Promise.all([
+            deleteObjectFromOciS3({
+              config,
+              objectKey: key,
+              fetchImpl: options?.fetchImpl,
+            }),
+            deleteObjectFromOciS3({
+              config,
+              objectKey: pairedCardKey,
+              fetchImpl: options?.fetchImpl,
+            }),
+          ]);
+          if (fullRes.deleted) {
+            deletedCount += 1;
+          }
+        } else {
+          const res = await deleteObjectFromOciS3({
+            config,
+            objectKey: key,
+            fetchImpl: options?.fetchImpl,
+          });
+          if (res.deleted) {
+            deletedCount += 1;
+          }
         }
       }
 

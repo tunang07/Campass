@@ -6,13 +6,15 @@ import { z } from 'zod';
 import { db } from '@/db';
 import { updateStorefrontCacheTags } from '@/lib/cache';
 import { resolveListingCacheTarget } from '@/lib/dal/cache-targets';
+import { optionalIdempotencyKeySchema } from '@/lib/idempotency';
 import { executeAuthenticatedAction } from '@/lib/security/action-gateway';
-import { boostListingWithCamCoin } from '@/services/camcoin.service';
+import { boostListingWithCamCoin } from '@/modules/camcoin';
 import type { ActionResult } from '@/types/actions';
 
 const boostListingInputSchema = z.object({
   listingId: z.string().uuid('Mã tin đăng không hợp lệ'),
   clientIdempotencyKey: z.string().trim().min(6).max(128).optional(),
+  idempotencyKey: optionalIdempotencyKeySchema,
 });
 
 export async function boostMyListingAction(
@@ -29,12 +31,22 @@ export async function boostMyListingAction(
     {
       actionName: 'camcoin.boost_listing',
       rateLimit: { limit: 20, windowSeconds: 3600 },
-      extractIdempotencyKey: (parsed) => parsed.clientIdempotencyKey,
+      extractIdempotencyKey: (parsed) =>
+        parsed.idempotencyKey ?? parsed.clientIdempotencyKey,
     },
     boostListingInputSchema,
-    { listingId, clientIdempotencyKey },
+    {
+      listingId,
+      clientIdempotencyKey,
+      idempotencyKey:
+        clientIdempotencyKey && clientIdempotencyKey.trim().length >= 8
+          ? clientIdempotencyKey
+          : undefined,
+    },
     async ({ user, idempotencyKey, input }) => {
       const idemKey =
+        input.idempotencyKey ??
+        input.clientIdempotencyKey ??
         idempotencyKey ??
         `boost:${user.id}:${input.listingId}:${crypto.randomUUID()}`;
 

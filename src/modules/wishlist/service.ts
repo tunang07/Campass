@@ -1,9 +1,18 @@
 import 'server-only';
 
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type AppDatabase } from '@/db';
-import { favorites, listings, listingWishlists } from '@/db/schema';
+import { ensureDatabaseReady } from '@/db/ensure-ready';
+import {
+  categories,
+  favorites,
+  hanoiLandmarks,
+  listings,
+  listingWishlists,
+  users,
+} from '@/db/schema';
+import type { ListingCardDto } from '@/modules/search';
 import { HANOI_DISTRICTS } from '@/lib/constants/hanoi';
 import { recordTelemetryEvent } from '@/lib/telemetry';
 import {
@@ -276,4 +285,91 @@ export async function huntSemesterTextbooksForUser(
     database,
   });
   return actionOk(result);
+}
+
+export async function listFavoriteListingIdsForUser(
+  userId: string,
+  database: AppDatabase = db
+): Promise<string[]> {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+  const rows = await database
+    .select({ listingId: favorites.listingId })
+    .from(favorites)
+    .where(eq(favorites.userId, userId))
+    .orderBy(desc(favorites.createdAt))
+    .limit(200);
+  return rows.map((row) => row.listingId);
+}
+
+export async function listSavedListingCardsForUser(
+  userId: string,
+  database: AppDatabase = db
+): Promise<ListingCardDto[]> {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+
+  const rows = await database
+    .select({
+      id: listings.id,
+      slug: listings.slug,
+      sellerId: listings.sellerId,
+      bundleId: listings.bundleId,
+      title: listings.title,
+      description: listings.description,
+      priceVnd: listings.priceVnd,
+      originalPriceVnd: listings.originalPriceVnd,
+      isGiveaway: listings.isGiveaway,
+      isNegotiable: listings.isNegotiable,
+      condition: listings.condition,
+      status: listings.status,
+      hanoiDistrict: listings.hanoiDistrict,
+      academicMeta: listings.academicMeta,
+      meetupNote: listings.meetupNote,
+      images: listings.images,
+      boostedUntil: listings.boostedUntil,
+      createdAt: listings.createdAt,
+      categoryName: categories.name,
+      categorySlug: categories.slug,
+      requiresAdult18Plus: categories.requiresAdult18Plus,
+      landmarkId: hanoiLandmarks.id,
+      landmarkName: hanoiLandmarks.name,
+      landmarkShortName: hanoiLandmarks.shortName,
+      landmarkSafeHint: hanoiLandmarks.safeSpotHint,
+      landmarkIsMinorSafe: hanoiLandmarks.isMinorSafeSpot,
+      sellerUsername: users.username,
+      sellerFullName: users.fullName,
+      sellerIsEduVerified: users.isEduVerified,
+      sellerTrustScore: users.trustScore,
+    })
+    .from(favorites)
+    .innerJoin(listings, eq(favorites.listingId, listings.id))
+    .innerJoin(users, eq(listings.sellerId, users.id))
+    .innerJoin(categories, eq(listings.categoryId, categories.id))
+    .innerJoin(hanoiLandmarks, eq(listings.landmarkId, hanoiLandmarks.id))
+    .where(and(eq(favorites.userId, userId), isNull(listings.deletedAt)))
+    .orderBy(desc(favorites.createdAt));
+
+  const nowMs = Date.now();
+  return rows.map((r) => ({
+    ...r,
+    isBoosted: Boolean(r.boostedUntil && r.boostedUntil.getTime() > nowMs),
+  }));
+}
+
+export async function listWishlistAlertsForUser(
+  userId: string,
+  database: AppDatabase = db
+) {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+
+  return database
+    .select()
+    .from(listingWishlists)
+    .where(eq(listingWishlists.userId, userId))
+    .orderBy(desc(listingWishlists.createdAt));
 }

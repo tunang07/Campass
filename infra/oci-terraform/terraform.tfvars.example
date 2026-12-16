@@ -1,4 +1,4 @@
-# Copy to terraform.tfvars (never commit real OCIDs or personal keys)
+# Copy to terraform.tfvars (git-ignored — NEVER commit real OCIDs or personal keys)
 tenancy_ocid              = "ocid1.tenancy.oc1..replace_me"
 compartment_ocid          = "ocid1.compartment.oc1..replace_me"
 region                    = "ap-singapore-1"
@@ -9,9 +9,14 @@ root_domain               = "doantunanghy.dpdns.org"
 sender_email              = "noreply@doantunanghy.dpdns.org"
 
 # Keep 10.0.0.0/16 so port 22 is NEVER exposed to 0.0.0.0/0 (use OCI Bastion instead).
-admin_cidr_allowlist      = "10.0.0.0/16"
+admin_cidr_allowlist       = "10.0.0.0/16"
+arm_assign_public_ip       = false
 
-# Optimal 24/7 Always Free sizing (2 OCPU / 12 GB RAM + 100 GB Postgres Volume + AMD Monitor = 200 GB exact)
-arm_ocpus                 = 2
-arm_memory_gb             = 12
-enable_staging_micro_vm   = false
+# Optimal 24/7 Always Free sizing ($0/month PAYG):
+# Model A (default): 1 ARM (2C/12G, 50GB) + 100GB PG Vol + 1 AMD Micro Monitor (50GB) = 200GB exact
+# Model B (split DB): set enable_dedicated_db_arm_vm = true -> 2 ARM (4C/24G) + 50GB PG Vol + Monitor = 200GB exact
+arm_ocpus                  = 2
+arm_memory_gb              = 12
+enable_dedicated_db_arm_vm = false
+enable_amd_monitor_vm      = true
+enable_staging_micro_vm    = false

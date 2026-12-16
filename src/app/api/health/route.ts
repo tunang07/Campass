@@ -1,23 +1,46 @@
-import { sql } from 'drizzle-orm';
+import crypto from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
-import { db } from '@/db';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { resolveClientIp } from '@/lib/client-ip';
-import { timingSafeEqualStrings } from '@/lib/crypto';
+import { probeDatabaseHealth } from '@/lib/dal/health';
 import { CAMPASS_VERSION, DOMAIN_TOPOLOGY } from '@/lib/domain';
 import { getEnv } from '@/lib/env';
+import { getTelemetryMetricsSnapshot } from '@/lib/telemetry';
 
 let lastPublicDeepProbeAtMs = 0;
 
+function isValidHealthcheckSecretHeader(
+  providedSecret: string | null,
+  configuredSecret: string
+): boolean {
+  const expected = configuredSecret.trim();
+  if (!providedSecret || providedSecret.length === 0 || expected.length === 0) {
+    return false;
+  }
+  const providedDigest = crypto
+    .createHash('sha256')
+    .update(providedSecret, 'utf8')
+    .digest();
+  const expectedDigest = crypto
+    .createHash('sha256')
+    .update(expected, 'utf8')
+    .digest();
+  const sameByteLength =
+    Buffer.byteLength(providedSecret, 'utf8') ===
+    Buffer.byteLength(expected, 'utf8');
+  return (
+    crypto.timingSafeEqual(providedDigest, expectedDigest) && sameByteLength
+  );
+}
+
 export async function GET(request: NextRequest): Promise<NextResponse> {
   const env = getEnv();
-  const ipResolution = resolveClientIp(request.headers);
-
   const wantsDeepProbe = request.nextUrl.searchParams.get('deep') === '1';
-  const providedSecret =
-    request.headers.get('x-health-secret') ??
-    request.nextUrl.searchParams.get('token') ??
-    '';
+
+  // Tuyệt đối KHÔNG nhận bí mật qua query string ?token=... (tránh lộ trong access log / proxy)
+  const hasValidHealthSecret = isValidHealthcheckSecretHeader(
+    request.headers.get('x-health-secret'),
+    env.HEALTHCHECK_SECRET
+  );
 
   let databaseProbe: {
     probed: boolean;
@@ -29,21 +52,16 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   };
 
   if (wantsDeepProbe) {
-    const secretConfigured = env.HEALTHCHECK_SECRET.trim().length > 0;
-    const secretMatches =
-      secretConfigured &&
-      providedSecret.length > 0 &&
-      timingSafeEqualStrings(providedSecret, env.HEALTHCHECK_SECRET);
-
     const nowMs = Date.now();
     const cooldownElapsed = nowMs - lastPublicDeepProbeAtMs >= 30_000;
 
-    if (secretMatches || (!secretConfigured && cooldownElapsed)) {
+    if (hasValidHealthSecret || cooldownElapsed) {
       const dbStart = performance.now();
       try {
-        await ensureDatabaseReady();
-        await db.execute(sql`SELECT 1 AS supabase_keepalive`);
-        lastPublicDeepProbeAtMs = Date.now();
+        await probeDatabaseHealth();
+        if (!hasValidHealthSecret) {
+          lastPublicDeepProbeAtMs = Date.now();
+        }
         databaseProbe = {
           probed: true,
           alive: true,
@@ -59,8 +77,30 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     }
   }
 
+  const timestamp = new Date().toISOString();
+  const httpStatus = databaseProbe.alive ? 200 : 503;
+
+  if (!hasValidHealthSecret) {
+    return NextResponse.json(
+      {
+        ok: databaseProbe.alive,
+        status: databaseProbe.alive ? 'ok' : 'degraded',
+        timestamp,
+      },
+      {
+        status: httpStatus,
+        headers: {
+          'Cache-Control': 'no-store, max-age=0',
+        },
+      }
+    );
+  }
+
+  const ipResolution = resolveClientIp(request.headers);
+
   return NextResponse.json(
     {
+      ok: databaseProbe.alive,
       status: databaseProbe.alive ? 'ok' : 'degraded',
       service: 'campass-hn-v5',
       version: CAMPASS_VERSION,
@@ -86,11 +126,12 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
         eduOtpUiEnabled: env.ENABLE_EDU_OTP_UI,
       },
       sentryConfigured: Boolean(env.SENTRY_DSN || env.NEXT_PUBLIC_SENTRY_DSN),
-      timestamp: new Date().toISOString(),
+      telemetry: getTelemetryMetricsSnapshot(),
+      timestamp,
       timezone: DOMAIN_TOPOLOGY.timezone,
     },
     {
-      status: databaseProbe.alive ? 200 : 503,
+      status: httpStatus,
       headers: {
         'Cache-Control': 'no-store, max-age=0',
       },

@@ -1,6 +1,14 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { Lock, Globe2, UserX, IdCard, KeyRound, Mail } from 'lucide-react';
+import {
+  Lock,
+  Globe2,
+  UserX,
+  IdCard,
+  KeyRound,
+  Mail,
+  QrCode,
+} from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -9,45 +17,45 @@ import { DOMAIN_TOPOLOGY, PUBLIC_SUPPORT_EMAIL } from '@/lib/domain';
 export const metadata: Metadata = {
   title: 'Chính sách bảo mật dữ liệu cá nhân',
   description:
-    'Minh bạch dữ liệu thu thập, chính sách không thu ảnh CCCD/thẻ sinh viên, danh sách 6 đối tác hạ tầng và quyền xóa vĩnh viễn tài khoản.',
+    'Minh bạch dữ liệu thu thập theo Luật BVDLCN 2025, không thu ảnh CCCD/thẻ sinh viên, bảo vệ thông tin VietQR P2P, danh mục bên xử lý dữ liệu v5.1 và quyền xóa toàn diện tài khoản.',
 };
 
-const INFRA_SUBPROCESSORS = [
+const DATA_PROCESSORS_V51 = [
+  {
+    vendor: 'Oracle Cloud Infrastructure (OCI)',
+    region: 'Cụm máy chủ Singapore (ap-singapore-1)',
+    purpose:
+      'Lưu trữ cơ sở dữ liệu PostgreSQL, tệp hình ảnh WebP đã cắt sạch siêu dữ liệu vị trí EXIF GPS (OCI Object Storage) và gửi thư giao dịch (OCI Email Delivery).',
+  },
   {
     vendor: 'Cloudflare, Inc.',
-    region: 'Global Edge Network (PoPs tại Việt Nam & Châu Á – Thái Bình Dương)',
+    region: 'Mạng biên toàn cầu (PoPs tại Việt Nam & Châu Á – Thái Bình Dương)',
     purpose:
-      'Quản lý DNS tên miền doantunanghy.dpdns.org, tường lửa WAF, chống DDoS, giới hạn tốc độ biên (Rate Limiting) và Cloudflare Email Routing (support@doantunanghy.dpdns.org).',
+      'Tường lửa ứng dụng WAF, xác thực chống bot tự động Turnstile, phân phối nội dung CDN và định tuyến thư hỗ trợ.',
   },
   {
-    vendor: 'Vercel Inc.',
-    region: 'Global Edge / Châu Á – Thái Bình Dương',
+    vendor: 'Supabase Auth',
+    region: 'Singapore (ap-southeast-1)',
     purpose:
-      'Vận hành máy chủ ứng dụng Next.js Fluid Compute, mã hóa đường truyền TLS 1.3, tiêu đề bảo mật CSP và thống kê hiệu năng ẩn danh.',
+      'Xác thực đăng nhập và bảo vệ phiên OAuth / Email (mọi truy cập bảng dữ liệu nghiệp vụ qua PostgREST đều bị khóa bởi RLS).',
   },
   {
-    vendor: 'Supabase Inc.',
-    region: 'Singapore (AWS ap-southeast-1)',
+    vendor: 'Google Gemini AI (Tùy chọn theo thao tác)',
+    region: 'Châu Á – Thái Bình Dương / Global API',
     purpose:
-      'Lưu trữ dữ liệu cơ bản, phiên đăng nhập và kênh nhắn tin riêng giữa hai thành viên.',
+      'Chỉ kích hoạt khi người bán chủ động bấm tính năng gợi ý AI: phân tích hình ảnh đồ vật/phòng trọ đã được máy chủ gỡ bỏ hoàn toàn siêu dữ liệu vị trí EXIF GPS để gợi ý thông tin tin đăng; tuyệt đối không gửi kèm SĐT hay email người dùng.',
   },
   {
-    vendor: 'ImageKit.io',
-    region: 'Singapore / Global CDN',
+    vendor: 'Telegram Bot API (Tùy chọn) & Email dự phòng (Brevo / Resend)',
+    region: 'Châu Á / Liên minh Châu Âu (EU)',
     purpose:
-      'Lưu trữ và phân phối ảnh đồ cũ đã nén WebP <= 200KB (tự động gọi API xóa ảnh gốc khi người dùng xóa tin đăng hoặc xóa tài khoản).',
-  },
-  {
-    vendor: 'Brevo (Sendinblue)',
-    region: 'Liên minh Châu Âu (EU)',
-    purpose:
-      'Gửi email thông báo từ noreply@doantunanghy.dpdns.org (mã xác thực .edu.vn, nhắc lịch hẹn xem đồ, báo tin Wishlist).',
+      'Telegram chỉ kích hoạt khi người dùng chủ động bấm liên kết nhận tin nhanh; dịch vụ Email dự phòng gửi thông báo lịch hẹn, đề nghị trả giá, tin nhắn mới và mã OTP học thuật .edu.vn.',
   },
   {
     vendor: 'Functional Software, Inc. (Sentry)',
     region: 'Hoa Kỳ (US)',
     purpose:
-      'Ghi nhận lỗi kỹ thuật với cấu hình khóa thu thập PII (dataCollection tắt userInfo, cookies, httpHeaders, httpBodies) và bộ lọc beforeSend tự động ẩn SĐT, email, cookie trước khi rời máy chủ.',
+      'Ghi nhận lỗi vận hành kỹ thuật với bộ lọc tự động xóa SĐT, email, số tài khoản ngân hàng, bản mã và khóa bí mật API trước khi truyền tải.',
   },
 ] as const;
 
@@ -63,8 +71,8 @@ export default function PrivacyPage(): React.JSX.Element {
         </h1>
         <p className="text-sm leading-relaxed text-slate-600">
           CamPass áp dụng nguyên tắc thu thập tối thiểu dữ liệu cần thiết để kết nối lịch hẹn học
-          đường tại Hà Nội, mã hóa an toàn thông tin nhạy cảm và bảo đảm đầy đủ quyền của chủ thể dữ
-          liệu theo Luật Bảo vệ Dữ liệu Cá nhân 2025.
+          đường tại Hà Nội, mã hóa xác thực ngữ cảnh thông tin nhạy cảm và bảo đảm đầy đủ quyền của
+          chủ thể dữ liệu theo Luật Bảo vệ Dữ liệu Cá nhân 2025.
         </p>
       </div>
 
@@ -72,7 +80,7 @@ export default function PrivacyPage(): React.JSX.Element {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <IdCard className="h-5 w-5 text-emerald-600" />
-            1. Không thu thập ảnh CCCD hay Thẻ sinh viên
+            1. Không thu thập ảnh CCCD hay Thẻ sinh viên &amp; Tách sạch EXIF GPS ảnh đăng
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-2 text-sm leading-relaxed text-slate-700">
@@ -81,9 +89,13 @@ export default function PrivacyPage(): React.JSX.Element {
             Thẻ học sinh/sinh viên</strong> nhằm triệt tiêu rủi ro lộ lọt giấy tờ định danh.
           </p>
           <p>
+            • Mọi ảnh đồ vật tải lên đều được máy chủ kiểm tra cấu trúc nhị phân và bóc sạch siêu dữ
+            liệu vị trí <code>EXIF GPS</code> / <code>XMP</code> trước khi lưu trữ hoặc xử lý.
+          </p>
+          <p>
             • Huy hiệu Sinh viên <code>.edu.vn</code> được xác thực duy nhất bằng mã 6 chữ số gửi từ{' '}
             <code>{DOMAIN_TOPOLOGY.transactionalSenderEmail}</code> tới hộp thư đại học; mã xác thực
-            được băm một chiều và tự động xóa sau khi hết hạn.
+            được băm một chiều HMAC-SHA256 và tự động xóa sau khi hết hạn.
           </p>
         </CardContent>
       </Card>
@@ -92,17 +104,46 @@ export default function PrivacyPage(): React.JSX.Element {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <KeyRound className="h-5 w-5 text-indigo-600" />
-            2. Bảo vệ số điện thoại và chỉ mở khi đã chốt lịch hẹn
+            2. Bảo vệ số điện thoại bằng AES-256-GCM gắn AAD và chỉ mở khi đã chốt lịch hẹn
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-2 text-sm leading-relaxed text-slate-700">
           <p>
             • Số điện thoại liên hệ không bao giờ lưu dưới dạng văn bản thường mà luôn được mã hóa
-            bảo mật trên máy chủ.
+            <code>AES-256-GCM</code> gắn dữ liệu xác thực ngữ cảnh (<code>AAD</code>) theo từng chủ
+            sở hữu.
           </p>
           <p>
             • Số điện thoại không hiển thị công khai trên tin đăng hay hồ sơ. Máy chủ chỉ cho phép
-            hai bên bấm mở xem riêng khi lịch hẹn đã được xác nhận chốt giờ và địa điểm.
+            hai bên tham gia lịch hẹn bấm mở xem riêng khi lịch hẹn đang ở trạng thái đã xác nhận
+            chốt giờ và địa điểm, kèm giới hạn tần suất và nhật ký đối soát bất biến.
+          </p>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <QrCode className="h-5 w-5 text-emerald-700" />
+            3. Dữ liệu Tài khoản Nhận Chuyển khoản P2P VietQR Napas 247 (Tùy chọn)
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-2 text-sm leading-relaxed text-slate-700">
+          <p>
+            • Người bán có thể <strong>tự nguyện</strong> cấu hình thông tin nhận chuyển khoản gồm mã
+            ngân hàng (<code>bank_bin</code>), số tài khoản được mã hóa <code>AES-256-GCM</code> gắn
+            ngữ cảnh xác thực <code>AAD</code> và tên chủ tài khoản in hoa không dấu.
+          </p>
+          <p>
+            • Thông tin này chỉ được máy chủ giải mã để tạo mã QR chuyển khoản P2P trực tiếp giữa
+            người mua và người bán của đúng lịch hẹn đã chốt trong khung thời gian{' '}
+            <strong>&le; 2 giờ trước giờ hẹn (<code>T - 2h</code>)</strong> nhằm ngăn chặn hành vi gạ
+            chuyển cọc sớm từ xa.
+          </p>
+          <p>
+            • CamPass <strong>không giữ tiền hộ</strong>, không kết nối ví trung gian và{' '}
+            <strong>xóa trắng ngay lập tức</strong> toàn bộ <code>bank_bin</code>, số tài khoản mã
+            hóa và tên chủ tài khoản ngay khi người bán bấm gỡ thông tin hoặc xóa tài khoản.
           </p>
         </CardContent>
       </Card>
@@ -111,26 +152,26 @@ export default function PrivacyPage(): React.JSX.Element {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <Globe2 className="h-5 w-5 text-sky-600" />
-            3. Minh bạch 6 đối tác hạ tầng xử lý dữ liệu xuyên biên giới
+            4. Minh bạch danh mục các bên xử lý dữ liệu và địa điểm lưu trữ (Kiến trúc v5.1)
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-sm text-slate-700">
           <p className="leading-relaxed">
-            Theo quy định công khai chuyển dữ liệu cá nhân ra nước ngoài tại Luật Bảo vệ Dữ liệu Cá
-            nhân 2025, CamPass minh bạch toàn bộ 6 nhà cung cấp hạ tầng xử lý dữ liệu đạt chứng chỉ
-            bảo mật quốc tế (SOC2 / ISO 27001):
+            Theo quy định minh bạch hoạt động xử lý và chuyển dữ liệu cá nhân xuyên biên giới tại
+            Luật Bảo vệ Dữ liệu Cá nhân 2025, CamPass công khai đầy đủ các bên xử lý dữ liệu và khu
+            vực lưu trữ thực tế:
           </p>
           <div className="overflow-x-auto rounded-xl border border-slate-200">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-100 text-slate-800">
                 <tr>
-                  <th className="px-3 py-2.5 font-bold">Đối tác Hạ tầng</th>
+                  <th className="px-3 py-2.5 font-bold">Bên Xử lý Dữ liệu</th>
                   <th className="px-3 py-2.5 font-bold">Khu vực Máy chủ</th>
-                  <th className="px-3 py-2.5 font-bold">Phạm vi Xử lý</th>
+                  <th className="px-3 py-2.5 font-bold">Phạm vi &amp; Điều kiện Xử lý</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 bg-white">
-                {INFRA_SUBPROCESSORS.map((row) => (
+                {DATA_PROCESSORS_V51.map((row) => (
                   <tr key={row.vendor}>
                     <td className="px-3 py-2.5 font-semibold text-slate-900">{row.vendor}</td>
                     <td className="px-3 py-2.5 text-slate-600">{row.region}</td>
@@ -147,19 +188,35 @@ export default function PrivacyPage(): React.JSX.Element {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base text-rose-900">
             <UserX className="h-5 w-5 text-rose-600" />
-            4. Quyền xóa vĩnh viễn tài khoản và liên hệ hỗ trợ bảo mật
+            5. Quyền xóa vĩnh viễn tài khoản toàn diện và liên hệ bảo vệ dữ liệu
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-sm leading-relaxed text-slate-700">
           <p>
             Bạn có toàn quyền thực hiện <strong>Xóa vĩnh viễn tài khoản</strong> tự phục vụ bất kỳ
-            lúc nào mà không cần chờ duyệt thủ công. Khi kích hoạt:
+            lúc nào mà không cần chờ duyệt thủ công. Khi kích hoạt, hệ thống thực thi nguyên tử trên
+            toàn bộ cơ sở dữ liệu:
           </p>
           <ul className="list-disc space-y-1 pl-5">
-            <li>Xóa vĩnh viễn số điện thoại đã lưu.</li>
-            <li>Ẩn danh toàn bộ họ tên, email cá nhân, email <code>.edu.vn</code> và xóa ảnh đại diện trên ImageKit CDN.</li>
-            <li>Thu hồi tức thì toàn bộ phiên đăng nhập và ẩn các tin đăng đang mở.</li>
-            <li>Giữ toàn vẹn bút toán điểm cộng đồng dạng ẩn danh theo yêu cầu đối soát hệ thống.</li>
+            <li>
+              Xóa trắng vĩnh viễn số điện thoại mã hóa, thông tin tài khoản nhận chuyển khoản VietQR,
+              mã OTP học thuật, danh sách yêu thích, từ khóa theo dõi Wishlist và toàn bộ kênh thông
+              báo (Telegram <code>chat_id</code>, khóa Web Push).
+            </li>
+            <li>
+              Hủy an toàn các lịch hẹn đang chờ (hoàn trả điểm cam kết <code>CamCoin</code> cho đối
+              tác và mở khóa các món đồ <code>0đ</code> đang giữ chỗ), đóng toàn bộ yêu cầu cần mua,
+              đề nghị trả giá, tin đăng và Combo chuyển trọ.
+            </li>
+            <li>
+              Ẩn danh hóa họ tên, email, ngày sinh, nội dung tin nhắn chat cũ đã gửi và xếp hàng xóa
+              vật lý toàn bộ tệp ảnh thuộc sở hữu trên kho lưu trữ đối tượng (OCI Object Storage /
+              CDN), đồng thời khóa vĩnh viễn không cho kích hoạt lại tài khoản đã xóa.
+            </li>
+            <li>
+              Giữ toàn vẹn các sổ cái điểm cộng đồng và nhật ký kiểm toán bất biến ở trạng thái ẩn
+              danh để chống gian lận hệ thống.
+            </li>
           </ul>
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <Button asChild variant="destructive" size="sm">

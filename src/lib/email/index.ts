@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import nodemailer from 'nodemailer';
+import nodemailer, { type Transporter } from 'nodemailer';
 import { getVietnamCurrentYmd } from '@/lib/age-guard';
 import { DOMAIN_TOPOLOGY } from '@/lib/domain';
 import { getEnv, type ServerEnv } from '@/lib/env';
@@ -50,6 +50,8 @@ export interface SendEmailOptions {
   smtpSendImpl?: (
     payload: OciSmtpSendPayload
   ) => Promise<{ messageId?: string }>;
+  smtpTimeoutMs?: number;
+  signal?: AbortSignal;
   sleepImpl?: (ms: number) => Promise<void>;
   database?: AppDatabase;
   skipDbQuotaTracking?: boolean;
@@ -267,6 +269,213 @@ async function sendViaResendApi(params: {
   return { messageId: data.id, httpStatus: response.status };
 }
 
+export const OCI_SMTP_HARD_TIMEOUT_MS = 5_500;
+
+interface CachedOciSmtpPoolEntry {
+  configFingerprint: string;
+  pass: string;
+  transporter: Transporter;
+  closed: boolean;
+}
+
+let cachedOciSmtpPool: CachedOciSmtpPoolEntry | null = null;
+
+const SEVERE_SMTP_SOCKET_ERROR_CODES = new Set([
+  'ECONNECTION',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'EPIPE',
+  'ESOCKET',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+]);
+
+function buildSmtpConfigFingerprint(params: {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+}): string {
+  return `${params.host}|${params.port}|${params.secure}|${params.user}`;
+}
+
+/**
+ * Đóng tường minh và xóa cache Singleton Pooled SMTP Transport
+ * (dùng cho graceful shutdown hoặc Vitest teardown).
+ */
+export function closeSmtpTransportPool(): void {
+  if (!cachedOciSmtpPool) {
+    return;
+  }
+  const active = cachedOciSmtpPool;
+  cachedOciSmtpPool = null;
+  active.closed = true;
+  try {
+    active.transporter.close();
+  } catch {
+    // Bỏ qua lỗi đóng socket trong quá trình dọn dẹp
+  }
+}
+
+export function getSmtpTransportPoolStateForTesting(): {
+  active: boolean;
+  configFingerprint: string | null;
+} {
+  return {
+    active: Boolean(cachedOciSmtpPool && !cachedOciSmtpPool.closed),
+    configFingerprint: cachedOciSmtpPool?.configFingerprint ?? null,
+  };
+}
+
+function isSevereSmtpTransportError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') {
+    return false;
+  }
+  const code =
+    'code' in err && typeof err.code === 'string'
+      ? err.code.toUpperCase()
+      : '';
+  if (SEVERE_SMTP_SOCKET_ERROR_CODES.has(code)) {
+    return true;
+  }
+  const msg =
+    'message' in err && typeof err.message === 'string' ? err.message : '';
+  return /socket close|connection closed|ECONNRESET|EPIPE/i.test(msg);
+}
+
+function createSmtpAbortError(reason?: unknown): Error {
+  if (reason instanceof Error) {
+    if (reason.name === 'AbortError') {
+      return reason;
+    }
+    const wrapped = new Error(
+      `[EmailProvider/OCI-SMTP] Yêu cầu gửi email đã bị hủy: ${reason.message}`
+    );
+    wrapped.name = 'AbortError';
+    return wrapped;
+  }
+  const err = new Error(
+    '[EmailProvider/OCI-SMTP] Yêu cầu gửi email đã bị hủy qua AbortSignal'
+  );
+  err.name = 'AbortError';
+  return err;
+}
+
+function isAbortSignalError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
+}
+
+async function raceWithAbortAndTimeout<T>(
+  operation: () => Promise<T>,
+  options: {
+    signal?: AbortSignal;
+    timeoutMs: number;
+  }
+): Promise<T> {
+  if (options.signal?.aborted) {
+    throw createSmtpAbortError(options.signal.reason);
+  }
+
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  let onAbort: (() => void) | null = null;
+
+  const guardPromise = new Promise<never>((_, reject) => {
+    timeoutId = setTimeout(() => {
+      reject(
+        new Error(
+          `[EmailProvider/OCI-SMTP] Quá thời gian chờ gửi SMTP (${options.timeoutMs}ms)`
+        )
+      );
+    }, options.timeoutMs);
+
+    if (options.signal) {
+      if (options.signal.aborted) {
+        reject(createSmtpAbortError(options.signal.reason));
+        return;
+      }
+      onAbort = () => {
+        reject(createSmtpAbortError(options.signal?.reason));
+      };
+      options.signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+
+  const opPromise = operation();
+  // Chống UnhandledPromiseRejection nếu tác vụ mạng kết thúc muộn sau khi AbortSignal/Timeout đã thắng
+  opPromise.catch(() => undefined);
+
+  try {
+    return await Promise.race([opPromise, guardPromise]);
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
+    if (options.signal && onAbort) {
+      options.signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
+function getOrCreatePooledOciSmtpTransporter(payload: {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+}): Transporter {
+  const fingerprint = buildSmtpConfigFingerprint(payload);
+  if (
+    cachedOciSmtpPool &&
+    !cachedOciSmtpPool.closed &&
+    cachedOciSmtpPool.configFingerprint === fingerprint &&
+    cachedOciSmtpPool.pass === payload.pass
+  ) {
+    return cachedOciSmtpPool.transporter;
+  }
+
+  if (cachedOciSmtpPool) {
+    closeSmtpTransportPool();
+  }
+
+  const transporter = nodemailer.createTransport({
+    pool: true,
+    maxConnections: 3,
+    maxMessages: 100,
+    host: payload.host,
+    port: payload.port,
+    secure: payload.secure,
+    requireTLS: payload.port === 587,
+    auth: {
+      user: payload.user,
+      pass: payload.pass,
+    },
+    connectionTimeout: 4_000,
+    greetingTimeout: 4_000,
+    socketTimeout: 6_000,
+  });
+
+  const entry: CachedOciSmtpPoolEntry = {
+    configFingerprint: fingerprint,
+    pass: payload.pass,
+    transporter,
+    closed: false,
+  };
+
+  if (typeof transporter.on === 'function') {
+    transporter.on('error', (err: unknown) => {
+      if (cachedOciSmtpPool === entry && isSevereSmtpTransportError(err)) {
+        closeSmtpTransportPool();
+      }
+    });
+  }
+
+  cachedOciSmtpPool = entry;
+  return transporter;
+}
+
 function hasOciSmtpConfigured(env: ServerEnv): boolean {
   return (
     env.OCI_SMTP_HOST.trim().length > 0 &&
@@ -284,7 +493,13 @@ async function sendViaOciSmtp(params: {
   smtpSendImpl?: (
     payload: OciSmtpSendPayload
   ) => Promise<{ messageId?: string }>;
+  signal?: AbortSignal;
+  smtpTimeoutMs?: number;
 }): Promise<{ messageId?: string }> {
+  if (params.signal?.aborted) {
+    throw createSmtpAbortError(params.signal.reason);
+  }
+
   const host = params.env.OCI_SMTP_HOST.trim();
   const parsedPort = Number.parseInt(params.env.OCI_SMTP_PORT.trim() || '587', 10);
   const port =
@@ -295,6 +510,13 @@ async function sendViaOciSmtp(params: {
   const user = params.env.OCI_SMTP_USER.trim();
   const pass = params.env.OCI_SMTP_PASS.trim();
   const from = `${params.senderName} <${params.senderEmail}>`;
+  const timeoutMs = Math.max(
+    50,
+    Math.min(
+      params.smtpTimeoutMs ?? OCI_SMTP_HARD_TIMEOUT_MS,
+      OCI_SMTP_HARD_TIMEOUT_MS
+    )
+  );
 
   const payload: OciSmtpSendPayload = {
     host,
@@ -310,43 +532,45 @@ async function sendViaOciSmtp(params: {
     tag: params.input.tag,
   };
 
-  if (params.smtpSendImpl) {
-    return params.smtpSendImpl(payload);
+  const smtpSendImpl = params.smtpSendImpl;
+  if (smtpSendImpl) {
+    return raceWithAbortAndTimeout(() => smtpSendImpl(payload), {
+      signal: params.signal,
+      timeoutMs,
+    });
   }
 
-  const transporter = nodemailer.createTransport({
-    host: payload.host,
-    port: payload.port,
-    secure: payload.secure,
-    requireTLS: payload.port === 587,
-    auth: {
-      user: payload.user,
-      pass: payload.pass,
-    },
-    connectionTimeout: 8_000,
-    greetingTimeout: 8_000,
-    socketTimeout: 10_000,
-  });
+  const transporter = getOrCreatePooledOciSmtpTransporter(payload);
 
   try {
-    const info = await transporter.sendMail({
-      from: payload.from,
-      replyTo: payload.replyTo,
-      to: payload.to,
-      subject: payload.subject,
-      html: payload.html,
-      headers: {
-        'X-CamPass-Tag': payload.tag,
-      },
-    });
+    const info = await raceWithAbortAndTimeout(
+      () =>
+        transporter.sendMail({
+          from: payload.from,
+          replyTo: payload.replyTo,
+          to: payload.to,
+          subject: payload.subject,
+          html: payload.html,
+          headers: {
+            'X-CamPass-Tag': payload.tag,
+          },
+        }),
+      {
+        signal: params.signal,
+        timeoutMs,
+      }
+    );
     return {
       messageId:
         typeof info.messageId === 'string' && info.messageId.trim().length > 0
           ? info.messageId
           : undefined,
     };
-  } finally {
-    transporter.close();
+  } catch (err) {
+    if (isSevereSmtpTransportError(err)) {
+      closeSmtpTransportPool();
+    }
+    throw err;
   }
 }
 
@@ -366,6 +590,10 @@ export async function sendTransactionalEmail(
   const startedAt = Date.now();
   const recipientDomain = extractRecipientDomain(input.to);
   const replyTo = input.replyTo ?? env.NEXT_PUBLIC_SUPPORT_EMAIL;
+
+  if (options?.signal?.aborted) {
+    throw createSmtpAbortError(options.signal.reason);
+  }
 
   if (env.EMAIL_MODE === 'console') {
     const textPreview = stripHtmlToPreview(input.html);
@@ -517,6 +745,8 @@ export async function sendTransactionalEmail(
           replyTo,
           env,
           smtpSendImpl: options?.smtpSendImpl,
+          signal: options?.signal,
+          smtpTimeoutMs: options?.smtpTimeoutMs,
         });
         const durationMs = Date.now() - startedAt;
         recordDeliveryLog({
@@ -584,6 +814,10 @@ export async function sendTransactionalEmail(
     let smtpAttempts = 0;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      if (options?.signal?.aborted) {
+        lastSmtpError = createSmtpAbortError(options.signal.reason);
+        break;
+      }
       smtpAttempts = attempt;
       try {
         const ociRes = await sendViaOciSmtp({
@@ -593,6 +827,8 @@ export async function sendTransactionalEmail(
           replyTo,
           env,
           smtpSendImpl: options?.smtpSendImpl,
+          signal: options?.signal,
+          smtpTimeoutMs: options?.smtpTimeoutMs,
         });
         const durationMs = Date.now() - startedAt;
         recordDeliveryLog({
@@ -618,10 +854,20 @@ export async function sendTransactionalEmail(
           error instanceof Error
             ? error
             : new Error('[EmailProvider/OCI-SMTP] Lỗi kết nối SMTP tới Oracle Email Delivery');
-        if (attempt >= maxAttempts) {
+        if (
+          attempt >= maxAttempts ||
+          options?.signal?.aborted ||
+          isAbortSignalError(error)
+        ) {
           break;
         }
-        await sleepFn(baseBackoffMs * Math.pow(2, attempt - 1));
+        await raceWithAbortAndTimeout(
+          () => sleepFn(baseBackoffMs * Math.pow(2, attempt - 1)),
+          {
+            signal: options?.signal,
+            timeoutMs: OCI_SMTP_HARD_TIMEOUT_MS,
+          }
+        );
       }
     }
 
@@ -799,6 +1045,8 @@ export async function sendTransactionalEmail(
           replyTo,
           env,
           smtpSendImpl: options?.smtpSendImpl,
+          signal: options?.signal,
+          smtpTimeoutMs: options?.smtpTimeoutMs,
         });
         const durationMs = Date.now() - startedAt;
         recordDeliveryLog({

@@ -52,11 +52,6 @@ export default tseslint.config(
           mode: 'full',
         },
         {
-          type: 'services',
-          pattern: 'src/services/**',
-          mode: 'full',
-        },
-        {
           type: 'components',
           pattern: 'src/components/**',
           mode: 'full',
@@ -72,7 +67,7 @@ export default tseslint.config(
             {
               from: {
                 element: {
-                  types: ['actions', 'app', 'services', 'components'],
+                  types: ['actions', 'app', 'components'],
                 },
               },
               disallow: {
@@ -94,12 +89,12 @@ export default tseslint.config(
               disallow: {
                 to: {
                   element: {
-                    type: 'module-internal',
+                    types: ['module-internal', 'app', 'components'],
                   },
                 },
               },
               message:
-                'Module chỉ được phép import file nội bộ của chính domain mình; gọi domain khác bắt buộc đi qua "@/modules/<other-domain>".',
+                'Module chỉ được phép import file nội bộ của chính domain mình; gọi domain khác bắt buộc đi qua "@/modules/<other-domain>" và cấm import ngược từ "@/app/**" hoặc "@/components/**".',
             },
             {
               from: {
@@ -117,6 +112,57 @@ export default tseslint.config(
                   },
                 },
               },
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['src/app/**/*.{ts,tsx}', 'src/components/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': 'off',
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: '@/db',
+              message:
+                'Cấm src/app/** và src/components/** import runtime trực tiếp từ "@/db"; mọi truy vấn dữ liệu bắt buộc đi qua "@/modules/<domain>" hoặc "@/lib/dal/*".',
+              allowTypeImports: true,
+            },
+          ],
+          patterns: [
+            {
+              group: ['@/db/*', '../**/db', '../**/db/*'],
+              message:
+                'Cấm src/app/** và src/components/** import runtime trực tiếp từ "@/db/*"; chỉ cho phép `import type` khi cần kiểu dữ liệu.',
+              allowTypeImports: true,
+            },
+            {
+              group: ['@/services', '@/services/*'],
+              message:
+                'Tầng legacy "@/services/*" đã bị giải thể; hãy import từ barrel "@/modules/<domain>".',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/app/**/*.{ts,tsx}', 'src/components/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': 'off',
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@/services', '@/services/*'],
+              message:
+                'Tầng legacy "@/services/*" đã bị giải thể; hãy import từ barrel "@/modules/<domain>".',
             },
           ],
         },

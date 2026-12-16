@@ -1,6 +1,5 @@
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
-import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   AlertTriangle,
@@ -12,20 +11,19 @@ import { MeetupVietQrPanel } from '@/components/appointments/MeetupVietQrPanel';
 import { RevealPhonePanel } from '@/components/appointments/RevealPhonePanel';
 import { LegalNoticeBanner } from '@/components/layout/LegalNoticeBanner';
 import { AppointmentReviewBox } from '@/components/reviews/AppointmentReviewBox';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
-import { db } from '@/db';
-import { reviews } from '@/db/schema';
 import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
+import { formatVnDateTime } from '@/lib/datetime-vn';
 import {
   formatReferencePriceVnd,
   formatUsernameHandle,
   stripGiveawayTitlePrefix,
 } from '@/lib/utils';
+import { getAppointmentDetailForParticipant } from '@/modules/appointments';
 import {
   getBuyerMeetupVietQrForUser,
   type MeetupVietQrDto,
 } from '@/modules/payments';
-import { getAppointmentDetailForParticipant } from '@/services/appointment.service';
+import { hasUserReviewedAppointment } from '@/modules/trust';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -51,30 +49,13 @@ export default async function AppointmentDetailPage({
     redirect(`/login?next=/appointments/${id}`);
   }
 
-  await ensureDatabaseReady();
-  const detail = await getAppointmentDetailForParticipant(profile.id, id, db);
+  const detail = await getAppointmentDetailForParticipant(profile.id, id);
   if (!detail) {
     notFound();
   }
 
   const involvesMinor1617 = detail.involvesMinor1617;
-
-  let alreadyReviewed = false;
-  try {
-    const existingRev = await db
-      .select({ id: reviews.id })
-      .from(reviews)
-      .where(
-        and(
-          eq(reviews.appointmentId, id),
-          eq(reviews.reviewerId, profile.id)
-        )
-      )
-      .limit(1);
-    alreadyReviewed = existingRev.length > 0;
-  } catch {
-    alreadyReviewed = false;
-  }
+  const alreadyReviewed = await hasUserReviewedAppointment(id, profile.id);
 
   const { appointment, listing, landmark, buyer, seller } = detail;
 
@@ -87,7 +68,6 @@ export default async function AppointmentDetailPage({
     const qrRes = await getBuyerMeetupVietQrForUser({
       actorUserId: profile.id,
       appointmentId: appointment.id,
-      database: db,
     });
     if (qrRes.ok) {
       initialVietQr = qrRes.data;
@@ -165,13 +145,8 @@ export default async function AppointmentDetailPage({
             <p className="text-zinc-600">
               <strong>Hướng dẫn điểm đứng an toàn:</strong> {landmark.safeSpotHint}
             </p>
-            <p className="font-semibold text-zinc-800">
-              Thời gian hẹn:{' '}
-              {new Date(appointment.meetupScheduledAt).toLocaleString('vi-VN', {
-                dateStyle: 'full',
-                timeStyle: 'short',
-                timeZone: 'Asia/Ho_Chi_Minh',
-              })}
+            <p className="font-semibold text-zinc-800 tabular-nums">
+              Thời gian hẹn: {formatVnDateTime(appointment.meetupScheduledAt)}
             </p>
             {appointment.meetupLocationNote ? (
               <p className="text-[#065F46]">

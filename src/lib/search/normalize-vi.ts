@@ -45,7 +45,7 @@ export const HANOI_CAMPUS_SEARCH_ALIASES: Readonly<Record<string, string>> = {
 
   // Cụm Hà Đông - Thanh Xuân - Bắc/Nam Từ Liêm - Hòa Lạc - Gia Lâm
   ptit: 'buu chinh vien thong',
-  hvbcVt: 'buu chinh vien thong',
+  hvbcvt: 'buu chinh vien thong',
   hau: 'kien truc',
   dhkt: 'kien truc',
   hanu: 'dai hoc ha noi',
@@ -141,30 +141,21 @@ export interface NormalizedListingSearchInput {
 }
 
 /**
- * Xây dựng chuỗi `searchNormalized` (`listings.search_text`) gom đầy đủ:
- * title + courseCode + schoolName + landmark + district + category + description_snippet (360 ký tự đầu).
- * Đồng thời lưu kèm token gốc trước khi mở rộng alias để khớp tuyệt đối cả 2 chiều.
+ * Chuẩn hóa duy nhất một nguồn chuẩn (SSOT) cho chuỗi `listings.search_text` từ danh sách trường văn bản:
+ * - Bỏ dấu tiếng Việt (kể cả đ -> d), đưa về chữ thường ASCII
+ * - Mở rộng từ viết tắt cụm trường Hà Nội (bk, ktqd, xd, qghn, fptu, ktx...)
+ * - Bảo toàn song song cả token gốc lẫn token đã mở rộng để khớp 2 chiều tuyệt đối.
  */
-export function buildNormalizedListingSearchText(
-  input: NormalizedListingSearchInput
+export function buildNormalizedSearchTextFromParts(
+  parts: ReadonlyArray<string | null | undefined>
 ): string {
-  const descriptionSnippet = input.description
-    ? input.description.slice(0, 360)
-    : '';
-
-  const rawJoined = [
-    input.title,
-    input.courseCode,
-    input.schoolName,
-    input.landmarkName,
-    input.landmarkShortName,
-    input.districtLabel,
-    input.categoryName,
-    input.examTag,
-    descriptionSnippet,
-  ]
+  const rawJoined = parts
     .filter((part): part is string => Boolean(part && part.trim().length > 0))
     .join(' ');
+
+  if (!rawJoined) {
+    return '';
+  }
 
   const rawAscii = stripVietnameseAccents(rawJoined)
     .toLowerCase()
@@ -178,4 +169,29 @@ export function buildNormalizedListingSearchText(
   );
 
   return mergedTokens.join(' ');
+}
+
+/**
+ * Xây dựng chuỗi `searchNormalized` (`listings.search_text`) gom đầy đủ:
+ * title + courseCode + schoolName + landmark + district + category + description_snippet (360 ký tự đầu).
+ * Đồng thời lưu kèm token gốc trước khi mở rộng alias để khớp tuyệt đối cả 2 chiều.
+ */
+export function buildNormalizedListingSearchText(
+  input: NormalizedListingSearchInput
+): string {
+  const descriptionSnippet = input.description
+    ? input.description.slice(0, 360)
+    : '';
+
+  return buildNormalizedSearchTextFromParts([
+    input.title,
+    input.courseCode,
+    input.schoolName,
+    input.landmarkName,
+    input.landmarkShortName,
+    input.districtLabel,
+    input.categoryName,
+    input.examTag,
+    descriptionSnippet,
+  ]);
 }

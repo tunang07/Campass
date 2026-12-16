@@ -5,13 +5,13 @@ import Link from 'next/link';
 import { Clock, MapPin, ShieldCheck } from 'lucide-react';
 import { formatLandmarkCardShortName } from '@/lib/constants/locations';
 import { getCategoryLabel } from '@/lib/constants/categories';
-import { getOptimizedImageKitUrl } from '@/lib/imagekit-url';
+import { buildResponsiveListingImageAttrs } from '@/lib/imagekit-url';
 import {
   cn,
   formatReferencePriceVnd,
   stripGiveawayTitlePrefix,
 } from '@/lib/utils';
-import type { ListingCardDto } from '@/services/search.service';
+import type { ListingCardDto } from '@/modules/search';
 import { FavoriteHeartButton } from '@/components/listings/FavoriteHeartButton';
 import {
   Tooltip,
@@ -37,11 +37,11 @@ export function ListingCard({
   isPreview?: boolean;
 }): React.JSX.Element {
   const rawCoverImage = item.images[0]?.url;
-  const coverImage = rawCoverImage
+  const coverImageAttrs = rawCoverImage
     ? isPreview
-      ? rawCoverImage
-      : getOptimizedImageKitUrl(rawCoverImage, 'card420')
-    : undefined;
+      ? { src: rawCoverImage }
+      : buildResponsiveListingImageAttrs(rawCoverImage, 'card420')
+    : null;
 
   const isReserved = item.status === 'RESERVED';
   const isPassed = item.status === 'PASSED';
@@ -80,9 +80,11 @@ export function ListingCard({
 
   const imageContent = (
     <>
-      {coverImage ? (
+      {coverImageAttrs?.src ? (
         <img
-          src={coverImage}
+          src={coverImageAttrs.src}
+          srcSet={coverImageAttrs.srcSet}
+          sizes={coverImageAttrs.sizes}
           alt={displayTitle}
           loading={isPreview ? undefined : 'lazy'}
           decoding="async"

@@ -1,5 +1,4 @@
 import Link from 'next/link';
-import { and, eq, isNull, sql } from 'drizzle-orm';
 import { redirect } from 'next/navigation';
 import {
   ArrowRight,
@@ -15,15 +14,8 @@ import {
   Settings,
   User,
 } from 'lucide-react';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
-import { db } from '@/db';
-import {
-  favorites,
-  listingBundles,
-  listings,
-  meetupAppointments,
-} from '@/db/schema';
 import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
+import { getDashboardHubCountsForUser } from '@/lib/dal/dashboard';
 import { HANOI_DISTRICT_LABELS } from '@/lib/constants/locations';
 import { formatUsernameHandle, getInitials } from '@/lib/utils';
 import { getNotificationStatusForUser } from '@/modules/notifications';
@@ -43,51 +35,17 @@ export default async function DashboardHubPage(): Promise<React.JSX.Element> {
     redirect('/login?next=/dashboard');
   }
 
-  await ensureDatabaseReady();
-
-  const [
-    activeListingsRow,
-    activeBundlesRow,
-    activeApptsRow,
-    savedCountRow,
-    notificationStatus,
-  ] = await Promise.all([
-    db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(listings)
-      .where(
-        and(
-          eq(listings.sellerId, profile.id),
-          eq(listings.status, 'ACTIVE'),
-          isNull(listings.deletedAt)
-        )
-      ),
-    db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(listingBundles)
-      .where(
-        and(
-          eq(listingBundles.sellerId, profile.id),
-          eq(listingBundles.status, 'ACTIVE')
-        )
-      ),
-    db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(meetupAppointments)
-      .where(
-        sql`(${meetupAppointments.buyerId} = ${profile.id} OR ${meetupAppointments.sellerId} = ${profile.id}) AND ${meetupAppointments.status} IN ('PENDING_ACCEPT', 'CONFIRMED_RESERVED')`
-      ),
-    db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(favorites)
-      .where(eq(favorites.userId, profile.id)),
-    getNotificationStatusForUser(profile.id, db),
+  const [counts, notificationStatus] = await Promise.all([
+    getDashboardHubCountsForUser(profile.id),
+    getNotificationStatusForUser(profile.id),
   ]);
 
-  const activeListingsCount = Number(activeListingsRow[0]?.count ?? 0);
-  const activeBundlesCount = Number(activeBundlesRow[0]?.count ?? 0);
-  const activeApptsCount = Number(activeApptsRow[0]?.count ?? 0);
-  const savedCount = Number(savedCountRow[0]?.count ?? 0);
+  const {
+    activeListingsCount,
+    activeBundlesCount,
+    activeApptsCount,
+    savedCount,
+  } = counts;
 
   return (
     <div className="mx-auto w-full max-w-4xl space-y-6 px-4 py-6 sm:px-6">

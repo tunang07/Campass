@@ -99,6 +99,7 @@ export function FeaturedBundlesCarousel({
                         src={getOptimizedImageKitUrl(slot.url, 'thumb')}
                         alt={slot.title}
                         loading="lazy"
+                        decoding="async"
                         className="h-full w-full rounded-sm object-cover"
                       />
                     ) : (

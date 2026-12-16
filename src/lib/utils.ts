@@ -1,7 +1,7 @@
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import {
-  normalizeVietnameseSearch,
+  buildNormalizedSearchTextFromParts,
   stripVietnameseAccents,
 } from '@/lib/search/normalize-vi';
 
@@ -68,14 +68,10 @@ export function formatRelativeTimeVi(input: Date | string): string {
 }
 
 /**
- * Chuẩn hóa chuỗi tiếng Việt sang không dấu, chữ thường (phục vụ search_text & slug).
+ * Chuẩn hóa chuỗi tiếng Việt sang không dấu, chữ thường (ủy quyền SSOT `normalize-vi.ts`).
  */
 export function stripVietnameseDiacritics(input: string): string {
-  return input
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .replace(/Đ/g, 'D');
+  return stripVietnameseAccents(input);
 }
 
 export function slugifyVietnamese(input: string, suffix?: string): string {
@@ -91,17 +87,7 @@ export function slugifyVietnamese(input: string, suffix?: string): string {
 export function buildListingSearchText(
   parts: Array<string | null | undefined>
 ): string {
-  const joined = parts
-    .filter((part): part is string => Boolean(part && part.trim().length > 0))
-    .join(' ');
-  const rawAscii = stripVietnameseAccents(joined)
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-  const aliasExpanded = normalizeVietnameseSearch(joined);
-  return Array.from(
-    new Set(`${aliasExpanded} ${rawAscii}`.split(/\s+/).filter(Boolean))
-  ).join(' ');
+  return buildNormalizedSearchTextFromParts(parts);
 }
 
 /**

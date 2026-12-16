@@ -12,20 +12,30 @@ const SENSITIVE_HEADER_KEYS = new Set([
   'set-cookie',
   'x-api-key',
   'api-key',
+  'x-goog-api-key',
+  'x-health-secret',
   'cf-connecting-ip',
   'x-forwarded-for',
   'x-real-ip',
 ]);
 
 const SENSITIVE_EXTRA_KEY_PATTERN =
-  /phone|email|otp|pin|token|secret|cookie|password|encrypted|authorization/i;
+  /phone|email|otp|pin|token|secret|cookie|password|encrypted|authorization|apikey|api_key/i;
 
 const VN_PHONE_PATTERN = /(?:\+84|84|0)(?:3|5|7|8|9)\d{8}\b/g;
 const EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
 const ENCRYPTED_BLOB_PATTERN = /\bv[12]:[0-9a-fA-F]{24}:[0-9a-fA-F]{32}:[0-9a-fA-F]+\b/g;
+const URL_QUERY_API_KEY_PATTERN = /\bkey=[^&\s]+/gi;
+const GOOGLE_API_KEY_PATTERN = /AIza[0-9A-Za-z_-]{20,}/g;
+const TELEGRAM_BOT_TOKEN_PATTERN = /bot\d+:[A-Za-z0-9_-]{20,}/g;
+const AUTH_BEARER_PATTERN = /Authorization:\s*Bearer\s+[^\s,;]+/gi;
 
 export function scrubPiiText(input: string): string {
   return input
+    .replace(AUTH_BEARER_PATTERN, 'Authorization: Bearer [REDACTED_TOKEN]')
+    .replace(TELEGRAM_BOT_TOKEN_PATTERN, '[REDACTED_TELEGRAM_TOKEN]')
+    .replace(URL_QUERY_API_KEY_PATTERN, 'key=[REDACTED_API_KEY]')
+    .replace(GOOGLE_API_KEY_PATTERN, '[REDACTED_API_KEY]')
     .replace(ENCRYPTED_BLOB_PATTERN, '[REDACTED_CIPHER]')
     .replace(EMAIL_PATTERN, '[REDACTED_EMAIL]')
     .replace(VN_PHONE_PATTERN, '[REDACTED_PHONE]');

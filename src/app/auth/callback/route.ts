@@ -1,10 +1,7 @@
-import { eq } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
-import { db } from '@/db';
-import { users } from '@/db/schema';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { sanitizeInternalRedirectPath } from '@/lib/utils';
+import { getUserAuthCallbackStatus } from '@/modules/identity';
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
   const requestUrl = new URL(request.url);
@@ -25,25 +22,18 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     return NextResponse.redirect(new URL('/login?error=oauth_failed', request.url));
   }
 
-  await ensureDatabaseReady();
-
-  const existingProfileRows = await db
-    .select({
-      id: users.id,
-      deletedAt: users.deletedAt,
-      isBanned: users.isBanned,
-    })
-    .from(users)
-    .where(eq(users.id, data.user.id))
-    .limit(1);
-
-  const existingProfile = existingProfileRows[0];
+  const existingProfile = await getUserAuthCallbackStatus(data.user.id);
   if (existingProfile?.isBanned) {
     await supabase.auth.signOut();
     return NextResponse.redirect(new URL('/login?error=account_banned', request.url));
   }
 
-  if (!existingProfile || existingProfile.deletedAt !== null) {
+  if (existingProfile && existingProfile.deletedAt !== null) {
+    await supabase.auth.signOut();
+    return NextResponse.redirect(new URL('/login?error=account_deleted', request.url));
+  }
+
+  if (!existingProfile) {
     return NextResponse.redirect(new URL('/onboarding', request.url));
   }
 

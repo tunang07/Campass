@@ -23,8 +23,8 @@ import {
 import {
   createAppointmentInDatabase,
   transitionAppointmentState,
-} from '@/services/appointment.service';
-import { recommendMidpointSafeSpots } from '@/services/metro-midpoint.service';
+} from '@/modules/appointments';
+import { recommendMidpointSafeSpots } from '@/modules/appointments';
 
 describe('Phase 7 DoD — 5-Item Room Clearing Bundle Auto-Update, Metro Haversine Midpoint, Trust Passport & Wishlist', () => {
   it('updates 5-item bundle to 4/5 remaining when 1 item passes, verifies Haversine Metro midpoint, 2-way reviews & Wishlist emails', async () => {

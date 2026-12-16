@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { metric } from '@vercel/functions';
+import { metric } from '@/lib/telemetry';
 import {
   and,
   desc,

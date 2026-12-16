@@ -1,11 +1,24 @@
 # ==============================================================================
-# CamPass v5.1 — Production Stack on Oracle Cloud ARM (VM.Standard.A1.Flex)
-# Node Specs: 2 OCPU ARM64, 12 GB RAM, 50 GB Boot + 100 GB Postgres Block Volume
-# Run from /opt/campass:
-#   docker compose -f deploy/oracle/docker-compose.prod.yml up -d
+# CamPass v5.5 — Zero-Trust Production Stack on Oracle Cloud ARM (VM.Standard.A1.Flex)
+# Node Specs:
+#   - Model A (1 ARM VM): 2 OCPU / 12 GB RAM, 50 GB Boot + 100 GB Postgres Block Volume
+#   - Model B (2 ARM VMs): App VM (2C/12G) + Private DB VM (2C/12G) via POSTGRES_HOST=10.0.2.x
+# Security Fortress:
+#   - 3-tier PostgreSQL roles: POSTGRES_SUPERUSER (bootstrap only), campass_migrator
+#     (NOSUPERUSER migrations/backup), campass_runtime (NOSUPERUSER NOBYPASSRLS web app)
+#   - Isolated `campass_db_internal` (`internal: true`): PostgreSQL has ZERO internet egress
+#   - Pre-baked `Dockerfile.cron`: all CLI tools compiled into image at build time
+#   - JSON log rotation (`20m` x `5`) on every service to protect 50 GB Boot Volume
+#   - Uptime Kuma moved to `profiles: ["local-monitor"]` (runs on E2.1.Micro by default)
 # ==============================================================================
 
 name: campass-prod
+
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
 
 services:
   postgres:
@@ -15,8 +28,11 @@ services:
     shm_size: 512mb
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-campass}
-      POSTGRES_USER: ${POSTGRES_USER:-campass_app}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in /etc/campass/.env.production}
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-campass_pg_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?Set POSTGRES_SUPERUSER_PASSWORD in /etc/campass/.env.production}
+      POSTGRES_SUPERUSER: ${POSTGRES_SUPERUSER:-campass_pg_admin}
+      CAMPASS_MIGRATOR_PASSWORD: ${CAMPASS_MIGRATOR_PASSWORD:?Set CAMPASS_MIGRATOR_PASSWORD in /etc/campass/.env.production}
+      CAMPASS_RUNTIME_PASSWORD: ${CAMPASS_RUNTIME_PASSWORD:?Set CAMPASS_RUNTIME_PASSWORD in /etc/campass/.env.production}
       TZ: Asia/Ho_Chi_Minh
       PGTZ: Asia/Ho_Chi_Minh
     command:
@@ -26,22 +42,45 @@ services:
     volumes:
       - /mnt/campass-pgdata/pg16:/var/lib/postgresql/data
       - ./postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro
-    # Bind ONLY to loopback so DB is unreachable from public internet;
-    # accessible via OCI Bastion SSH port-forwarding when debugging.
+      - ./postgres/ensure-least-privilege-roles.sh:/docker-entrypoint-initdb.d/01-ensure-least-privilege-roles.sh:ro
+    # Bind strictly to loopback (or Private VCN IP on Dedicated DB VM) — NEVER public internet
     ports:
-      - "127.0.0.1:5432:5432"
+      - "${POSTGRES_BIND_IP:-127.0.0.1}:5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-campass_app} -d ${POSTGRES_DB:-campass}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-campass_pg_admin} -d ${POSTGRES_DB:-campass}"]
       interval: 10s
       timeout: 5s
       retries: 6
       start_period: 15s
+    logging: *default-logging
     deploy:
       resources:
         limits:
           memory: 4G
     networks:
-      - campass_internal
+      - campass_db_internal
+
+  migrator:
+    image: ${CAMPASS_IMAGE:-ghcr.io/doantunanghy/campass:latest}
+    container_name: campass-migrator
+    profiles: ["migrate"]
+    restart: "no"
+    env_file:
+      - /etc/campass/.env.production
+    environment:
+      NODE_ENV: production
+      DATABASE_MIGRATOR_URL: ${DATABASE_MIGRATOR_URL:?Set DATABASE_MIGRATOR_URL (campass_migrator) in /etc/campass/.env.production}
+      DATABASE_URL: ${DATABASE_MIGRATOR_URL:?Set DATABASE_MIGRATOR_URL (campass_migrator) in /etc/campass/.env.production}
+      DIRECT_URL: ${DATABASE_MIGRATOR_URL:?Set DATABASE_MIGRATOR_URL (campass_migrator) in /etc/campass/.env.production}
+      POSTGRES_SUPERUSER_PASSWORD: ""
+    command: ["node", "/app/deploy/oracle/run-migrations.mjs"]
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    networks:
+      - campass_db_internal
 
   web:
     image: ${CAMPASS_IMAGE:-ghcr.io/doantunanghy/campass:latest}
@@ -57,6 +96,14 @@ services:
       PORT: 3000
       HOSTNAME: 0.0.0.0
       NODE_OPTIONS: "--max-old-space-size=3072"
+      # Runtime application strictly uses least-privilege `campass_runtime` (NOSUPERUSER NOBYPASSRLS, 15s timeout)
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL (campass_runtime) in /etc/campass/.env.production}
+      DIRECT_URL: ${DATABASE_URL:?Set DATABASE_URL (campass_runtime) in /etc/campass/.env.production}
+      # Explicitly scrub superuser & migrator secrets from Next.js runtime process environment
+      POSTGRES_SUPERUSER: ""
+      POSTGRES_SUPERUSER_PASSWORD: ""
+      CAMPASS_MIGRATOR_PASSWORD: ""
+      DATABASE_MIGRATOR_URL: ""
     depends_on:
       postgres:
         condition: service_healthy
@@ -66,13 +113,14 @@ services:
       timeout: 5s
       retries: 5
       start_period: 25s
+    logging: *default-logging
     deploy:
       resources:
         limits:
           memory: 4G
     networks:
-      - campass_internal
-      - campass_edge
+      - campass_db_internal
+      - campass_egress
 
   caddy:
     image: caddy:2-alpine
@@ -84,7 +132,6 @@ services:
     ports:
       - "80:80"
       - "443:443"
-      - "443:443/udp"
     environment:
       CAMPASS_DOMAIN: ${CAMPASS_DOMAIN:-campass.doantunanghy.dpdns.org}
     volumes:
@@ -93,19 +140,23 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2019/config/ >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2020/healthz >/dev/null || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
+    logging: *default-logging
     deploy:
       resources:
         limits:
           memory: 512M
     networks:
-      - campass_edge
+      - campass_egress
 
   cron-worker:
-    image: node:22-alpine
+    image: ${CAMPASS_CRON_IMAGE:-campass-cron-worker:latest}
+    build:
+      context: ../..
+      dockerfile: deploy/oracle/Dockerfile.cron
     container_name: campass-cron-worker
     restart: unless-stopped
     env_file:
@@ -113,50 +164,46 @@ services:
     environment:
       TZ: Asia/Ho_Chi_Minh
       INTERNAL_WEB_URL: http://web:3000
-      PGHOST: postgres
-      PGPORT: 5432
+      PGHOST: ${POSTGRES_HOST:-postgres}
+      PGPORT: ${POSTGRES_PORT:-5432}
       PGDATABASE: ${POSTGRES_DB:-campass}
-      PGUSER: ${POSTGRES_USER:-campass_app}
-      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in /etc/campass/.env.production}
+      PGUSER: ${POSTGRES_BACKUP_USER:-campass_migrator}
+      PGPASSWORD: ${CAMPASS_MIGRATOR_PASSWORD:?Set CAMPASS_MIGRATOR_PASSWORD in /etc/campass/.env.production}
+      PGOPTIONS: "-c statement_timeout=0 -c lock_timeout=15000"
+      POSTGRES_SUPERUSER_PASSWORD: ""
     volumes:
-      - ./cron-outbox-and-backup.sh:/usr/local/bin/campass-cron.sh:ro
-      - ./oci-s3-upload.mjs:/usr/local/bin/oci-s3-upload.mjs:ro
       - /var/backups/campass:/var/backups/campass
     depends_on:
       postgres:
         condition: service_healthy
       web:
         condition: service_healthy
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        apk add --no-cache curl openssl postgresql16-client tzdata >/dev/null &&
-        chmod +x /usr/local/bin/campass-cron.sh &&
-        printf '* * * * * /usr/local/bin/campass-cron.sh outbox >> /proc/1/fd/1 2>&1\n30 2 * * * /usr/local/bin/campass-cron.sh backup >> /proc/1/fd/1 2>&1\n' > /etc/crontabs/root &&
-        echo "[cron-worker] Started (outbox every 1m, encrypted OCI S3 backup daily 02:30 ICT)" &&
-        exec crond -f -l 6
+    logging: *default-logging
     deploy:
       resources:
         limits:
           memory: 512M
     networks:
-      - campass_internal
+      - campass_db_internal
+      - campass_egress
 
   uptime-kuma:
     image: louislam/uptime-kuma:1
     container_name: campass-uptime-kuma
+    profiles: ["local-monitor"]
     restart: unless-stopped
     environment:
       TZ: Asia/Ho_Chi_Minh
       NODE_OPTIONS: "--max-old-space-size=256"
     volumes:
       - uptime_kuma_data:/app/data
+    logging: *default-logging
     deploy:
       resources:
         limits:
           memory: 384M
     networks:
-      - campass_edge
+      - campass_egress
 
 volumes:
   caddy_data:
@@ -164,8 +211,10 @@ volumes:
   uptime_kuma_data:
 
 networks:
-  campass_internal:
+  # Completely isolated DB network (`internal: true`) — postgres has ZERO internet egress
+  campass_db_internal:
+    driver: bridge
+    internal: true
+  campass_egress:
     driver: bridge
     internal: false
-  campass_edge:
-    driver: bridge

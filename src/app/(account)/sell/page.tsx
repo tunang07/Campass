@@ -1,10 +1,9 @@
-import { and, asc, eq } from 'drizzle-orm';
 import { redirect } from 'next/navigation';
 import { SellListingForm } from '@/components/listings/SellListingForm';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
-import { db } from '@/db';
-import { categories, hanoiLandmarks, listingBundles } from '@/db/schema';
 import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
+import { listAllHanoiLandmarks } from '@/lib/dal/reference-data';
+import { listActiveBundleOptionsForSeller } from '@/modules/bundles';
+import { listCategoriesFromDb } from '@/modules/catalog';
 
 export default async function SellPage(): Promise<React.JSX.Element> {
   let profile: Awaited<ReturnType<typeof requireUser>>;
@@ -17,20 +16,10 @@ export default async function SellPage(): Promise<React.JSX.Element> {
     redirect('/login?next=/sell');
   }
 
-  await ensureDatabaseReady();
-
   const [allCategories, allLandmarks, myBundles] = await Promise.all([
-    db.select().from(categories).orderBy(asc(categories.sortOrder)),
-    db.select().from(hanoiLandmarks).orderBy(asc(hanoiLandmarks.name)),
-    db
-      .select({ id: listingBundles.id, title: listingBundles.title })
-      .from(listingBundles)
-      .where(
-        and(
-          eq(listingBundles.sellerId, profile.id),
-          eq(listingBundles.status, 'ACTIVE')
-        )
-      ),
+    listCategoriesFromDb(),
+    listAllHanoiLandmarks(),
+    listActiveBundleOptionsForSeller(profile.id),
   ]);
 
   return (

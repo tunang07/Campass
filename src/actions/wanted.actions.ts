@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { db } from '@/db';
+import { updateStorefrontCacheTags } from '@/lib/cache';
 import { createAuthenticatedAction } from '@/lib/security/action-gateway';
 import {
   closeWantedRequestForBuyer,
@@ -43,6 +44,10 @@ const createWantedRequestGateway = createAuthenticatedAction(
   async ({ user, input }) => {
     const res = await createWantedRequestForUser(user.id, input, db);
     if (res.ok) {
+      updateStorefrontCacheTags({
+        wantedRequests: true,
+        bookSwap: true,
+      });
       revalidatePath('/wanted');
       revalidatePath('/book-swap');
     }
@@ -71,6 +76,9 @@ const pitchListingToWantedGateway = createAuthenticatedAction(
   async ({ user, input }) => {
     const res = await pitchListingToWantedForSeller(user.id, input, db);
     if (res.ok) {
+      updateStorefrontCacheTags({
+        wantedRequests: true,
+      });
       revalidatePath('/wanted');
     }
     return res;
@@ -96,6 +104,10 @@ const closeWantedRequestGateway = createAuthenticatedAction(
   async ({ user, input }) => {
     const res = await closeWantedRequestForBuyer(user.id, input, db);
     if (res.ok) {
+      updateStorefrontCacheTags({
+        wantedRequests: true,
+        bookSwap: true,
+      });
       revalidatePath('/wanted');
       revalidatePath('/book-swap');
     }

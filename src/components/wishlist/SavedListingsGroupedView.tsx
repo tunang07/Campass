@@ -16,16 +16,16 @@ import {
   HANOI_DISTRICT_LABELS,
 } from '@/lib/constants/locations';
 import {
-  cn,
   formatReferencePriceVnd,
   formatUsernameHandle,
   getInitials,
 } from '@/lib/utils';
 import { groupSavedListingsBySeller } from '@/lib/wishlist/group-by-seller';
-import type { ListingCardDto } from '@/services/search.service';
+import type { ListingCardDto } from '@/modules/search';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
 export function SavedListingsGroupedView({
   items,
@@ -45,7 +45,13 @@ export function SavedListingsGroupedView({
   );
 
   return (
-    <div className="space-y-4">
+    <Tabs
+      value={viewMode}
+      onValueChange={(next) =>
+        setViewMode(next === 'grid' ? 'grid' : 'grouped')
+      }
+      className="space-y-4"
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-600">
           <span>
@@ -61,51 +67,36 @@ export function SavedListingsGroupedView({
           ) : null}
         </div>
 
-        <div
-          role="tablist"
+        <TabsList
           aria-label="Chế độ xem tin đã lưu"
-          className="inline-flex items-center rounded-lg border border-zinc-200 bg-white p-0.5"
+          className="rounded-lg border border-zinc-200 bg-white p-0.5"
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={viewMode === 'grouped'}
-            onClick={() => setViewMode('grouped')}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer',
-              viewMode === 'grouped'
-                ? 'bg-zinc-900 text-white'
-                : 'text-zinc-600 hover:text-zinc-900'
-            )}
+          <TabsTrigger
+            value="grouped"
+            className="rounded-md px-3 py-1.5 text-xs data-[state=active]:bg-zinc-900 data-[state=active]:text-white"
           >
             <Users className="h-3.5 w-3.5" />
             Gom theo người bán
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={viewMode === 'grid'}
-            onClick={() => setViewMode('grid')}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer',
-              viewMode === 'grid'
-                ? 'bg-zinc-900 text-white'
-                : 'text-zinc-600 hover:text-zinc-900'
-            )}
+          </TabsTrigger>
+          <TabsTrigger
+            value="grid"
+            className="rounded-md px-3 py-1.5 text-xs data-[state=active]:bg-zinc-900 data-[state=active]:text-white"
           >
             <LayoutGrid className="h-3.5 w-3.5" />
             Lưới tất cả
-          </button>
-        </div>
+          </TabsTrigger>
+        </TabsList>
       </div>
 
-      {viewMode === 'grid' ? (
+      <TabsContent value="grid">
         <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5 md:grid-cols-3 lg:grid-cols-4">
           {items.map((item) => (
             <ListingCard key={item.id} item={item} />
           ))}
         </div>
-      ) : (
+      </TabsContent>
+
+      <TabsContent value="grouped">
         <div className="space-y-5">
           {sellerGroups.map((group) => (
             <section
@@ -193,7 +184,7 @@ export function SavedListingsGroupedView({
             </section>
           ))}
         </div>
-      )}
-    </div>
+      </TabsContent>
+    </Tabs>
   );
 }

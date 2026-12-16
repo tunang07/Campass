@@ -1,6 +1,5 @@
 import type { Metadata, Viewport } from 'next';
 import { Be_Vietnam_Pro } from 'next/font/google';
-import { Analytics } from '@vercel/analytics/next';
 import { Toaster } from 'sonner';
 import { AppProviders } from '@/components/shared/AppProviders';
 import { DOMAIN_TOPOLOGY } from '@/lib/domain';
@@ -47,7 +46,6 @@ export default function RootLayout({
         <AppProviders>
           {children}
           <Toaster position="bottom-right" richColors closeButton />
-          {process.env.VERCEL === '1' ? <Analytics /> : null}
         </AppProviders>
       </body>
     </html>

@@ -1,20 +1,120 @@
 import 'server-only';
 
-import { metric } from '@vercel/functions';
-import { and, eq, gte, isNull } from 'drizzle-orm';
+import { metric } from '@/lib/telemetry';
+import { and, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type AppDatabase } from '@/db';
-import { listings, priceOffers, type PriceOfferStatus } from '@/db/schema';
-import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/modules/outbox';
+import { ensureDatabaseReady } from '@/db/ensure-ready';
+import {
+  conversations,
+  listings,
+  messages,
+  priceOffers,
+  type PriceOfferStatus,
+} from '@/db/schema';
+import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/lib/outbox';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
 export const OFFER_MIN_LISTING_PRICE_VND = 20_000;
 export const OFFER_ROUNDING_STEP_VND = 5_000;
 export const OFFER_PENDING_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const ALLOWED_OFFER_DISCOUNT_PERCENTS = [5, 10, 15] as const;
+export const PRICE_OFFER_RESPONDED_TOPIC = 'PRICE_OFFER_RESPONDED' as const;
 
 export type OfferDiscountPercent =
   (typeof ALLOWED_OFFER_DISCOUNT_PERCENTS)[number];
+
+export interface ActivePriceOfferSummaryDto {
+  id: string;
+  offeredPriceVnd: number;
+  discountPercent: OfferDiscountPercent;
+  status: 'PENDING' | 'ACCEPTED' | 'AUTO_ACCEPTED';
+  expiresAt: string;
+}
+
+export function computePriceOfferExpiresAt(offer: {
+  status: PriceOfferStatus;
+  createdAt: Date;
+  respondedAt: Date | null;
+}): Date {
+  const baseDate =
+    (offer.status === 'ACCEPTED' || offer.status === 'AUTO_ACCEPTED') &&
+    offer.respondedAt
+      ? offer.respondedAt
+      : offer.createdAt;
+  return new Date(baseDate.getTime() + OFFER_PENDING_WINDOW_MS);
+}
+
+export async function getActivePriceOfferForListingBuyer(
+  database: AppDatabase = db,
+  params: {
+    listingId: string;
+    buyerId: string;
+    now?: Date;
+  }
+): Promise<ActivePriceOfferSummaryDto | null> {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+  const now = params.now ?? new Date();
+  const rows = await database
+    .select({
+      id: priceOffers.id,
+      offeredPriceVnd: priceOffers.offeredPriceVnd,
+      discountPercent: priceOffers.discountPercent,
+      status: priceOffers.status,
+      createdAt: priceOffers.createdAt,
+      respondedAt: priceOffers.respondedAt,
+    })
+    .from(priceOffers)
+    .where(
+      and(
+        eq(priceOffers.listingId, params.listingId),
+        eq(priceOffers.buyerId, params.buyerId),
+        inArray(priceOffers.status, ['PENDING', 'ACCEPTED', 'AUTO_ACCEPTED'])
+      )
+    )
+    .orderBy(desc(priceOffers.createdAt))
+    .limit(6);
+
+  const unexpired = rows
+    .map((row) => ({
+      row,
+      expiresAt: computePriceOfferExpiresAt(row),
+    }))
+    .filter((entry) => entry.expiresAt.getTime() > now.getTime());
+
+  const acceptedEntry = unexpired.find(
+    (entry) =>
+      entry.row.status === 'ACCEPTED' || entry.row.status === 'AUTO_ACCEPTED'
+  );
+  const chosen = acceptedEntry ?? unexpired[0];
+  if (!chosen) {
+    return null;
+  }
+
+  const normalizedDiscount: OfferDiscountPercent =
+    chosen.row.discountPercent === 5 ||
+    chosen.row.discountPercent === 10 ||
+    chosen.row.discountPercent === 15
+      ? chosen.row.discountPercent
+      : 5;
+
+  const activeStatus: 'PENDING' | 'ACCEPTED' | 'AUTO_ACCEPTED' =
+    chosen.row.status === 'AUTO_ACCEPTED'
+      ? 'AUTO_ACCEPTED'
+      : chosen.row.status === 'ACCEPTED'
+        ? 'ACCEPTED'
+        : 'PENDING';
+
+  return {
+    id: chosen.row.id,
+    offeredPriceVnd: chosen.row.offeredPriceVnd,
+    discountPercent: normalizedDiscount,
+    status: activeStatus,
+    expiresAt: chosen.expiresAt.toISOString(),
+  };
+}
 
 export const submitPriceOfferSchema = z
   .object({
@@ -225,6 +325,50 @@ export async function submitPriceOfferForBuyer(params: {
         .returning({ id: priceOffers.id });
 
       const offerId = inserted[0]!.id;
+      const formattedOfferVnd = `${new Intl.NumberFormat('vi-VN').format(offeredPriceVnd)}đ`;
+      const offerMessageContent = hitsAutoAcceptFloor
+        ? `Đề nghị trả giá văn minh ${formattedOfferVnd} (-${discountPercent}%) đã được hệ thống tự động chấp nhận theo mức giá sàn của người bán.`
+        : `Đã gửi đề nghị trả giá văn minh ${formattedOfferVnd} (-${discountPercent}%) — đang chờ người bán phản hồi trong 24 giờ.`;
+      const offerMessagePreview = offerMessageContent.slice(0, 140);
+
+      const upsertedConvRows = await tx
+        .insert(conversations)
+        .values({
+          listingId: listing.id,
+          buyerId: params.buyerId,
+          sellerId: listing.sellerId,
+          lastMessageAt: now,
+          lastMessagePreview: offerMessagePreview,
+          lastMessageSenderId: params.buyerId,
+          unreadCountSeller: 1,
+        })
+        .onConflictDoUpdate({
+          target: [conversations.listingId, conversations.buyerId],
+          set: {
+            lastMessageAt: now,
+            lastMessagePreview: offerMessagePreview,
+            lastMessageSenderId: params.buyerId,
+            unreadCountSeller: sql`${conversations.unreadCountSeller} + 1`,
+          },
+        })
+        .returning({ id: conversations.id });
+
+      const convRow = upsertedConvRows[0];
+      if (convRow) {
+        await tx.insert(messages).values({
+          conversationId: convRow.id,
+          senderId: params.buyerId,
+          messageType: 'PRICE_OFFER',
+          content: offerMessageContent,
+          metadata: {
+            offeredPriceVnd,
+            ...(hitsAutoAcceptFloor
+              ? { agreedReferencePriceVnd: offeredPriceVnd }
+              : {}),
+          },
+          createdAt: now,
+        });
+      }
 
       if (status === 'PENDING') {
         await enqueueOutboxEvent(tx, {
@@ -263,6 +407,7 @@ export async function submitPriceOfferForBuyer(params: {
 
 /**
  * Người bán bấm Đồng ý hoặc Từ chối 1 chạm đối với đề nghị trả giá đang `PENDING`.
+ * Thứ tự khóa chống deadlock: `listings` (FOR UPDATE) -> `price_offers` (FOR UPDATE).
  */
 export async function respondPriceOfferForSeller(params: {
   sellerId: string;
@@ -281,7 +426,41 @@ export async function respondPriceOfferForSeller(params: {
   const database = params.database ?? db;
   const now = params.now ?? new Date();
 
+  const lookupRows = await database
+    .select({
+      id: priceOffers.id,
+      listingId: priceOffers.listingId,
+      sellerId: priceOffers.sellerId,
+    })
+    .from(priceOffers)
+    .where(eq(priceOffers.id, parsed.data.offerId))
+    .limit(1);
+
+  const lookupOffer = lookupRows[0];
+  if (!lookupOffer) {
+    return actionErr('VALIDATION_ERROR', 'Đề nghị trả giá không tồn tại.');
+  }
+
+  if (lookupOffer.sellerId !== params.sellerId) {
+    return actionErr(
+      'FORBIDDEN',
+      'Bạn không có quyền phản hồi đề nghị trả giá của tin đăng khác.'
+    );
+  }
+
   return database.transaction(async (tx) => {
+    const listingRows = await tx
+      .select({
+        id: listings.id,
+        sellerId: listings.sellerId,
+        status: listings.status,
+        deletedAt: listings.deletedAt,
+      })
+      .from(listings)
+      .where(eq(listings.id, lookupOffer.listingId))
+      .limit(1)
+      .for('update');
+
     const rows = await tx
       .select()
       .from(priceOffers)
@@ -301,10 +480,34 @@ export async function respondPriceOfferForSeller(params: {
       );
     }
 
+    const listing = listingRows[0];
+    if (!listing || listing.deletedAt !== null || listing.status !== 'ACTIVE') {
+      return actionErr(
+        'CONFLICT',
+        'Chỉ có thể duyệt trả giá khi tin đăng đang mở bán (ACTIVE).'
+      );
+    }
+
     if (offer.status !== 'PENDING') {
       return actionErr(
         'CONFLICT',
         `Đề nghị trả giá này đã ở trạng thái ${offer.status}.`
+      );
+    }
+
+    const offerExpiresAt = computePriceOfferExpiresAt(offer);
+    if (offerExpiresAt.getTime() <= now.getTime()) {
+      await tx
+        .update(priceOffers)
+        .set({
+          status: 'EXPIRED',
+          respondedAt: now,
+        })
+        .where(eq(priceOffers.id, offer.id));
+
+      return actionErr(
+        'CONFLICT',
+        'Đề nghị trả giá này đã quá hạn 24 giờ và hết hiệu lực.'
       );
     }
 
@@ -318,6 +521,68 @@ export async function respondPriceOfferForSeller(params: {
         respondedAt: now,
       })
       .where(eq(priceOffers.id, offer.id));
+
+    const formattedOfferVnd = `${new Intl.NumberFormat('vi-VN').format(offer.offeredPriceVnd)}đ`;
+    const replyContent =
+      nextStatus === 'ACCEPTED'
+        ? `Người bán đã đồng ý mức trả giá ${formattedOfferVnd} (-${offer.discountPercent}%). Bạn có thể bấm đặt lịch hẹn xem đồ ngay theo mức giá chốt này!`
+        : `Người bán đã từ chối mức trả giá ${formattedOfferVnd} (-${offer.discountPercent}%). Hai bên có thể trao đổi thêm trong phòng chat.`;
+    const replyPreview = replyContent.slice(0, 140);
+
+    const upsertedConvRows = await tx
+      .insert(conversations)
+      .values({
+        listingId: listing.id,
+        buyerId: offer.buyerId,
+        sellerId: offer.sellerId,
+        lastMessageAt: now,
+        lastMessagePreview: replyPreview,
+        lastMessageSenderId: params.sellerId,
+        unreadCountBuyer: 1,
+      })
+      .onConflictDoUpdate({
+        target: [conversations.listingId, conversations.buyerId],
+        set: {
+          lastMessageAt: now,
+          lastMessagePreview: replyPreview,
+          lastMessageSenderId: params.sellerId,
+          unreadCountBuyer: sql`${conversations.unreadCountBuyer} + 1`,
+        },
+      })
+      .returning({ id: conversations.id });
+
+    const convId = upsertedConvRows[0]?.id;
+    if (convId) {
+      await tx.insert(messages).values({
+        conversationId: convId,
+        senderId: params.sellerId,
+        messageType: 'PRICE_OFFER',
+        content: replyContent,
+        metadata: {
+          offeredPriceVnd: offer.offeredPriceVnd,
+          ...(nextStatus === 'ACCEPTED'
+            ? { agreedReferencePriceVnd: offer.offeredPriceVnd }
+            : {}),
+        },
+        createdAt: now,
+      });
+    }
+
+    await enqueueOutboxEvent(tx, {
+      topic: PRICE_OFFER_RESPONDED_TOPIC,
+      aggregateId: offer.id,
+      idempotencyKey: `price-offer-responded:${offer.id}:${nextStatus}`,
+      payload: {
+        offerId: offer.id,
+        listingId: listing.id,
+        buyerId: offer.buyerId,
+        sellerId: offer.sellerId,
+        offeredPriceVnd: offer.offeredPriceVnd,
+        discountPercent: offer.discountPercent,
+        decision: nextStatus,
+        ...(convId ? { conversationId: convId } : {}),
+      },
+    });
 
     return actionOk({
       offerId: offer.id,

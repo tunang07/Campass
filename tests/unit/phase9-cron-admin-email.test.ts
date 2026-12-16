@@ -4,7 +4,7 @@ import { unaccent } from '@electric-sql/pglite/contrib/unaccent';
 import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { describe, expect, it } from 'vitest';
-import { moderateListingAsStaff } from '@/lib/admin/admin-mutations';
+import { moderateListingAsStaff } from '@/modules/moderation';
 import { getAdminOverviewData } from '@/lib/dal/admin';
 import { createListingForUser } from '@/modules/catalog';
 import { dispatchPendingOutboxBatch } from '@/modules/outbox';
@@ -22,8 +22,8 @@ import {
 import {
   createAppointmentInDatabase,
   transitionAppointmentState,
-} from '@/services/appointment.service';
-import { dispatchUpcomingAppointmentReminders } from '@/services/reminder.service';
+} from '@/modules/appointments';
+import { dispatchUpcomingAppointmentReminders } from '@/modules/appointments';
 
 describe('Phase 9 DoD — pg_cron Stored Procedures, Analytical Views, /admin RBAC & 3 EmailProvider Flows', () => {
   it('enforces ADMIN role, runs 1-click moderation, executes pg_cron expiry/cleanup procedures, and verifies all 3 console email flows', async () => {
@@ -255,11 +255,13 @@ describe('Phase 9 DoD — pg_cron Stored Procedures, Analytical Views, /admin RB
         now: reminderNow,
       });
 
+      // ACCEPT_RESERVE đã xếp hàng sẵn `appt-rem-2h:<id>` vào Transactional Outbox;
+      // gọi thêm dispatchUpcomingAppointmentReminders phải khử trùng idempotent (0 bắn đúp trực tiếp).
       const remResult = await dispatchUpcomingAppointmentReminders(
         testDb,
         reminderNow
       );
-      expect(remResult.emailsDispatched).toBe(2);
+      expect(remResult.emailsDispatched).toBe(0);
 
       // Flow C: WISHLIST_MATCH
       await createWishlistAlertForUser(

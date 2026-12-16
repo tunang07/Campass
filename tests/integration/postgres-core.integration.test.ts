@@ -8,8 +8,8 @@ import type { AppDatabase } from '@/db';
 import { applyMigrationsToPglite } from '@/db/migrate-runner';
 import * as schema from '@/db/schema';
 import { DEMO_USERS, seedDatabase } from '@/db/seed';
-import { boostListingWithCamCoin } from '@/services/camcoin.service';
-import { searchListings } from '@/services/search.service';
+import { boostListingWithCamCoin } from '@/modules/camcoin';
+import { searchListings } from '@/modules/search';
 
 describe('Phase 10 Integration Suite — Real PostgreSQL 16 Engine (15 Tables, RLS, Triggers, Partial Unique Index, FOR UPDATE & pg_trgm)', () => {
   let pglite: PGlite;
@@ -26,8 +26,8 @@ describe('Phase 10 Integration Suite — Real PostgreSQL 16 Engine (15 Tables, R
     await pglite.close();
   });
 
-  it('1. verifies all 25 public 3NF tables exist with Row Level Security (RLS) enabled 100%', async () => {
-    const expected25Tables = [
+  it('1. verifies all 26 public 3NF tables exist with Row Level Security (RLS) enabled 100%', async () => {
+    const expected26Tables = [
       'users',
       'hanoi_landmarks',
       'categories',
@@ -53,6 +53,7 @@ describe('Phase 10 Integration Suite — Real PostgreSQL 16 Engine (15 Tables, R
       'wanted_requests',
       'wanted_pitches',
       'giveaway_claims',
+      'phone_reveal_audit_logs',
     ];
 
     const res = await pglite.query<{ tablename: string; rowsecurity: boolean }>(`
@@ -63,9 +64,9 @@ describe('Phase 10 Integration Suite — Real PostgreSQL 16 Engine (15 Tables, R
     `);
 
     const map = new Map(res.rows.map((r) => [r.tablename, r.rowsecurity]));
-    expect(map.size).toBe(25);
+    expect(map.size).toBe(26);
 
-    for (const tbl of expected25Tables) {
+    for (const tbl of expected26Tables) {
       expect(map.get(tbl), `Table ${tbl} must exist and enable RLS`).toBe(true);
     }
   });

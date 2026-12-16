@@ -1,8 +1,33 @@
 export type AgeTier = 'UNDER_16' | 'MINOR_16_17' | 'ADULT_18_PLUS';
 
-export const MINOR_MAX_LISTING_PRICE_VND = 3_000_000;
+export const MINOR_16_17_MAX_PRICE_VND = 3_000_000;
+export const MINOR_MAX_LISTING_PRICE_VND = MINOR_16_17_MAX_PRICE_VND;
 export const MINOR_SAFE_HOUR_START = 7; // 07:00 Asia/Ho_Chi_Minh
 export const MINOR_SAFE_HOUR_END = 19; // 19:00 Asia/Ho_Chi_Minh
+
+export function filterCategoriesForAgeTier<
+  T extends { requiresAdult18Plus: boolean },
+>(categories: readonly T[], ageTier: AgeTier | null | undefined): T[] {
+  if (ageTier === 'UNDER_16') {
+    return [];
+  }
+  if (ageTier === 'MINOR_16_17') {
+    return categories.filter((c) => !c.requiresAdult18Plus);
+  }
+  return [...categories];
+}
+
+export function filterLandmarksForAgeTier<
+  T extends { isMinorSafeSpot: boolean },
+>(landmarks: readonly T[], ageTier: AgeTier | null | undefined): T[] {
+  if (ageTier === 'UNDER_16') {
+    return [];
+  }
+  if (ageTier === 'MINOR_16_17') {
+    return landmarks.filter((lm) => lm.isMinorSafeSpot);
+  }
+  return [...landmarks];
+}
 
 interface YmdParts {
   year: number;

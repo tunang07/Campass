@@ -7,6 +7,7 @@
  */
 
 export const CLIENT_COMPRESS_MAX_DIMENSION_PX = 1280;
+export const MAX_IMAGE_DIMENSION_PX = 1200;
 export const CLIENT_COMPRESS_INITIAL_QUALITY = 0.82;
 export const CLIENT_COMPRESS_TARGET_MAX_BYTES = 250 * 1024; // <= 250KB
 export const CLIENT_COMPRESS_MAX_INPUT_BYTES = 15 * 1024 * 1024; // 15MB
@@ -59,6 +60,18 @@ export function computeConstrainedDimensions(
   };
 }
 
+export function calculateResizedDimensions(
+  originalWidth: number,
+  originalHeight: number,
+  maxDimension: number = MAX_IMAGE_DIMENSION_PX
+): { width: number; height: number } {
+  return computeConstrainedDimensions(
+    originalWidth,
+    originalHeight,
+    maxDimension
+  );
+}
+
 export function isHeicOrHeifFile(file: { name: string; type: string }): boolean {
   const lowerType = file.type.toLowerCase();
   const lowerName = file.name.toLowerCase();
@@ -68,6 +81,10 @@ export function isHeicOrHeifFile(file: { name: string; type: string }): boolean 
     lowerName.endsWith('.heic') ||
     lowerName.endsWith('.heif')
   );
+}
+
+export function isHeicFile(file: File): boolean {
+  return isHeicOrHeifFile(file);
 }
 
 /**

@@ -1,7 +1,5 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { ensureDatabaseReady } from '@/db/ensure-ready';
-import { db } from '@/db';
 import { MyBundlesManager } from '@/components/bundles/MyBundlesManager';
 import { listMyBundles } from '@/lib/bundles/my-bundles';
 import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
@@ -18,8 +16,7 @@ export default async function DashboardBundlesPage(): Promise<React.JSX.Element>
     redirect('/login?next=/dashboard/bundles');
   }
 
-  await ensureDatabaseReady();
-  const bundles = await listMyBundles(profile.id, db);
+  const bundles = await listMyBundles(profile.id);
 
   return (
     <div className="mx-auto w-full max-w-4xl space-y-5 px-4 py-6 sm:px-6">

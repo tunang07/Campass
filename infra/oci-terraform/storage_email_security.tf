@@ -122,7 +122,7 @@ resource "oci_bastion_bastion" "campass_bastion" {
   bastion_type                 = "STANDARD"
   compartment_id               = var.compartment_ocid
   name                         = "campass-ops-bastion"
-  target_subnet_id             = oci_core_subnet.public_subnet.id
+  target_subnet_id             = var.arm_assign_public_ip ? oci_core_subnet.public_subnet.id : oci_core_subnet.private_subnet.id
   client_cidr_block_allow_list = ["0.0.0.0/0"]
   max_session_ttl_in_seconds   = 10800 # 3 hours max ephemeral session
 }

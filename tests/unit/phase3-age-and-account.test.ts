@@ -17,11 +17,14 @@ import {
   evaluateDynamicAgeTier,
   isMeetupTimeSafeForMinor,
 } from '@/lib/age-guard';
-import { decryptSensitiveText } from '@/lib/crypto';
+import {
+  buildUserPhoneAad,
+  decryptSensitiveText,
+} from '@/lib/crypto';
 import {
   clearDeletedImageKitAuditForTesting,
   getDeletedImageKitFileIdsForTesting,
-} from '@/services/imagekit.service';
+} from '@/modules/media';
 
 describe('Phase 3 DoD — Dynamic Age Gate (Asia/Ho_Chi_Minh), v1: Phone Encryption & Right to Erasure', () => {
   it('evaluates dynamic age accurately across UTC vs Asia/Ho_Chi_Minh birthday boundary', () => {
@@ -115,7 +118,11 @@ describe('Phase 3 DoD — Dynamic Age Gate (Asia/Ho_Chi_Minh), v1: Phone Encrypt
       expect(storedUser.phoneEncrypted).toBeTruthy();
       expect(storedUser.phoneEncrypted?.startsWith('v1:')).toBe(true);
       expect(storedUser.phoneEncrypted).not.toContain('976543210');
-      expect(decryptSensitiveText(storedUser.phoneEncrypted!)).toBe('0976543210');
+      expect(
+        decryptSensitiveText(storedUser.phoneEncrypted!, {
+          aad: buildUserPhoneAad(validId),
+        })
+      ).toBe('0976543210');
 
       // Insert a listing with an ImageKit fileId to verify cleanup upon permanent account deletion
       await testDb.insert(schema.listings).values({

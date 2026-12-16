@@ -1,4 +1,4 @@
-name: Deploy CamPass to Oracle Cloud (ARM64)
+name: Deploy CamPass to Oracle Cloud (ARM64 via OCI Bastion)
 
 on:
   push:
@@ -67,6 +67,24 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Validate Required Production Build-Args (Fail-Closed)
+        env:
+          BUILD_APP_URL: ${{ vars.NEXT_PUBLIC_APP_URL || 'https://campass.doantunanghy.dpdns.org' }}
+          BUILD_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL || '' }}
+        run: |
+          set -euo pipefail
+          APP_URL="$(printf '%s' "${BUILD_APP_URL}" | tr -d '[:space:]')"
+          SUPA_URL="$(printf '%s' "${BUILD_SUPABASE_URL}" | tr -d '[:space:]')"
+          if [ -z "${APP_URL}" ] || [[ "${APP_URL}" != https://* ]]; then
+            echo "❌ Missing or invalid vars.NEXT_PUBLIC_APP_URL (must start with https://)" >&2
+            exit 1
+          fi
+          if [ -z "${SUPA_URL}" ] || [[ "${SUPA_URL}" != https://* ]]; then
+            echo "❌ Missing or invalid vars.NEXT_PUBLIC_SUPABASE_URL (must be non-empty https:// URL before docker build)" >&2
+            exit 1
+          fi
+          echo "✅ Production build-args verified (APP_URL & SUPABASE_URL non-empty HTTPS)."
+
       - name: Set up QEMU (for ARM64 cross-compilation)
         uses: docker/setup-qemu-action@v3
         with:
@@ -106,13 +124,13 @@ jobs:
             NEXT_PUBLIC_APP_URL=${{ vars.NEXT_PUBLIC_APP_URL || 'https://campass.doantunanghy.dpdns.org' }}
             NEXT_PUBLIC_SUPPORT_EMAIL=${{ vars.NEXT_PUBLIC_SUPPORT_EMAIL || 'support@doantunanghy.dpdns.org' }}
             NEXT_PUBLIC_OCI_MEDIA_CDN_URL=${{ vars.NEXT_PUBLIC_OCI_MEDIA_CDN_URL || 'https://media.doantunanghy.dpdns.org' }}
-            NEXT_PUBLIC_SUPABASE_URL=${{ vars.NEXT_PUBLIC_SUPABASE_URL || '' }}
+            NEXT_PUBLIC_SUPABASE_URL=${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
             NEXT_PUBLIC_SUPABASE_ANON_KEY=${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY || '' }}
             NEXT_PUBLIC_TURNSTILE_SITE_KEY=${{ vars.NEXT_PUBLIC_TURNSTILE_SITE_KEY || '' }}
             NEXT_PUBLIC_SENTRY_DSN=${{ vars.NEXT_PUBLIC_SENTRY_DSN || '' }}
 
   deploy:
-    name: Rollout & Migrate on Oracle ARM Node
+    name: Rollout & Migrate on Oracle ARM Node (OCI Bastion SSH)
     needs: build-arm64
     if: >-
       !inputs.skip_deploy &&
@@ -124,50 +142,116 @@ jobs:
       - name: Checkout deployment manifests
         uses: actions/checkout@v4
 
-      - name: Configure SSH key
+      - name: Configure OCI Bastion SSH Tunnel & ProxyCommand
+        env:
+          ORACLE_SSH_HOST: ${{ secrets.ORACLE_SSH_HOST }}
+          ORACLE_SSH_USER: ${{ secrets.ORACLE_SSH_USER || 'ubuntu' }}
+          ORACLE_SSH_PRIVATE_KEY: ${{ secrets.ORACLE_SSH_PRIVATE_KEY }}
+          ORACLE_BASTION_PROXY_COMMAND: ${{ secrets.ORACLE_BASTION_PROXY_COMMAND || '' }}
+          ORACLE_BASTION_SSH_HOST: ${{ secrets.ORACLE_BASTION_SSH_HOST || '' }}
+          ORACLE_BASTION_SESSION_USER: ${{ secrets.ORACLE_BASTION_SESSION_USER || '' }}
+          ORACLE_BASTION_PRIVATE_KEY: ${{ secrets.ORACLE_BASTION_PRIVATE_KEY || '' }}
         run: |
+          set -euo pipefail
           mkdir -p ~/.ssh
-          printf '%s\n' "${{ secrets.ORACLE_SSH_PRIVATE_KEY }}" > ~/.ssh/oracle_deploy
+          chmod 700 ~/.ssh
+
+          printf '%s\n' "${ORACLE_SSH_PRIVATE_KEY}" > ~/.ssh/oracle_deploy
           chmod 600 ~/.ssh/oracle_deploy
-          ssh-keyscan -H "${{ secrets.ORACLE_SSH_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null || true
 
-      - name: Sync Oracle Compose/Caddy/Postgres manifests
+          if [ -n "${ORACLE_BASTION_PRIVATE_KEY}" ]; then
+            printf '%s\n' "${ORACLE_BASTION_PRIVATE_KEY}" > ~/.ssh/oracle_bastion
+            chmod 600 ~/.ssh/oracle_bastion
+          else
+            cp ~/.ssh/oracle_deploy ~/.ssh/oracle_bastion
+            chmod 600 ~/.ssh/oracle_bastion
+          fi
+
+          {
+            echo "Host oracle-prod"
+            echo "  HostName ${ORACLE_SSH_HOST}"
+            echo "  User ${ORACLE_SSH_USER}"
+            echo "  IdentityFile ~/.ssh/oracle_deploy"
+            echo "  IdentitiesOnly yes"
+            echo "  StrictHostKeyChecking accept-new"
+            echo "  ServerAliveInterval 15"
+            echo "  ServerAliveCountMax 4"
+            if [ -n "${ORACLE_BASTION_PROXY_COMMAND}" ]; then
+              echo "  ProxyCommand ${ORACLE_BASTION_PROXY_COMMAND}"
+            elif [ -n "${ORACLE_BASTION_SSH_HOST}" ] && [ -n "${ORACLE_BASTION_SESSION_USER}" ]; then
+              echo "  ProxyCommand ssh -i ~/.ssh/oracle_bastion -o StrictHostKeyChecking=accept-new -W %h:%p ${ORACLE_BASTION_SESSION_USER}@${ORACLE_BASTION_SSH_HOST}"
+            fi
+          } > ~/.ssh/config
+          chmod 600 ~/.ssh/config
+
+      - name: Sync Oracle Compose, Caddy mTLS, Postgres & Backup Stream Tooling
         run: |
+          set -euo pipefail
+          ssh oracle-prod "mkdir -p /opt/campass/deploy/oracle /opt/campass/scripts/lib"
           rsync -az --delete \
-            -e "ssh -i ~/.ssh/oracle_deploy -o StrictHostKeyChecking=accept-new" \
+            --exclude '.env.sniper' \
+            -e "ssh" \
             deploy/oracle/ \
-            "${{ secrets.ORACLE_SSH_USER || 'ubuntu' }}@${{ secrets.ORACLE_SSH_HOST }}:/opt/campass/deploy/oracle/"
+            "oracle-prod:/opt/campass/deploy/oracle/"
+          rsync -az \
+            -e "ssh" \
+            scripts/lib/authenticated-backup-stream.mjs \
+            "oracle-prod:/opt/campass/scripts/lib/authenticated-backup-stream.mjs"
 
-      - name: Pull ARM64 image, migrate PostgreSQL 16 & verify deep health
+      - name: Migrate (campass_migrator), Rollout (campass_runtime) & Fail-Closed Healthcheck
+        env:
+          DEPLOY_IMAGE: ghcr.io/${{ github.repository }}:sha-${{ github.sha }}
+          GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN || '' }}
+          GHCR_USER: ${{ github.actor }}
         run: |
-          ssh -i ~/.ssh/oracle_deploy -o StrictHostKeyChecking=accept-new \
-            "${{ secrets.ORACLE_SSH_USER || 'ubuntu' }}@${{ secrets.ORACLE_SSH_HOST }}" << 'EOF'
+          set -euo pipefail
+          ssh oracle-prod \
+            "DEPLOY_IMAGE='${DEPLOY_IMAGE}' GHCR_PULL_TOKEN='${GHCR_PULL_TOKEN}' GHCR_USER='${GHCR_USER}' bash -s" << 'EOF'
             set -euo pipefail
             cd /opt/campass
 
             # Authenticate GHCR if repository package is private
             if [ -n "${GHCR_PULL_TOKEN:-}" ]; then
-              echo "${GHCR_PULL_TOKEN}" | docker login ghcr.io -u "${GHCR_USER}" --password-stdin
+              printf '%s' "${GHCR_PULL_TOKEN}" | docker login ghcr.io -u "${GHCR_USER}" --password-stdin
             fi
 
-            export CAMPASS_IMAGE="ghcr.io/${{ github.repository }}:sha-${{ github.sha }}"
+            export CAMPASS_IMAGE="${DEPLOY_IMAGE}"
+
+            # 1. Pull new web image and rebuild pre-baked cron-worker (zero runtime apk add)
             docker compose -f deploy/oracle/docker-compose.prod.yml pull web
+            docker compose -f deploy/oracle/docker-compose.prod.yml build cron-worker
+
+            # 2. Ensure postgres is running (in 1-VM mode) before running migrations
+            if [ "${POSTGRES_HOST:-postgres}" = "postgres" ]; then
+              docker compose -f deploy/oracle/docker-compose.prod.yml up -d postgres
+            fi
+
+            # 3. Run idempotent PostgreSQL 16 migrations strictly as `campass_migrator` (DATABASE_MIGRATOR_URL)
+            #    BEFORE restarting `web` (which runs as least-privilege `campass_runtime`).
+            docker compose -f deploy/oracle/docker-compose.prod.yml --profile migrate run --rm --no-deps migrator
+
+            # 4. Roll out least-privilege web + caddy mTLS + cron-worker
             docker compose -f deploy/oracle/docker-compose.prod.yml up -d --remove-orphans
 
-            # Apply idempotent PostgreSQL 16 migrations inside the production web container
-            docker compose -f deploy/oracle/docker-compose.prod.yml exec -T web \
-              node /app/deploy/oracle/run-migrations.mjs
-
-            # Wait up to 45s for local container healthcheck
-            for i in $(seq 1 15); do
-              if curl -fsS http://127.0.0.1:3000/api/health >/dev/null 2>&1 || \
-                 docker compose -f deploy/oracle/docker-compose.prod.yml exec -T web \
-                   curl -fsS http://127.0.0.1:3000/api/health >/dev/null 2>&1; then
-                echo "✅ CamPass ARM64 container healthy."
+            # 5. Fail-Closed Healthcheck Gate (18 attempts x 5s = 90s max)
+            HEALTH_OK=0
+            for i in $(seq 1 18); do
+              HEALTH_BODY="$(docker compose -f deploy/oracle/docker-compose.prod.yml exec -T web \
+                curl -fsS -m 5 http://127.0.0.1:3000/api/health 2>/dev/null || true)"
+              if printf '%s' "${HEALTH_BODY}" | grep -q '"ok":true'; then
+                echo "✅ CamPass ARM64 container healthy on attempt ${i}/18: ${HEALTH_BODY}"
+                HEALTH_OK=1
                 break
               fi
-              sleep 3
+              echo "Waiting for /api/health (${i}/18)..."
+              sleep 5
             done
+
+            if [ "${HEALTH_OK}" -ne 1 ]; then
+              echo "❌ CamPass ARM64 rollout healthcheck FAILED after 18 attempts! Dumping web logs:" >&2
+              docker compose -f deploy/oracle/docker-compose.prod.yml logs --tail=100 web >&2 || true
+              exit 1
+            fi
 
             docker image prune -f --filter "until=168h"
           EOF
@@ -175,6 +259,7 @@ jobs:
       - name: Verify Public Production Deep Healthcheck
         if: secrets.HEALTHCHECK_SECRET != ''
         run: |
+          set -euo pipefail
           HEALTH_URL="${{ vars.NEXT_PUBLIC_APP_URL || 'https://campass.doantunanghy.dpdns.org' }}/api/health?deep=1"
           BODY="$(curl -fsS -m 15 -H "x-health-secret: ${{ secrets.HEALTHCHECK_SECRET }}" "${HEALTH_URL}")"
           echo "${BODY}"

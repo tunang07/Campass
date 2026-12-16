@@ -12,12 +12,12 @@ import {
   createAppointmentInDatabase,
   getAppointmentDetailForParticipant,
   transitionAppointmentState,
-} from '@/services/appointment.service';
+} from '@/modules/appointments';
 import {
   boostListingWithCamCoin,
   grantEduVerifiedBonusInDatabase,
-} from '@/services/camcoin.service';
-import { searchListings } from '@/services/search.service';
+} from '@/modules/camcoin';
+import { searchListings } from '@/modules/search';
 
 describe('Phase 8 DoD — Immutable CamCoin Ledger Trigger, 5x Concurrent Boost Race Protection, Anti-Sybil & 6-Digit PIN Stake', () => {
   it('blocks UPDATE/DELETE via Postgres Trigger, deducts 20 CamCoin only ONCE on 5 concurrent Boosts, and enforces Anti-Sybil + 6-digit PIN', async () => {

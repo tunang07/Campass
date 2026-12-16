@@ -18,27 +18,91 @@ export interface HeaderReadable {
   get(name: string): string | null;
 }
 
-function normalizeAndValidateIp(raw: string | null | undefined): string | null {
+function isValidPortString(portStr: string): boolean {
+  if (!/^[1-9]\d{0,4}$/.test(portStr)) {
+    return false;
+  }
+  const port = Number(portStr);
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
+function stripIpv6ZoneIndex(candidate: string): string | null {
+  const percentIdx = candidate.indexOf('%');
+  if (percentIdx === -1) {
+    return candidate;
+  }
+  const addrPart = candidate.slice(0, percentIdx);
+  const zonePart = candidate.slice(percentIdx + 1);
+  // RFC 4007 zone index chỉ hợp lệ cho IPv6 với định danh interface chuẩn
+  if (!/^[A-Za-z0-9._-]{1,16}$/.test(zonePart)) {
+    return null;
+  }
+  return isIP(addrPart) === 6 ? addrPart : null;
+}
+
+export function normalizeAndValidateIp(
+  raw: string | null | undefined
+): string | null {
   if (!raw) {
     return null;
   }
   const trimmed = raw.trim();
-  if (trimmed.length === 0 || trimmed.length > 64) {
+  if (trimmed.length === 0 || trimmed.length > 96) {
     return null;
   }
 
-  const bracketedIpv6Match = /^\[([0-9a-fA-F:]+)\](?::\d+)?$/.exec(trimmed);
-  if (bracketedIpv6Match?.[1] && isIP(bracketedIpv6Match[1]) === 6) {
-    return bracketedIpv6Match[1].toLowerCase();
+  // 1. Bracketed IPv6: [2001:db8::1], [2001:db8::1]:443, [fe80::1%eth0]:8080
+  if (trimmed.startsWith('[')) {
+    const closeBracketIdx = trimmed.indexOf(']');
+    if (closeBracketIdx <= 1) {
+      return null;
+    }
+    const insideBrackets = trimmed.slice(1, closeBracketIdx);
+    const remainder = trimmed.slice(closeBracketIdx + 1);
+    if (remainder.length > 0) {
+      if (!remainder.startsWith(':')) {
+        return null;
+      }
+      const portStr = remainder.slice(1);
+      if (!isValidPortString(portStr)) {
+        return null;
+      }
+    }
+    const withoutZone = stripIpv6ZoneIndex(insideBrackets);
+    if (!withoutZone || isIP(withoutZone) !== 6) {
+      return null;
+    }
+    return withoutZone.toLowerCase();
   }
 
-  const ipv4PortMatch = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(trimmed);
-  if (ipv4PortMatch?.[1] && isIP(ipv4PortMatch[1]) === 4) {
-    return ipv4PortMatch[1];
+  // 2. IPv4 kèm port hợp lệ (1..65535): 203.0.113.10:8080
+  const ipv4WithColonMatch = /^(\d{1,3}(?:\.\d{1,3}){3}):(.*)$/.exec(trimmed);
+  if (ipv4WithColonMatch) {
+    const ipv4Part = ipv4WithColonMatch[1];
+    const portPart = ipv4WithColonMatch[2];
+    if (
+      ipv4Part &&
+      portPart !== undefined &&
+      isValidPortString(portPart) &&
+      isIP(ipv4Part) === 4
+    ) {
+      return ipv4Part;
+    }
+    return null;
   }
 
-  if (isIP(trimmed) !== 0) {
-    return trimmed.toLowerCase();
+  // 3. Địa chỉ IPv4 hoặc IPv6 thuần (hỗ trợ cắt hậu tố zone index %eth0 hợp lệ trên IPv6)
+  const withoutZone = stripIpv6ZoneIndex(trimmed);
+  if (!withoutZone) {
+    return null;
+  }
+
+  const ipVersion = isIP(withoutZone);
+  if (ipVersion === 4) {
+    return withoutZone;
+  }
+  if (ipVersion === 6) {
+    return withoutZone.toLowerCase();
   }
 
   return null;
@@ -47,13 +111,16 @@ function normalizeAndValidateIp(raw: string | null | undefined): string | null {
 /**
  * Zero-Trust Client IP Extractor (CamPass v5.1 Lean-Production):
  * - Mặc định CHỈ tin `x-vercel-forwarded-for` do hạ tầng biên Vercel ghi đè trực tiếp từ TCP peer.
- * - CHỈ đọc `cf-connecting-ip` khi `process.env.TRUST_CLOUDFLARE_PROXY === 'true'` (khi lưu lượng đi qua Cloudflare Proxy).
- * - Bác bỏ hoàn toàn `x-forwarded-for` và `x-real-ip` để chặn giả mạo IP vượt Rate Limit.
+ * - Khi `TRUST_CLOUDFLARE_PROXY === 'true'`: CHỈ chấp nhận `cf-connecting-ip` nếu là IP chuẩn (`node:net.isIP`)
+ *   VÀ đi kèm `cf-ray` khác rỗng.
+ * - Bác bỏ hoàn toàn `x-forwarded-for`, `x-real-ip` và mọi chuỗi bẩn/giả mạo.
  */
 export function resolveClientIp(headers: HeaderReadable): ClientIpResolution {
-  const cfRay = headers.get('cf-ray')?.trim() || null;
+  const rawCfRay = headers.get('cf-ray')?.trim() ?? '';
+  const cfRay =
+    rawCfRay.length > 0 && rawCfRay.length <= 128 ? rawCfRay : null;
   const cfCountry = headers.get('cf-ipcountry')?.trim() || null;
-  const isCloudflareProxied = Boolean(cfRay);
+  const isCloudflareProxied = cfRay !== null;
 
   const vercelForwarded = headers.get('x-vercel-forwarded-for');
   let trustedVercelHop: string | null = null;
@@ -67,7 +134,7 @@ export function resolveClientIp(headers: HeaderReadable): ClientIpResolution {
     trustedVercelHop = hops[hops.length - 1] ?? null;
   }
 
-  if (process.env.TRUST_CLOUDFLARE_PROXY === 'true') {
+  if (process.env.TRUST_CLOUDFLARE_PROXY === 'true' && cfRay !== null) {
     const cfConnectingIp = normalizeAndValidateIp(
       headers.get('cf-connecting-ip')
     );

@@ -23,6 +23,10 @@ function isProtectedPathname(pathname: string): boolean {
   );
 }
 
+function hasSupabaseAuthCookie(request: NextRequest): boolean {
+  return request.cookies.getAll().some((cookie) => cookie.name.startsWith('sb-'));
+}
+
 export async function proxy(request: NextRequest): Promise<NextResponse> {
   const { pathname, search } = request.nextUrl;
 
@@ -50,54 +54,68 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
     );
   }
 
+  const isProtected = isProtectedPathname(pathname);
+  const hasSbCookie = hasSupabaseAuthCookie(request);
+
+  // Khách vãng lai trên Storefront công khai (không có cookie `sb-*`):
+  // trả về ngay trong 0ms — 0 khởi tạo Supabase client, 0 gọi mạng ngoài.
+  if (!isProtected && !hasSbCookie) {
+    return NextResponse.next();
+  }
+
   let response = NextResponse.next({
     request,
   });
 
   let hasAuthenticatedSession = false;
 
-  // 1. Hỗ trợ phiên Local Demo khi ALLOW_LOCAL_DEMO_AUTH=true (mặc định khóa cứng trên Vercel Prod)
-  if (isLocalDemoAuthEnabled()) {
+  // 1. Hỗ trợ phiên Local Demo khi ALLOW_LOCAL_DEMO_AUTH=true (mặc định khóa cứng trên Production)
+  if (isProtected && isLocalDemoAuthEnabled()) {
     const localToken = request.cookies.get(LOCAL_DEMO_COOKIE_NAME)?.value;
     if (localToken && decodeSignedLocalSession(localToken)) {
       hasAuthenticatedSession = true;
     }
   }
 
-  // 2. Đồng bộ phiên @supabase/ssr khi kết nối dự án Supabase thật
+  // 2. Đồng bộ / làm tươi nhẹ cookie phiên @supabase/ssr chỉ khi có sẵn cookie `sb-*`
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ?? '';
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? '';
 
   if (
     !hasAuthenticatedSession &&
+    hasSbCookie &&
     supabaseUrl &&
     supabaseAnonKey &&
     !supabaseUrl.includes('campass-demo.supabase.co')
   ) {
-    const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
-      cookies: {
-        getAll() {
-          return request.cookies.getAll();
+    try {
+      const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
+        cookies: {
+          getAll() {
+            return request.cookies.getAll();
+          },
+          setAll(cookiesToSet) {
+            for (const { name, value } of cookiesToSet) {
+              request.cookies.set(name, value);
+            }
+            response = NextResponse.next({ request });
+            for (const { name, value, options } of cookiesToSet) {
+              response.cookies.set(name, value, options);
+            }
+          },
         },
-        setAll(cookiesToSet) {
-          for (const { name, value } of cookiesToSet) {
-            request.cookies.set(name, value);
-          }
-          response = NextResponse.next({ request });
-          for (const { name, value, options } of cookiesToSet) {
-            response.cookies.set(name, value, options);
-          }
-        },
-      },
-    });
+      });
 
-    const { data } = await supabase.auth.getUser();
-    if (data.user) {
-      hasAuthenticatedSession = true;
+      const { data } = await supabase.auth.getUser();
+      if (data.user) {
+        hasAuthenticatedSession = true;
+      }
+    } catch {
+      // Không làm sập trang Storefront công khai khi GoTrue chập chờn; route bảo vệ sẽ rơi về redirect /login
     }
   }
 
-  if (isProtectedPathname(pathname) && !hasAuthenticatedSession) {
+  if (isProtected && !hasAuthenticatedSession) {
     const loginUrl = new URL('/login', request.url);
     loginUrl.searchParams.set('next', `${pathname}${search}`);
     return NextResponse.redirect(loginUrl);
@@ -113,17 +131,14 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
 }
 
 /**
- * Chuẩn Next.js 16.5 (Hiến pháp 3.3):
- * Chỉ gác cổng đúng 7 nhóm route cần đăng nhập — 0ms overhead trên toàn bộ Storefront công khai và OG routes!
+ * Chuẩn Next.js 16.5:
+ * - Bỏ qua hoàn toàn `/api/**`, `/_next/**`, OG image routes, favicon & mọi tệp tĩnh có phần mở rộng.
+ * - Với khách vãng lai trên Storefront không có cookie `sb-*`: return `NextResponse.next()` trong 0ms.
+ * - Với người dùng đã đăng nhập (có cookie `sb-*`): làm tươi cookie phiên SSR 1 lần tại biên proxy.
+ * - Với 7 nhánh bảo vệ tài khoản/quản trị: ép đăng nhập & redirect `/login?next=...`.
  */
 export const config = {
   matcher: [
-    '/onboarding/:path*',
-    '/sell/:path*',
-    '/bundles/new/:path*',
-    '/messages/:path*',
-    '/appointments/:path*',
-    '/dashboard/:path*',
-    '/admin/:path*',
+    '/((?!api/|_next/static|_next/image|favicon\\.ico|robots\\.txt|sitemap\\.xml|.*opengraph-image|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|css|js|map|woff|woff2|ttf|otf|txt|xml|json|webmanifest)$).*)',
   ],
 };

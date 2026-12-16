@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
+  type AnyPgColumn,
   bigserial,
   boolean,
   char,
@@ -176,6 +177,12 @@ export const users = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
+    check('users_camcoin_balance_check', sql`${table.camcoinBalance} >= 0`),
+    check('users_camcoin_staked_check', sql`${table.camcoinStaked} >= 0`),
+    check(
+      'chk_users_manner_temp_range',
+      sql`${table.mannerTempCelsius} >= 0.0 AND ${table.mannerTempCelsius} <= 99.0`
+    ),
     check(
       'chk_users_bank_bin_format',
       sql`${table.bankBin} IS NULL OR ${table.bankBin} ~ '^[0-9]{6}$'`
@@ -205,7 +212,10 @@ export const listings = pgTable(
     categoryId: integer('category_id')
       .notNull()
       .references(() => categories.id),
-    bundleId: uuid('bundle_id'),
+    bundleId: uuid('bundle_id').references(
+      (): AnyPgColumn => listingBundles.id,
+      { onDelete: 'set null' }
+    ),
     title: varchar('title', { length: 120 }).notNull(),
     searchText: text('search_text').notNull(),
     slug: text('slug').notNull().unique(),
@@ -248,12 +258,22 @@ export const listings = pgTable(
       'chk_listings_academic_term',
       sql`${table.academicTerm} IS NULL OR ${table.academicTerm} IN ('KY_1', 'KY_2', 'KY_HE', 'ON_THI')`
     ),
+    index('idx_listings_search_trgm').using(
+      'gin',
+      sql`${table.searchText} gin_trgm_ops`
+    ),
     index('idx_listings_feed').on(
       table.status,
       table.hanoiDistrict,
-      table.boostedUntil,
-      table.createdAt
+      table.boostedUntil.desc(),
+      table.createdAt.desc()
     ),
+    index('idx_listings_bundle_id')
+      .on(table.bundleId)
+      .where(sql`${table.bundleId} IS NOT NULL`),
+    index('idx_listings_landmark_id')
+      .on(table.landmarkId)
+      .where(sql`${table.landmarkId} IS NOT NULL`),
     index('idx_listings_seller_status_created')
       .on(table.sellerId, table.status, table.createdAt.desc())
       .where(sql`${table.deletedAt} IS NULL`),
@@ -339,6 +359,12 @@ export const conversations = pgTable(
       table.sellerId,
       table.lastMessageAt.desc()
     ),
+    index('idx_conversations_buyer_unread')
+      .on(table.buyerId)
+      .where(sql`${table.unreadCountBuyer} > 0`),
+    index('idx_conversations_seller_unread')
+      .on(table.sellerId)
+      .where(sql`${table.unreadCountSeller} > 0`),
   ]
 );
 
@@ -349,7 +375,7 @@ export const messages = pgTable(
     id: uuid('id').defaultRandom().primaryKey(),
     conversationId: uuid('conversation_id')
       .notNull()
-      .references(() => conversations.id),
+      .references(() => conversations.id, { onDelete: 'cascade' }),
     senderId: uuid('sender_id')
       .notNull()
       .references(() => users.id),
@@ -361,7 +387,7 @@ export const messages = pgTable(
   (table) => [
     index('idx_messages_conversation_created').on(
       table.conversationId,
-      table.createdAt
+      table.createdAt.desc()
     ),
     index('idx_messages_conversation_created_id').on(
       table.conversationId,
@@ -423,6 +449,18 @@ export const meetupAppointments = pgTable(
   },
   (table) => [
     check('chk_appointment_distinct_parties', sql`${table.buyerId} <> ${table.sellerId}`),
+    check(
+      'meetup_appointments_staked_camcoin_each_check',
+      sql`${table.stakedCamcoinEach} >= 0`
+    ),
+    check(
+      'meetup_appointments_pin_failed_attempts_check',
+      sql`${table.pinFailedAttempts} >= 0`
+    ),
+    check(
+      'meetup_appointments_phone_reveal_count_check',
+      sql`${table.phoneRevealCount} >= 0`
+    ),
     uniqueIndex('uniq_active_reserved_listing')
       .on(table.listingId)
       .where(sql`${table.status} = 'CONFIRMED_RESERVED'`),
@@ -468,51 +506,80 @@ export const reports = pgTable(
 );
 
 // 9. edu_otps
-export const eduOtps = pgTable('edu_otps', {
-  id: uuid('id').defaultRandom().primaryKey(),
-  userId: uuid('user_id')
-    .notNull()
-    .references(() => users.id),
-  eduEmail: text('edu_email').notNull(),
-  otpHash: text('otp_hash').notNull(),
-  attempts: integer('attempts').notNull().default(0),
-  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
-  verifiedAt: timestamp('verified_at', { withTimezone: true }),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const eduOtps = pgTable(
+  'edu_otps',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    eduEmail: text('edu_email').notNull(),
+    otpHash: text('otp_hash').notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    verifiedAt: timestamp('verified_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('idx_edu_otps_user_created').on(table.userId, table.createdAt.desc()),
+    index('idx_edu_otps_expires_at').on(table.expiresAt),
+  ]
+);
 
 // 10. rate_limits
-export const rateLimits = pgTable('rate_limits', {
-  key: text('key').primaryKey(),
-  count: integer('count').notNull().default(1),
-  resetAt: timestamp('reset_at', { withTimezone: true }).notNull(),
-});
+export const rateLimits = pgTable(
+  'rate_limits',
+  {
+    key: text('key').primaryKey(),
+    count: integer('count').notNull().default(1),
+    resetAt: timestamp('reset_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [index('idx_rate_limits_reset_at').on(table.resetAt)]
+);
 
 // ==================== PHASE 7: 4 BẢNG MỞ RỘNG BẢN ĐỊA HÓA HÀ NỘI ====================
 
 export const bundleStatusEnum = pgEnum('bundle_status', ['ACTIVE', 'CLOSED']);
 
 // 11. listing_bundles (Combo Chuyển Trọ / Ra Trường 1-Click)
-export const listingBundles = pgTable('listing_bundles', {
-  id: uuid('id').defaultRandom().primaryKey(),
-  sellerId: uuid('seller_id')
-    .notNull()
-    .references(() => users.id),
-  title: varchar('title', { length: 120 }).notNull(),
-  slug: text('slug').notNull().unique(),
-  description: text('description').notNull(),
-  hanoiDistrict: hanoiDistrictEnum('hanoi_district').notNull(),
-  landmarkId: integer('landmark_id')
-    .notNull()
-    .references(() => hanoiLandmarks.id),
-  moveOutDeadline: timestamp('move_out_deadline', {
-    withTimezone: true,
-  }).notNull(),
-  bundleDiscountNote: varchar('bundle_discount_note', { length: 140 }),
-  status: bundleStatusEnum('status').notNull().default('ACTIVE'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const listingBundles = pgTable(
+  'listing_bundles',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    sellerId: uuid('seller_id')
+      .notNull()
+      .references(() => users.id),
+    title: varchar('title', { length: 120 }).notNull(),
+    slug: text('slug').notNull().unique(),
+    description: text('description').notNull(),
+    hanoiDistrict: hanoiDistrictEnum('hanoi_district').notNull(),
+    landmarkId: integer('landmark_id')
+      .notNull()
+      .references(() => hanoiLandmarks.id),
+    moveOutDeadline: timestamp('move_out_deadline', {
+      withTimezone: true,
+    }).notNull(),
+    bundleDiscountNote: varchar('bundle_discount_note', { length: 140 }),
+    status: bundleStatusEnum('status').notNull().default('ACTIVE'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('idx_listing_bundles_status_created').on(
+      table.status,
+      table.createdAt.desc()
+    ),
+    index('idx_listing_bundles_seller_created').on(
+      table.sellerId,
+      table.createdAt.desc()
+    ),
+    index('idx_listing_bundles_active_deadline')
+      .on(table.moveOutDeadline)
+      .where(
+        sql`${table.status} = 'ACTIVE' AND ${table.moveOutDeadline} IS NOT NULL`
+      ),
+  ]
+);
 
 // 12. reviews (Đánh giá 2 chiều sau hẹn gặp thực tế)
 export const reviews = pgTable(
@@ -521,7 +588,7 @@ export const reviews = pgTable(
     id: uuid('id').defaultRandom().primaryKey(),
     appointmentId: uuid('appointment_id')
       .notNull()
-      .references(() => meetupAppointments.id),
+      .references(() => meetupAppointments.id, { onDelete: 'cascade' }),
     reviewerId: uuid('reviewer_id')
       .notNull()
       .references(() => users.id),
@@ -536,10 +603,12 @@ export const reviews = pgTable(
   },
   (table) => [
     check('chk_reviews_rating_range', sql`${table.rating} BETWEEN 1 AND 5`),
+    check('chk_reviews_distinct_users', sql`${table.reviewerId} <> ${table.revieweeId}`),
     uniqueIndex('uniq_reviews_appointment_reviewer').on(
       table.appointmentId,
       table.reviewerId
     ),
+    index('idx_reviews_reviewee').on(table.revieweeId, table.createdAt.desc()),
     index('idx_reviews_reviewee_published')
       .on(table.revieweeId, table.publishedAt.desc())
       .where(sql`${table.publishedAt} IS NOT NULL`),
@@ -552,29 +621,42 @@ export const favorites = pgTable(
   {
     userId: uuid('user_id')
       .notNull()
-      .references(() => users.id),
+      .references(() => users.id, { onDelete: 'cascade' }),
     listingId: uuid('listing_id')
       .notNull()
-      .references(() => listings.id),
+      .references(() => listings.id, { onDelete: 'cascade' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [primaryKey({ columns: [table.userId, table.listingId] })]
+  (table) => [
+    primaryKey({ columns: [table.userId, table.listingId] }),
+    index('idx_favorites_listing_id').on(table.listingId),
+  ]
 );
 
 // 14. listing_wishlists
-export const listingWishlists = pgTable('listing_wishlists', {
-  id: uuid('id').defaultRandom().primaryKey(),
-  userId: uuid('user_id')
-    .notNull()
-    .references(() => users.id),
-  keyword: text('keyword').notNull(),
-  courseCode: text('course_code'),
-  district: hanoiDistrictEnum('district'),
-  maxPriceVnd: integer('max_price_vnd'),
-  isActive: boolean('is_active').notNull().default(true),
-  lastNotifiedAt: timestamp('last_notified_at', { withTimezone: true }),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const listingWishlists = pgTable(
+  'listing_wishlists',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    keyword: text('keyword').notNull(),
+    courseCode: text('course_code'),
+    district: hanoiDistrictEnum('district'),
+    maxPriceVnd: integer('max_price_vnd'),
+    isActive: boolean('is_active').notNull().default(true),
+    lastNotifiedAt: timestamp('last_notified_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('idx_wishlists_active').on(table.isActive, table.district),
+    index('idx_listing_wishlists_user_created').on(
+      table.userId,
+      table.createdAt.desc()
+    ),
+  ]
+);
 
 // ==================== PHASE 8: BẢNG 15 — SỔ CÁI CAMCOIN BẤT BIẾN ====================
 
@@ -611,7 +693,14 @@ export const camcoinLedgerEntries = pgTable(
   },
   (table) => [
     check('chk_camcoin_balance_after_non_negative', sql`${table.balanceAfter} >= 0`),
-    index('idx_camcoin_ledger_user_created').on(table.userId, table.createdAt),
+    index('idx_camcoin_ledger_user_created').on(
+      table.userId,
+      table.createdAt.desc()
+    ),
+    index('idx_camcoin_ledger_sybil_pair')
+      .on(table.userId, table.counterpartyUserId, table.createdAt.desc())
+      .where(sql`${table.counterpartyUserId} IS NOT NULL`),
+    index('idx_camcoin_ledger_created_desc').on(table.createdAt.desc()),
   ]
 );
 
@@ -897,7 +986,10 @@ export const wantedRequests = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     title: varchar('title', { length: 100 }).notNull(),
     normalizedQuery: text('normalized_query').notNull(),
-    categorySlug: varchar('category_slug', { length: 64 }),
+    categorySlug: varchar('category_slug', { length: 64 }).references(
+      () => categories.slug,
+      { onUpdate: 'cascade', onDelete: 'restrict' }
+    ),
     universityCode: varchar('university_code', { length: 24 }),
     courseCode: varchar('course_code', { length: 32 }),
     hanoiDistrict: varchar('hanoi_district', { length: 64 }).notNull(),
@@ -925,6 +1017,10 @@ export const wantedRequests = pgTable(
       'chk_wanted_requests_status',
       sql`${table.status} IN ('OPEN', 'FULFILLED', 'EXPIRED', 'CLOSED')`
     ),
+    check(
+      'chk_wanted_requests_hanoi_district',
+      sql`${table.hanoiDistrict} IS NULL OR ${table.hanoiDistrict} IN ('CAU_GIAY', 'DONG_DA', 'HAI_BA_TRUNG', 'THANH_XUAN', 'NAM_TU_LIEM', 'BAC_TU_LIEM', 'BA_DINH', 'HOAN_KIEM', 'HOANG_MAI', 'TAY_HO', 'LONG_BIEN', 'HA_DONG', 'THACH_THAT', 'GIA_LAM', 'DONG_ANH', 'THANH_TRI', 'HOAI_DUC', 'SOC_SON', 'CHUONG_MY', 'SON_TAY')`
+    ),
     index('idx_wanted_requests_open_district_created')
       .on(
         table.status,
@@ -937,6 +1033,14 @@ export const wantedRequests = pgTable(
       table.buyerId,
       table.status,
       table.createdAt.desc()
+    ),
+    index('idx_wanted_requests_user_created').on(
+      table.buyerId,
+      table.createdAt.desc()
+    ),
+    index('idx_wanted_requests_query_trgm').using(
+      'gin',
+      sql`${table.normalizedQuery} gin_trgm_ops`
     ),
     index('idx_wanted_requests_open_course')
       .on(table.universityCode, table.courseCode)
@@ -1034,3 +1138,39 @@ export const giveawayClaims = pgTable(
       ),
   ]
 );
+
+// ==================== PHASE 2 / PROMPT 03: IMMUTABLE PHONE REVEAL AUDIT ====================
+
+// 26. phone_reveal_audit_logs (Nhật ký pháp y mở khóa SĐT bất biến — Append-Only P3-04)
+export const phoneRevealAuditLogs = pgTable(
+  'phone_reveal_audit_logs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    appointmentId: uuid('appointment_id')
+      .notNull()
+      .references(() => meetupAppointments.id, { onDelete: 'restrict' }),
+    revealerUserId: uuid('revealer_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    targetUserId: uuid('target_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    clientIpHash: varchar('client_ip_hash', { length: 128 }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index('idx_phone_reveal_audit_appt_created').on(
+      table.appointmentId,
+      table.createdAt.desc()
+    ),
+    index('idx_phone_reveal_audit_revealer_created').on(
+      table.revealerUserId,
+      table.createdAt.desc()
+    ),
+  ]
+);
+
+export type PhoneRevealAuditLogRow = typeof phoneRevealAuditLogs.$inferSelect;
+export type NewPhoneRevealAuditLogRow = typeof phoneRevealAuditLogs.$inferInsert;

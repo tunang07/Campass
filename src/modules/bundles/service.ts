@@ -10,10 +10,11 @@ import {
   isNull,
   ne,
   notInArray,
+  sql,
 } from 'drizzle-orm';
 import { z } from 'zod';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
-import { db, type AppDatabase } from '@/db';
+import { db, extractQueryRows, type AppDatabase } from '@/db';
 import {
   categories,
   hanoiLandmarks,
@@ -21,22 +22,32 @@ import {
   listings,
   meetupAppointments,
   users,
+  type ListingImageItem,
 } from '@/db/schema';
-import { checkMinorListingCompliance } from '@/lib/age-guard';
+import {
+  checkMinorListingCompliance,
+  evaluateDynamicAgeTier,
+  MINOR_16_17_MAX_PRICE_VND,
+} from '@/lib/age-guard';
 import { setMyBundleStatus } from '@/lib/bundles/my-bundles';
-import { invalidateListingCaches } from '@/lib/cache';
+import {
+  invalidateListingCaches,
+  updateStorefrontCacheTags,
+} from '@/lib/cache';
 import {
   HANOI_DISTRICTS,
   HANOI_DISTRICT_LABELS,
   type HanoiDistrict,
 } from '@/lib/constants/hanoi';
-import { moderateListingContent } from '@/lib/moderation';
-import { recordTelemetryEvent } from '@/lib/telemetry';
-import { buildListingSearchText, slugifyVietnamese } from '@/lib/utils';
 import {
-  searchListings,
-  type ListingCardDto,
-} from '@/services/search.service';
+  optionalIdempotencyKeySchema,
+  runWithTransactionalIdempotency,
+} from '@/lib/idempotency';
+import { moderateListingContent } from '@/lib/moderation';
+import { buildNormalizedListingSearchText } from '@/lib/search/normalize-vi';
+import { recordTelemetryEvent } from '@/lib/telemetry';
+import { slugifyVietnamese } from '@/lib/utils';
+import { searchListings, type ListingCardDto } from '@/modules/search';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
 export const createBundleSchema = z.object({
@@ -54,6 +65,7 @@ export const createBundleSchema = z.object({
     .array(z.string().uuid('Mã tin đăng trong Combo không hợp lệ'))
     .min(2, 'Combo Chuyển Trọ cần gom tối thiểu 2 món đồ')
     .max(15, 'Combo Chuyển Trọ tối đa 15 món đồ'),
+  idempotencyKey: optionalIdempotencyKeySchema,
 });
 
 export type CreateBundleInput = z.input<typeof createBundleSchema>;
@@ -61,7 +73,8 @@ export type CreateBundleInput = z.input<typeof createBundleSchema>;
 export async function createRoomClearingBundleForUser(
   sellerId: string,
   rawInput: CreateBundleInput,
-  database: AppDatabase = db
+  database: AppDatabase = db,
+  referenceNow: Date = new Date()
 ): Promise<ActionResult<{ bundleId: string; slug: string }>> {
   const parsed = createBundleSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -72,18 +85,69 @@ export async function createRoomClearingBundleForUser(
   }
 
   const deadline = new Date(parsed.data.moveOutDeadlineIso);
-  if (Number.isNaN(deadline.getTime()) || deadline.getTime() <= Date.now()) {
+  if (
+    Number.isNaN(deadline.getTime()) ||
+    deadline.getTime() <= referenceNow.getTime()
+  ) {
     return actionErr(
       'VALIDATION_ERROR',
       'Thời hạn trả phòng (move_out_deadline) phải nằm ở tương lai.'
     );
   }
 
-  const uniqueIds = Array.from(new Set(parsed.data.listingIds));
+  const uniqueIds = Array.from(new Set(parsed.data.listingIds)).sort();
   if (uniqueIds.length < 2 || uniqueIds.length > 15) {
     return actionErr(
       'VALIDATION_ERROR',
       'Combo Chuyển Trọ bắt buộc gồm từ 2 đến 15 món đồ khác nhau.'
+    );
+  }
+
+  const [sellerRows, landmarkRows] = await Promise.all([
+    database
+      .select({
+        id: users.id,
+        dateOfBirth: users.dateOfBirth,
+        isBanned: users.isBanned,
+        deletedAt: users.deletedAt,
+      })
+      .from(users)
+      .where(eq(users.id, sellerId))
+      .limit(1),
+    database
+      .select({
+        id: hanoiLandmarks.id,
+        isMinorSafeSpot: hanoiLandmarks.isMinorSafeSpot,
+      })
+      .from(hanoiLandmarks)
+      .where(eq(hanoiLandmarks.id, parsed.data.landmarkId))
+      .limit(1),
+  ]);
+
+  const sellerRow = sellerRows[0];
+  if (!sellerRow || sellerRow.deletedAt !== null || sellerRow.isBanned) {
+    return actionErr('FORBIDDEN', 'Tài khoản không hợp lệ hoặc đã bị khóa.');
+  }
+
+  const landmarkRow = landmarkRows[0];
+  if (!landmarkRow) {
+    return actionErr('VALIDATION_ERROR', 'Điểm hẹn an toàn không tồn tại.');
+  }
+
+  const sellerAgeTier = evaluateDynamicAgeTier(
+    sellerRow.dateOfBirth,
+    referenceNow
+  );
+  if (sellerAgeTier === 'UNDER_16') {
+    return actionErr(
+      'AGE_RESTRICTED',
+      'Tài khoản dưới 16 tuổi không được phép tạo Combo trên CamPass.'
+    );
+  }
+  if (sellerAgeTier === 'MINOR_16_17' && !landmarkRow.isMinorSafeSpot) {
+    return actionErr(
+      'AGE_RESTRICTED',
+      'Thành viên 16–17 tuổi chỉ được chọn Điểm hẹn công cộng an toàn có bảo vệ.'
     );
   }
 
@@ -101,69 +165,202 @@ export async function createRoomClearingBundleForUser(
     );
   }
 
-  // Chỉ cho phép gom các tin ACTIVE thuộc đúng chủ sở hữu (chặn gom tin bị ẩn/kiểm duyệt)
-  const ownedRows = await database
-    .select({ id: listings.id })
-    .from(listings)
-    .where(
-      and(
-        eq(listings.sellerId, sellerId),
-        eq(listings.status, 'ACTIVE'),
-        inArray(listings.id, uniqueIds),
-        isNull(listings.deletedAt)
-      )
-    )
-    .limit(15);
-
-  if (ownedRows.length !== uniqueIds.length) {
-    return actionErr(
-      'FORBIDDEN',
-      'Một số món đồ được chọn không thuộc quyền sở hữu của bạn hoặc không ở trạng thái đang mở bán (ACTIVE).'
-    );
-  }
-
   const slug = slugifyVietnamese(
     parsed.data.title,
     crypto.randomBytes(3).toString('hex')
   );
 
-  const created = await database.transaction(async (tx) => {
-    const inserted = await tx
-      .insert(listingBundles)
-      .values({
-        sellerId,
-        title: parsed.data.title,
-        slug,
-        description: parsed.data.description,
-        hanoiDistrict: parsed.data.hanoiDistrict,
-        landmarkId: parsed.data.landmarkId,
-        moveOutDeadline: deadline,
-        bundleDiscountNote: parsed.data.bundleDiscountNote || null,
-        status: 'ACTIVE',
-      })
-      .returning({ id: listingBundles.id, slug: listingBundles.slug });
+  class BundleTxRollbackError extends Error {
+    readonly result: ActionResult<never>;
+    constructor(result: ActionResult<never>) {
+      super('BUNDLE_TX_ROLLBACK');
+      this.result = result;
+    }
+  }
 
-    const bundleRow = inserted[0]!;
+  let txOutcome: ActionResult<{ bundleId: string; slug: string }>;
+  try {
+    txOutcome = await runWithTransactionalIdempotency(
+      database,
+      {
+        scope: 'bundles.create_bundle',
+        userId: sellerId,
+        idempotencyKey: parsed.data.idempotencyKey,
+        now: referenceNow,
+      },
+      async (tx) => {
+        // Tuân thủ Hiến pháp Khóa dòng: khóa danh sách listings theo ORDER BY id ASC FOR UPDATE
+        const lockedRows = await tx
+          .select({
+            id: listings.id,
+            sellerId: listings.sellerId,
+            status: listings.status,
+            deletedAt: listings.deletedAt,
+            bundleId: listings.bundleId,
+            priceVnd: listings.priceVnd,
+            isGiveaway: listings.isGiveaway,
+            categoryId: listings.categoryId,
+          })
+          .from(listings)
+          .where(inArray(listings.id, uniqueIds))
+          .orderBy(asc(listings.id))
+          .for('update');
 
-    await tx
-      .update(listings)
-      .set({
-        bundleId: bundleRow.id,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          inArray(listings.id, uniqueIds),
-          eq(listings.sellerId, sellerId),
-          eq(listings.status, 'ACTIVE')
-        )
-      );
+        if (lockedRows.length !== uniqueIds.length) {
+          throw new BundleTxRollbackError(
+            actionErr(
+              'FORBIDDEN',
+              'Một số món đồ được chọn không tồn tại hoặc không thuộc quyền sở hữu của bạn.'
+            )
+          );
+        }
 
-    return bundleRow;
-  });
+        const ownedActiveRows = lockedRows.filter(
+          (row) =>
+            row.sellerId === sellerId &&
+            row.deletedAt === null &&
+            row.status === 'ACTIVE'
+        );
+
+        if (
+          ownedActiveRows.length !== uniqueIds.length ||
+          ownedActiveRows.length < 2
+        ) {
+          throw new BundleTxRollbackError(
+            actionErr(
+              'CONFLICT',
+              'Combo Chuyển Trọ cần tối thiểu 2 món đồ thuộc quyền sở hữu của bạn đang ở trạng thái mở bán (ACTIVE).'
+            )
+          );
+        }
+
+        const existingBundleIds = Array.from(
+          new Set(
+            ownedActiveRows
+              .map((row) => row.bundleId)
+              .filter((id): id is string => Boolean(id))
+          )
+        );
+        if (existingBundleIds.length > 0) {
+          const conflictingActiveBundles = await tx
+            .select({ id: listingBundles.id })
+            .from(listingBundles)
+            .where(
+              and(
+                inArray(listingBundles.id, existingBundleIds),
+                eq(listingBundles.status, 'ACTIVE')
+              )
+            )
+            .limit(1);
+
+          if (conflictingActiveBundles.length > 0) {
+            throw new BundleTxRollbackError(
+              actionErr(
+                'CONFLICT',
+                'Một số món đồ đã thuộc một Combo đang hoạt động khác.'
+              )
+            );
+          }
+        }
+
+        if (sellerAgeTier === 'MINOR_16_17') {
+          const catIds = Array.from(
+            new Set(ownedActiveRows.map((row) => row.categoryId))
+          );
+          const catRows = await tx
+            .select({
+              id: categories.id,
+              requiresAdult18Plus: categories.requiresAdult18Plus,
+            })
+            .from(categories)
+            .where(inArray(categories.id, catIds));
+
+          if (catRows.some((c) => c.requiresAdult18Plus)) {
+            throw new BundleTxRollbackError(
+              actionErr(
+                'AGE_RESTRICTED',
+                'Thành viên 16–17 tuổi không được đưa món đồ thuộc danh mục 18+ vào Combo.'
+              )
+            );
+          }
+
+          const totalReferencePriceVnd = ownedActiveRows.reduce(
+            (sum, r) => sum + (r.isGiveaway ? 0 : r.priceVnd),
+            0
+          );
+          if (
+            ownedActiveRows.some(
+              (r) => !r.isGiveaway && r.priceVnd > MINOR_16_17_MAX_PRICE_VND
+            ) ||
+            totalReferencePriceVnd > MINOR_16_17_MAX_PRICE_VND
+          ) {
+            throw new BundleTxRollbackError(
+              actionErr(
+                'AGE_RESTRICTED',
+                'Thành viên 16–17 tuổi chỉ được tạo Combo có giá từng món và tổng giá trị tham chiếu tối đa 3.000.000 VNĐ.'
+              )
+            );
+          }
+        }
+
+        const inserted = await tx
+          .insert(listingBundles)
+          .values({
+            sellerId,
+            title: parsed.data.title,
+            slug,
+            description: parsed.data.description,
+            hanoiDistrict: parsed.data.hanoiDistrict,
+            landmarkId: parsed.data.landmarkId,
+            moveOutDeadline: deadline,
+            bundleDiscountNote: parsed.data.bundleDiscountNote || null,
+            status: 'ACTIVE',
+          })
+          .returning({ id: listingBundles.id, slug: listingBundles.slug });
+
+        const bundleRow = inserted[0]!;
+
+        const updatedListings = await tx
+          .update(listings)
+          .set({
+            bundleId: bundleRow.id,
+            updatedAt: referenceNow,
+          })
+          .where(
+            and(
+              inArray(listings.id, uniqueIds),
+              eq(listings.sellerId, sellerId),
+              eq(listings.status, 'ACTIVE'),
+              isNull(listings.deletedAt)
+            )
+          )
+          .returning({ id: listings.id });
+
+        if (updatedListings.length < 2 || updatedListings.length !== uniqueIds.length) {
+          throw new BundleTxRollbackError(
+            actionErr(
+              'CONFLICT',
+              'Không đủ tối thiểu 2 món đồ ACTIVE hợp lệ để tạo Combo Chuyển Trọ.'
+            )
+          );
+        }
+
+        return actionOk({ bundleId: bundleRow.id, slug: bundleRow.slug });
+      }
+    );
+  } catch (error) {
+    if (error instanceof BundleTxRollbackError) {
+      return error.result;
+    }
+    throw error;
+  }
+
+  if (!txOutcome.ok) {
+    return txOutcome;
+  }
 
   invalidateListingCaches();
-  return actionOk({ bundleId: created.id, slug: created.slug });
+  return txOutcome;
 }
 
 export const quickBundleDraftItemSchema = z.object({
@@ -201,6 +398,7 @@ export const createQuickBundleWithItemsSchema = z.object({
     .array(quickBundleDraftItemSchema)
     .min(2, 'Combo Chuyển Trọ cần ít nhất 2 món đồ')
     .max(15, 'Combo Chuyển Trọ tối đa 15 món đồ'),
+  idempotencyKey: optionalIdempotencyKeySchema,
 });
 
 export type CreateQuickBundleWithItemsInput = z.input<
@@ -266,6 +464,20 @@ export async function createQuickBundleWithItemsForUser(
     return actionErr(
       'VALIDATION_ERROR',
       bundleMod.reason ?? 'Combo chứa nội dung thuộc danh mục cấm.'
+    );
+  }
+
+  const sellerAgeTier = evaluateDynamicAgeTier(seller.dateOfBirth, now);
+  if (sellerAgeTier === 'UNDER_16') {
+    return actionErr(
+      'AGE_RESTRICTED',
+      'Tài khoản dưới 16 tuổi không được phép tạo Combo trên CamPass.'
+    );
+  }
+  if (sellerAgeTier === 'MINOR_16_17' && !landmark.isMinorSafeSpot) {
+    return actionErr(
+      'AGE_RESTRICTED',
+      'Thành viên 16–17 tuổi chỉ được chọn Điểm hẹn công cộng an toàn có bảo vệ.'
     );
   }
 
@@ -337,14 +549,14 @@ export async function createQuickBundleWithItemsForUser(
       title: draft.title,
       slug: itemSlug,
       description: itemDesc,
-      searchText: buildListingSearchText([
-        draft.title,
-        input.title,
-        input.description,
-        HANOI_DISTRICT_LABELS[input.hanoiDistrict],
-        landmark.name,
-        landmark.shortName,
-      ]),
+      searchText: buildNormalizedListingSearchText({
+        title: draft.title,
+        landmarkName: landmark.name,
+        landmarkShortName: landmark.shortName,
+        districtLabel: HANOI_DISTRICT_LABELS[input.hanoiDistrict],
+        categoryName: matchedCat.name,
+        description: `${input.title} ${input.description} ${draft.shortDescription ?? ''}`,
+      }),
       categoryId: matchedCat.id,
       priceVnd: effectivePrice,
       isGiveaway: effectiveGiveaway,
@@ -353,59 +565,85 @@ export async function createQuickBundleWithItemsForUser(
     });
   }
 
+  if (sellerAgeTier === 'MINOR_16_17') {
+    const totalBundleReferenceVnd = preparedItems.reduce(
+      (sum, it) => sum + (it.isGiveaway ? 0 : it.priceVnd),
+      0
+    );
+    if (totalBundleReferenceVnd > MINOR_16_17_MAX_PRICE_VND) {
+      return actionErr(
+        'AGE_RESTRICTED',
+        'Thành viên 16–17 tuổi chỉ được tạo Combo có tổng giá trị tham chiếu tối đa 3.000.000 VNĐ.'
+      );
+    }
+  }
+
   const bundleSlug = slugifyVietnamese(
     input.title,
     crypto.randomBytes(3).toString('hex')
   );
 
-  const created = await database.transaction(async (tx) => {
-    const insertedBundle = await tx
-      .insert(listingBundles)
-      .values({
-        sellerId: seller.id,
-        title: input.title,
-        slug: bundleSlug,
-        description: input.description,
-        hanoiDistrict: input.hanoiDistrict,
-        landmarkId: landmark.id,
-        moveOutDeadline: deadline,
-        bundleDiscountNote: input.bundleDiscountNote || null,
-        status: 'ACTIVE',
-      })
-      .returning({ id: listingBundles.id, slug: listingBundles.slug });
+  const txOutcome = await runWithTransactionalIdempotency(
+    database,
+    {
+      scope: 'bundles.create_quick_bundle',
+      userId: seller.id,
+      idempotencyKey: input.idempotencyKey,
+      now,
+    },
+    async (tx) => {
+      const insertedBundle = await tx
+        .insert(listingBundles)
+        .values({
+          sellerId: seller.id,
+          title: input.title,
+          slug: bundleSlug,
+          description: input.description,
+          hanoiDistrict: input.hanoiDistrict,
+          landmarkId: landmark.id,
+          moveOutDeadline: deadline,
+          bundleDiscountNote: input.bundleDiscountNote || null,
+          status: 'ACTIVE',
+        })
+        .returning({ id: listingBundles.id, slug: listingBundles.slug });
 
-    const bundleRow = insertedBundle[0]!;
+      const bundleRow = insertedBundle[0]!;
 
-    await tx.insert(listings).values(
-      preparedItems.map((it) => ({
-        sellerId: seller.id,
-        categoryId: it.categoryId,
+      await tx.insert(listings).values(
+        preparedItems.map((it) => ({
+          sellerId: seller.id,
+          categoryId: it.categoryId,
+          bundleId: bundleRow.id,
+          title: it.title,
+          searchText: it.searchText,
+          slug: it.slug,
+          description: it.description,
+          priceVnd: it.priceVnd,
+          isGiveaway: it.isGiveaway,
+          isNegotiable: !it.isGiveaway,
+          condition: it.condition,
+          hanoiDistrict: input.hanoiDistrict,
+          landmarkId: landmark.id,
+          meetupNote: input.bundleDiscountNote || null,
+          images: [],
+          status: it.status,
+        }))
+      );
+
+      return actionOk({
         bundleId: bundleRow.id,
-        title: it.title,
-        searchText: it.searchText,
-        slug: it.slug,
-        description: it.description,
-        priceVnd: it.priceVnd,
-        isGiveaway: it.isGiveaway,
-        isNegotiable: !it.isGiveaway,
-        condition: it.condition,
-        hanoiDistrict: input.hanoiDistrict,
-        landmarkId: landmark.id,
-        meetupNote: input.bundleDiscountNote || null,
-        images: [],
-        status: it.status,
-      }))
-    );
+        slug: bundleRow.slug,
+        itemCount: preparedItems.length,
+      });
+    }
+  );
 
-    return bundleRow;
-  });
+  if (!txOutcome.ok) {
+    return txOutcome;
+  }
 
   invalidateListingCaches();
-  return actionOk({
-    bundleId: created.id,
-    slug: created.slug,
-    itemCount: preparedItems.length,
-  });
+  return txOutcome;
 }
 
 export const toggleBundleItemPassedSchema = z.object({
@@ -644,18 +882,22 @@ export async function toggleMyBundleStatusForSeller(
     database
   );
   if (res.ok) {
-    invalidateListingCaches();
+    updateStorefrontCacheTags({ home: true, bundleSlug: res.data.slug });
+    invalidateListingCaches(undefined, { bundleSlug: res.data.slug });
   }
   return res;
 }
 
 export async function getBundleDetailBySlug(
   slug: string,
-  database: AppDatabase = db
+  database: AppDatabase = db,
+  options?: { includeClosed?: boolean }
 ) {
   if (database === db) {
     await ensureDatabaseReady();
   }
+
+  const includeClosed = options?.includeClosed === true;
 
   const bundleRows = await database
     .select({
@@ -677,11 +919,18 @@ export async function getBundleDetailBySlug(
       eq(listingBundles.landmarkId, hanoiLandmarks.id)
     )
     .where(
-      and(
-        eq(listingBundles.slug, slug),
-        isNull(users.deletedAt),
-        eq(users.isBanned, false)
-      )
+      includeClosed
+        ? and(
+            eq(listingBundles.slug, slug),
+            isNull(users.deletedAt),
+            eq(users.isBanned, false)
+          )
+        : and(
+            eq(listingBundles.slug, slug),
+            eq(listingBundles.status, 'ACTIVE'),
+            isNull(users.deletedAt),
+            eq(users.isBanned, false)
+          )
     )
     .limit(1);
 
@@ -741,6 +990,30 @@ export interface ActiveBundleItemSummary {
   imageUrl?: string;
 }
 
+export interface PublicActiveBundleSummaryDto {
+  id: string;
+  slug: string;
+  sellerId: string;
+  title: string;
+  description: string;
+  hanoiDistrict: HanoiDistrict;
+  landmarkId: number;
+  landmarkName: string;
+  landmarkShortName: string;
+  moveOutDeadlineIso: string;
+  bundleDiscountNote: string | null;
+  sellerUsername: string;
+  sellerFullName: string;
+  sellerIsEduVerified: boolean;
+  totalItemsCount: number;
+  remainingActiveCount: number;
+  availableItemsCount: number;
+  passedItemsCount: number;
+  remainingReferencePriceVnd: number;
+  previewImages: Array<{ url: string; title: string }>;
+  previewItems: ActiveBundleItemSummary[];
+}
+
 export interface ActiveBundleSummary {
   id: string;
   slug: string;
@@ -758,19 +1031,48 @@ export interface ActiveBundleSummary {
   sellerIsEduVerified: boolean;
   totalItemsCount: number;
   remainingActiveCount: number;
+  availableItemsCount: number;
+  passedItemsCount: number;
   remainingReferencePriceVnd: number;
   previewImages: Array<{ url: string; title: string }>;
   items: ActiveBundleItemSummary[];
 }
 
-export async function listActiveBundles(
+function parseJsonImagesArray(
+  raw: ListingImageItem[] | string | null | undefined
+): ListingImageItem[] {
+  if (Array.isArray(raw)) {
+    return raw;
+  }
+  if (typeof raw === 'string' && raw.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      return Array.isArray(parsed) ? (parsed as ListingImageItem[]) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+/**
+ * Truy vấn chuẩn duy nhất cho Kệ Combo công khai (`status = 'ACTIVE'`):
+ * - Không bao giờ cắt ngang `.limit(120)` toàn cục khiến các Combo mới/cũ bị `0 món / 0đ`.
+ * - Dùng `GROUP BY bundle_id` để tổng hợp chính xác 100% số lượng món và tổng giá trị còn lại.
+ * - Dùng `ROW_NUMBER() OVER (PARTITION BY bundle_id ORDER BY CASE WHEN status = 'ACTIVE' THEN 0 ELSE 1 END, created_at ASC) <= 4`
+ *   để lấy đúng tối đa 4 món preview đầu tiên trên mỗi Combo.
+ */
+export async function queryPublicActiveBundles(
+  limit = 50,
   database: AppDatabase = db
-): Promise<ActiveBundleSummary[]> {
+): Promise<PublicActiveBundleSummaryDto[]> {
   if (database === db) {
     await ensureDatabaseReady();
   }
 
-  const bundles = await database
+  const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 50);
+
+  const bundleRows = await database
     .select({
       id: listingBundles.id,
       slug: listingBundles.slug,
@@ -780,9 +1082,9 @@ export async function listActiveBundles(
       hanoiDistrict: listingBundles.hanoiDistrict,
       landmarkId: listingBundles.landmarkId,
       landmarkName: hanoiLandmarks.name,
+      landmarkShortName: hanoiLandmarks.shortName,
       moveOutDeadline: listingBundles.moveOutDeadline,
       bundleDiscountNote: listingBundles.bundleDiscountNote,
-      landmarkShortName: hanoiLandmarks.shortName,
       sellerUsername: users.username,
       sellerFullName: users.fullName,
       sellerIsEduVerified: users.isEduVerified,
@@ -800,80 +1102,190 @@ export async function listActiveBundles(
         eq(users.isBanned, false)
       )
     )
-    .orderBy(desc(listingBundles.createdAt))
-    .limit(50);
+    .orderBy(desc(listingBundles.createdAt), desc(listingBundles.id))
+    .limit(safeLimit);
 
-  if (bundles.length === 0) {
+  if (bundleRows.length === 0) {
     return [];
   }
 
-  const bundleIds = bundles.map((b) => b.id);
-  const bundleItems = await database
-    .select({
-      id: listings.id,
-      slug: listings.slug,
-      bundleId: listings.bundleId,
-      title: listings.title,
-      priceVnd: listings.priceVnd,
-      isGiveaway: listings.isGiveaway,
-      condition: listings.condition,
-      status: listings.status,
-      images: listings.images,
-    })
-    .from(listings)
-    .where(
-      and(
-        inArray(listings.bundleId, bundleIds),
-        isNull(listings.deletedAt),
-        notInArray(listings.status, [
-          'REMOVED',
-          'HIDDEN_REPORTED',
-          'PENDING_REVIEW',
-        ])
+  const bundleIds = bundleRows.map((b) => b.id);
+  const idFragments = bundleIds.map((id) => sql`${id}::uuid`);
+
+  const [aggRows, previewRowsRaw] = await Promise.all([
+    database
+      .select({
+        bundleId: listings.bundleId,
+        totalItemsCount: sql<number>`COUNT(*)::int`,
+        availableItemsCount: sql<number>`COUNT(*) FILTER (WHERE ${listings.status} = 'ACTIVE')::int`,
+        passedItemsCount: sql<number>`COUNT(*) FILTER (WHERE ${listings.status} <> 'ACTIVE')::int`,
+        remainingReferencePriceVnd: sql<number>`COALESCE(SUM(CASE WHEN ${listings.status} = 'ACTIVE' AND NOT ${listings.isGiveaway} THEN ${listings.priceVnd} ELSE 0 END), 0)::int`,
+      })
+      .from(listings)
+      .where(
+        and(
+          inArray(listings.bundleId, bundleIds),
+          isNull(listings.deletedAt),
+          notInArray(listings.status, [
+            'REMOVED',
+            'HIDDEN_REPORTED',
+            'PENDING_REVIEW',
+          ])
+        )
       )
-    )
-    .orderBy(asc(listings.createdAt))
-    .limit(100);
+      .groupBy(listings.bundleId),
+    database.execute(sql`
+      SELECT
+        ranked.id,
+        ranked.slug,
+        ranked.bundle_id,
+        ranked.title,
+        ranked.price_vnd,
+        ranked.is_giveaway,
+        ranked.condition,
+        ranked.status,
+        ranked.images
+      FROM (
+        SELECT
+          l.id,
+          l.slug,
+          l.bundle_id,
+          l.title,
+          l.price_vnd,
+          l.is_giveaway,
+          l.condition,
+          l.status,
+          l.images,
+          ROW_NUMBER() OVER (
+            PARTITION BY l.bundle_id
+            ORDER BY CASE WHEN l.status = 'ACTIVE' THEN 0 ELSE 1 END, l.created_at ASC, l.id ASC
+          ) AS rn
+        FROM public.listings l
+        WHERE l.bundle_id IN (${sql.join(idFragments, sql`, `)})
+          AND l.deleted_at IS NULL
+          AND l.status NOT IN ('REMOVED', 'HIDDEN_REPORTED', 'PENDING_REVIEW')
+      ) AS ranked
+      WHERE ranked.rn <= 4
+      ORDER BY ranked.bundle_id, ranked.rn ASC
+    `),
+  ]);
 
-  const itemsByBundle = new Map<string, ActiveBundleItemSummary[]>();
+  const aggByBundleId = new Map<
+    string,
+    {
+      totalItemsCount: number;
+      availableItemsCount: number;
+      passedItemsCount: number;
+      remainingReferencePriceVnd: number;
+    }
+  >();
+  for (const agg of aggRows) {
+    if (!agg.bundleId) continue;
+    aggByBundleId.set(agg.bundleId, {
+      totalItemsCount: Number(agg.totalItemsCount ?? 0),
+      availableItemsCount: Number(agg.availableItemsCount ?? 0),
+      passedItemsCount: Number(agg.passedItemsCount ?? 0),
+      remainingReferencePriceVnd: Number(agg.remainingReferencePriceVnd ?? 0),
+    });
+  }
 
-  for (const row of bundleItems) {
-    if (!row.bundleId) continue;
-    const list = itemsByBundle.get(row.bundleId) ?? [];
+  const previewRows = extractQueryRows<{
+    id: string;
+    slug: string;
+    bundle_id: string;
+    title: string;
+    price_vnd: number;
+    is_giveaway: boolean;
+    condition: 'LIKE_NEW' | 'GOOD' | 'FAIR' | 'WELL_USED';
+    status: string;
+    images: ListingImageItem[] | string | null;
+  }>(previewRowsRaw);
+
+  const previewByBundleId = new Map<string, ActiveBundleItemSummary[]>();
+  for (const row of previewRows) {
+    if (!row.bundle_id) continue;
+    const images = parseJsonImagesArray(row.images);
+    const list = previewByBundleId.get(row.bundle_id) ?? [];
     list.push({
       id: row.id,
       slug: row.slug,
       title: row.title,
-      priceVnd: row.priceVnd,
-      isGiveaway: row.isGiveaway,
+      priceVnd: Number(row.price_vnd ?? 0),
+      isGiveaway: Boolean(row.is_giveaway),
       condition: row.condition,
       status: row.status,
       isPassed: row.status !== 'ACTIVE',
-      imageUrl: row.images[0]?.url,
+      imageUrl: images[0]?.url,
     });
-    itemsByBundle.set(row.bundleId, list);
+    previewByBundleId.set(row.bundle_id, list);
   }
 
-  return bundles.map((b) => {
-    const items = itemsByBundle.get(b.id) ?? [];
-    const activeItems = items.filter((i) => !i.isPassed);
-    const previewImages = items.slice(0, 4).map((i) => ({
-      url: i.imageUrl ?? '',
-      title: i.title,
+  return bundleRows.map((b) => {
+    const agg = aggByBundleId.get(b.id) ?? {
+      totalItemsCount: 0,
+      availableItemsCount: 0,
+      passedItemsCount: 0,
+      remainingReferencePriceVnd: 0,
+    };
+    const previewItems = previewByBundleId.get(b.id) ?? [];
+    const previewImages = previewItems.slice(0, 4).map((it) => ({
+      url: it.imageUrl ?? '',
+      title: it.title,
     }));
 
     return {
-      ...b,
-      totalItemsCount: items.length,
-      remainingActiveCount: activeItems.length,
-      remainingReferencePriceVnd: activeItems.reduce(
-        (acc, it) => acc + (it.isGiveaway ? 0 : it.priceVnd),
-        0
-      ),
+      id: b.id,
+      slug: b.slug,
+      sellerId: b.sellerId,
+      title: b.title,
+      description: b.description,
+      hanoiDistrict: b.hanoiDistrict,
+      landmarkId: b.landmarkId,
+      landmarkName: b.landmarkName,
+      landmarkShortName: b.landmarkShortName,
+      moveOutDeadlineIso: b.moveOutDeadline.toISOString(),
+      bundleDiscountNote: b.bundleDiscountNote,
+      sellerUsername: b.sellerUsername,
+      sellerFullName: b.sellerFullName,
+      sellerIsEduVerified: b.sellerIsEduVerified,
+      totalItemsCount: agg.totalItemsCount,
+      remainingActiveCount: agg.availableItemsCount,
+      availableItemsCount: agg.availableItemsCount,
+      passedItemsCount: agg.passedItemsCount,
+      remainingReferencePriceVnd: agg.remainingReferencePriceVnd,
       previewImages,
-      items,
+      previewItems,
     };
   });
+}
+
+export async function listActiveBundles(
+  database: AppDatabase = db
+): Promise<ActiveBundleSummary[]> {
+  const summaries = await queryPublicActiveBundles(50, database);
+  return summaries.map((b) => ({
+    id: b.id,
+    slug: b.slug,
+    sellerId: b.sellerId,
+    title: b.title,
+    description: b.description,
+    hanoiDistrict: b.hanoiDistrict,
+    landmarkId: b.landmarkId,
+    landmarkName: b.landmarkName,
+    landmarkShortName: b.landmarkShortName,
+    moveOutDeadline: new Date(b.moveOutDeadlineIso),
+    bundleDiscountNote: b.bundleDiscountNote,
+    sellerUsername: b.sellerUsername,
+    sellerFullName: b.sellerFullName,
+    sellerIsEduVerified: b.sellerIsEduVerified,
+    totalItemsCount: b.totalItemsCount,
+    remainingActiveCount: b.remainingActiveCount,
+    availableItemsCount: b.availableItemsCount,
+    passedItemsCount: b.passedItemsCount,
+    remainingReferencePriceVnd: b.remainingReferencePriceVnd,
+    previewImages: b.previewImages,
+    items: b.previewItems,
+  }));
 }
 
 export async function getNearbyListingsForBundle(params: {
@@ -912,6 +1324,9 @@ export async function countMyActiveListingsNotInBundle(
 ): Promise<
   Array<{ id: string; title: string; priceVnd: number; isGiveaway: boolean }>
 > {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
   return database
     .select({
       id: listings.id,
@@ -931,4 +1346,56 @@ export async function countMyActiveListingsNotInBundle(
     )
     .orderBy(desc(listings.createdAt))
     .limit(100);
+}
+
+export async function listSellerActiveListingsForBundle(
+  sellerId: string,
+  database: AppDatabase = db
+): Promise<
+  Array<{
+    id: string;
+    title: string;
+    priceVnd: number;
+    isGiveaway: boolean;
+    requiresAdult18Plus: boolean;
+  }>
+> {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+  return database
+    .select({
+      id: listings.id,
+      title: listings.title,
+      priceVnd: listings.priceVnd,
+      isGiveaway: listings.isGiveaway,
+      requiresAdult18Plus: categories.requiresAdult18Plus,
+    })
+    .from(listings)
+    .innerJoin(categories, eq(listings.categoryId, categories.id))
+    .where(
+      and(
+        eq(listings.sellerId, sellerId),
+        eq(listings.status, 'ACTIVE'),
+        isNull(listings.deletedAt)
+      )
+    );
+}
+
+export async function listActiveBundleOptionsForSeller(
+  sellerId: string,
+  database: AppDatabase = db
+): Promise<Array<{ id: string; title: string }>> {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+  return database
+    .select({ id: listingBundles.id, title: listingBundles.title })
+    .from(listingBundles)
+    .where(
+      and(
+        eq(listingBundles.sellerId, sellerId),
+        eq(listingBundles.status, 'ACTIVE')
+      )
+    );
 }

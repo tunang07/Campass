@@ -38,8 +38,8 @@ import {
   createAppointmentInDatabase,
   getAppointmentDetailForParticipant,
   transitionAppointmentState,
-} from '@/services/appointment.service';
-import { searchListings } from '@/services/search.service';
+} from '@/modules/appointments';
+import { searchListings } from '@/modules/search';
 import {
   runFullSecurityAstAudit,
   scanUseServerSourceFile,

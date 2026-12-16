@@ -10,6 +10,26 @@ export interface LocalSessionPayload {
   issuedAt: number;
 }
 
+export interface LocalSessionCookieOptions {
+  httpOnly: true;
+  secure: boolean;
+  sameSite: 'lax';
+  path: '/';
+  maxAge: number;
+}
+
+export function buildLocalSessionCookieOptions(
+  isProduction: boolean = process.env.NODE_ENV === 'production'
+): LocalSessionCookieOptions {
+  return {
+    httpOnly: true,
+    secure: isProduction,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: Math.floor(LOCAL_SESSION_TTL_MS / 1000),
+  };
+}
+
 export function encodeSignedLocalSession(payload: LocalSessionPayload): string {
   const json = JSON.stringify(payload);
   const b64 = Buffer.from(json, 'utf8').toString('base64url');

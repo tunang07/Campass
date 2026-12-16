@@ -1,26 +1,18 @@
 'use client';
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { BookOpen, CornerDownLeft, Plus, Search, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import {
   getCourseByCode,
-  getUniversityLabel,
-  normalizeCourseCode,
   resolveCourseInputToCode,
-  searchHanoiCourses,
-  type HanoiCourseMatchResult,
   type HanoiUniversityCode,
 } from '@/lib/constants/academics';
 import { cn } from '@/lib/utils';
-
-interface ComboboxOptionItem {
-  kind: 'catalog' | 'custom';
-  code: string;
-  name: string;
-  universityCode?: HanoiUniversityCode;
-  matchedAlias?: string | null;
-  termHint?: string;
-}
+import { buildCourseComboboxOptions } from '@/components/books/course-combobox-options';
+import {
+  CourseCodeSuggestionList,
+  type CourseComboboxOptionItem,
+} from '@/components/books/CourseCodeSuggestionList';
 
 export interface CourseCodeComboboxProps {
   id: string;
@@ -52,70 +44,20 @@ export function CourseCodeCombobox({
   const listboxId = useId();
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-
   const [isOpen, setIsOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
 
   const isAtLimit = selectedCodes.length >= maxCourses;
 
-  const catalogMatches: HanoiCourseMatchResult[] = useMemo(
+  const options = useMemo(
     () =>
-      searchHanoiCourses({
-        query: draft,
+      buildCourseComboboxOptions({
+        draft,
         universityCode,
-        excludeCodes: selectedCodes,
-        limit: 7,
+        selectedCodes,
       }),
     [draft, universityCode, selectedCodes]
   );
-
-  const options: ComboboxOptionItem[] = useMemo(() => {
-    const items: ComboboxOptionItem[] = catalogMatches.map((m) => ({
-      kind: 'catalog',
-      code: m.course.code,
-      name: m.course.name,
-      universityCode: m.course.universityCode,
-      matchedAlias: m.matchedAlias,
-      termHint: m.course.termHint,
-    }));
-
-    const trimmed = draft.trim();
-    if (trimmed) {
-      const normalizedCustom = normalizeCourseCode(trimmed);
-      const alreadySelected = normalizedCustom
-        ? selectedCodes.includes(normalizedCustom)
-        : false;
-      const alreadyInCatalog = normalizedCustom
-        ? items.some((it) => it.code === normalizedCustom)
-        : false;
-
-      if (
-        normalizedCustom &&
-        !alreadySelected &&
-        !alreadyInCatalog &&
-        /[0-9]/.test(normalizedCustom)
-      ) {
-        items.push({
-          kind: 'custom',
-          code: normalizedCustom,
-          name: `Thêm mã môn tự nhập "${normalizedCustom}"`,
-        });
-      } else if (
-        normalizedCustom &&
-        !alreadySelected &&
-        !alreadyInCatalog &&
-        items.length === 0
-      ) {
-        items.push({
-          kind: 'custom',
-          code: normalizedCustom,
-          name: `Thêm mã môn "${normalizedCustom}"`,
-        });
-      }
-    }
-
-    return items;
-  }, [catalogMatches, draft, selectedCodes]);
 
   const safeHighlightedIndex =
     options.length > 0 ? Math.min(highlightedIndex, options.length - 1) : -1;
@@ -154,7 +96,7 @@ export function CourseCodeCombobox({
     setIsOpen(false);
   };
 
-  const selectOption = (opt: ComboboxOptionItem) => {
+  const selectOption = (opt: CourseComboboxOptionItem) => {
     if (isAtLimit) return;
     if (!selectedCodes.includes(opt.code)) {
       onChangeSelectedCodes([...selectedCodes, opt.code]);
@@ -191,21 +133,16 @@ export function CourseCodeCombobox({
       .split(/[,;\n]+/)
       .map((p) => p.trim())
       .filter(Boolean);
-    if (parts.length > 0) {
-      appendCodes(parts);
-    }
+    if (parts.length > 0) appendCodes(parts);
   };
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value;
-    // Nếu người dùng gõ dấu phẩy (kể cả trên bàn phím di động không phát keydown chuẩn)
     if (val.includes(',')) {
       const segments = val.split(',');
       const trailing = segments.pop() ?? '';
       const toCommit = segments.map((s) => s.trim()).filter(Boolean);
-      if (toCommit.length > 0) {
-        appendCodes(toCommit);
-      }
+      if (toCommit.length > 0) appendCodes(toCommit);
       onDraftChange(trailing);
       setIsOpen(trailing.trim().length > 0);
       setHighlightedIndex(0);
@@ -227,7 +164,6 @@ export function CourseCodeCombobox({
       }
       return;
     }
-
     if (e.key === 'ArrowUp') {
       e.preventDefault();
       if (!isOpen) {
@@ -240,7 +176,6 @@ export function CourseCodeCombobox({
       }
       return;
     }
-
     if (e.key === 'Escape') {
       if (isOpen) {
         e.preventDefault();
@@ -248,7 +183,6 @@ export function CourseCodeCombobox({
       }
       return;
     }
-
     if (e.key === 'Enter' || e.key === ',') {
       if (draft.trim().length > 0) {
         e.preventDefault();
@@ -264,8 +198,11 @@ export function CourseCodeCombobox({
       }
       return;
     }
-
-    if (e.key === 'Backspace' && draft.length === 0 && selectedCodes.length > 0) {
+    if (
+      e.key === 'Backspace' &&
+      draft.length === 0 &&
+      selectedCodes.length > 0
+    ) {
       e.preventDefault();
       onChangeSelectedCodes(selectedCodes.slice(0, -1));
     }
@@ -275,11 +212,12 @@ export function CourseCodeCombobox({
     const pasted = e.clipboardData.getData('text');
     if (pasted && /[,;\n]/.test(pasted)) {
       e.preventDefault();
-      const parts = pasted
-        .split(/[,;\n]+/)
-        .map((p) => p.trim())
-        .filter(Boolean);
-      appendCodes(parts);
+      appendCodes(
+        pasted
+          .split(/[,;\n]+/)
+          .map((p) => p.trim())
+          .filter(Boolean)
+      );
     }
   };
 
@@ -287,7 +225,6 @@ export function CourseCodeCombobox({
     chipTone === 'emerald'
       ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]'
       : 'border-[#E7E5E0] bg-[#F5F4F0] text-[#1C1917]';
-
   const chipRemoveHover =
     chipTone === 'emerald'
       ? 'text-[#047857] hover:bg-[#D1FAE5] hover:text-[#064E3B]'
@@ -371,7 +308,10 @@ export function CourseCodeCombobox({
           disabled={isAtLimit}
           value={draft}
           onFocus={() => {
-            if (!isAtLimit && (draft.trim().length > 0 || selectedCodes.length === 0)) {
+            if (
+              !isAtLimit &&
+              (draft.trim().length > 0 || selectedCodes.length === 0)
+            ) {
               setIsOpen(true);
             }
           }}
@@ -390,113 +330,16 @@ export function CourseCodeCombobox({
         />
       </div>
 
-      {/* Dropdown gợi ý môn học thông minh */}
       {isOpen && !isAtLimit ? (
-        <div
-          id={listboxId}
-          role="listbox"
-          aria-label="Gợi ý mã học phần"
-          className="absolute left-0 right-0 z-40 mt-1.5 overflow-hidden rounded-xl border border-[#E7E5E0] bg-white shadow-[0_12px_32px_rgba(28,25,23,0.12)]"
-        >
-          <div className="flex items-center justify-between border-b border-[#F0EEE9] bg-[#FAF9F6] px-3 py-1.5 text-[11px] font-medium text-[#57534E]">
-            <span className="inline-flex items-center gap-1.5">
-              {draft.trim() ? (
-                <>
-                  <Search className="h-3 w-3 text-[#065F46]" />
-                  Gợi ý khớp cho &ldquo;{draft.trim()}&rdquo;
-                </>
-              ) : (
-                <>
-                  <BookOpen className="h-3 w-3 text-[#065F46]" />
-                  Môn phổ biến tại {getUniversityLabel(universityCode)}
-                </>
-              )}
-            </span>
-            <span className="hidden items-center gap-1 text-[10px] text-[#78716C] sm:inline-flex">
-              <CornerDownLeft className="h-3 w-3" />
-              Enter hoặc , để chọn
-            </span>
-          </div>
-
-          {options.length === 0 ? (
-            <div className="px-3.5 py-4 text-center text-xs text-[#78716C]">
-              Không tìm thấy tên môn phù hợp — bạn vẫn có thể nhập trực tiếp mã môn (VD: MI1111) rồi nhấn Enter.
-            </div>
-          ) : (
-            <ul className="max-h-64 overflow-y-auto py-1">
-              {options.map((opt, index) => {
-                const isActive = index === safeHighlightedIndex;
-                const isDifferentUni =
-                  opt.universityCode &&
-                  universityCode !== 'OTHER' &&
-                  opt.universityCode !== universityCode;
-
-                return (
-                  <li
-                    key={`${opt.kind}-${opt.code}-${opt.universityCode ?? 'custom'}`}
-                    id={`${listboxId}-opt-${index}`}
-                    role="option"
-                    aria-selected={isActive}
-                    onMouseEnter={() => setHighlightedIndex(index)}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      selectOption(opt);
-                    }}
-                    className={cn(
-                      'flex cursor-pointer items-center justify-between gap-2.5 px-3 py-2 text-left transition-colors',
-                      isActive ? 'bg-[#F0FDF4]' : 'hover:bg-[#FAF9F6]'
-                    )}
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      {opt.kind === 'custom' ? (
-                        <span className="inline-flex h-6 items-center gap-1 rounded-md border border-dashed border-[#065F46] bg-[#ECFDF5] px-2 font-mono text-xs font-semibold text-[#065F46]">
-                          <Plus className="h-3 w-3" />
-                          {opt.code}
-                        </span>
-                      ) : (
-                        <span
-                          className={cn(
-                            'inline-flex shrink-0 items-center rounded-md px-2 py-0.5 font-mono text-xs font-semibold',
-                            isActive
-                              ? 'bg-[#065F46] text-white'
-                              : 'bg-[#F5F4F0] text-[#1C1917]'
-                          )}
-                        >
-                          {opt.code}
-                        </span>
-                      )}
-
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-semibold text-[#1C1917]">
-                          {opt.name}
-                        </p>
-                        {opt.matchedAlias || opt.termHint ? (
-                          <p className="truncate text-[11px] text-[#78716C]">
-                            {opt.matchedAlias
-                              ? `Khớp từ khóa "${opt.matchedAlias}"`
-                              : null}
-                            {opt.matchedAlias && opt.termHint ? ' • ' : null}
-                            {opt.termHint ?? null}
-                          </p>
-                        ) : null}
-                      </div>
-                    </div>
-
-                    {isDifferentUni && opt.universityCode ? (
-                      <span className="shrink-0 rounded-md border border-[#E7E5E0] bg-[#FAF9F6] px-1.5 py-0.5 text-[10px] font-medium text-[#57534E]">
-                        {opt.universityCode}
-                      </span>
-                    ) : opt.kind === 'catalog' ? (
-                      <span className="shrink-0 text-[11px] font-medium text-[#065F46] opacity-80">
-                        + Chọn
-                      </span>
-                    ) : null}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
+        <CourseCodeSuggestionList
+          listboxId={listboxId}
+          draft={draft}
+          universityCode={universityCode}
+          options={options}
+          safeHighlightedIndex={safeHighlightedIndex}
+          onHighlight={setHighlightedIndex}
+          onSelect={selectOption}
+        />
       ) : null}
     </div>
   );

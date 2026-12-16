@@ -12,7 +12,7 @@ import {
   boostListingWithCamCoin,
   grantEduVerifiedBonusInDatabase,
   settleCompletedAppointmentCamCoinInTx,
-} from '@/services/camcoin.service';
+} from '@/modules/camcoin';
 
 describe('Phase 10 Unit Suite #2 — CamCoin Anti-Sybil Bidirectional Pair Guard & Idempotency', () => {
   it('caps pairwise rewards to 1 per 7 days in BOTH directions (A->B and B->A) and unlocks after 8 days', async () => {

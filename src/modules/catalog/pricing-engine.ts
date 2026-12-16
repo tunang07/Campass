@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { metric } from '@vercel/functions';
+import { metric } from '@/lib/telemetry';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, extractQueryRows, type AppDatabase } from '@/db';

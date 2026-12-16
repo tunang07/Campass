@@ -1,7 +1,12 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { db } from '@/db';
+import { db, type AppDatabase } from '@/db';
+import {
+  runWithTransactionalIdempotency,
+  withOptionalIdempotencyKey,
+  type WithOptionalIdempotencyKey,
+} from '@/lib/idempotency';
 import { executeAuthenticatedAction } from '@/lib/security/action-gateway';
 import type { SemesterHuntResult } from '@/lib/wishlist/semester-book-hunter';
 import {
@@ -21,18 +26,38 @@ import type { ActionResult } from '@/types/actions';
 
 export type { CreateWishlistInput, SemesterHuntResult };
 
+export type CreateWishlistActionInput =
+  WithOptionalIdempotencyKey<CreateWishlistInput>;
+
+const createWishlistActionSchema =
+  withOptionalIdempotencyKey(createWishlistSchema);
+
 export async function createWishlistAlertAction(
-  rawInput: CreateWishlistInput
+  rawInput: CreateWishlistActionInput
 ): Promise<ActionResult<{ wishlistId: string }>> {
   return executeAuthenticatedAction(
     {
       actionName: 'wishlist.create_alert',
       rateLimit: { limit: 20, windowSeconds: 3600 },
     },
-    createWishlistSchema,
+    createWishlistActionSchema,
     rawInput,
     async ({ user, input }) => {
-      const res = await createWishlistAlertForUser(user.id, input, db);
+      const { idempotencyKey, ...wishlistInput } = input;
+      const res = await runWithTransactionalIdempotency(
+        db,
+        {
+          scope: 'wishlist.create_alert',
+          userId: user.id,
+          idempotencyKey,
+        },
+        async (tx) =>
+          createWishlistAlertForUser(
+            user.id,
+            wishlistInput,
+            tx as unknown as AppDatabase
+          )
+      );
       if (res.ok) {
         revalidatePath('/dashboard/wishlist');
       }

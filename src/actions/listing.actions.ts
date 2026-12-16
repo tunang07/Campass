@@ -1,9 +1,14 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { db } from '@/db';
+import { db, type AppDatabase } from '@/db';
 import { updateStorefrontCacheTags } from '@/lib/cache';
 import { resolveListingCacheTarget } from '@/lib/dal/cache-targets';
+import {
+  runWithTransactionalIdempotency,
+  withOptionalIdempotencyKey,
+  type WithOptionalIdempotencyKey,
+} from '@/lib/idempotency';
 import {
   createAuthenticatedAction,
   executeAuthenticatedAction,
@@ -49,8 +54,14 @@ export type {
   SubmitPriceOfferResult,
 };
 
+const createListingActionSchema =
+  withOptionalIdempotencyKey(createListingSchema);
+
+export type CreateListingActionInput =
+  WithOptionalIdempotencyKey<CreateListingInput>;
+
 export async function createListingAction(
-  rawInput: CreateListingInput
+  rawInput: CreateListingActionInput
 ): Promise<
   ActionResult<{
     listingId: string;
@@ -69,24 +80,37 @@ export async function createListingAction(
       },
       ipRateLimit: { limit: 120, windowSeconds: 3600 },
     },
-    createListingSchema,
+    createListingActionSchema,
     rawInput,
     async ({ user, input }) => {
-      const res = await createListingForUser(
-        { id: user.id, dateOfBirth: user.dateOfBirth },
-        input,
-        db
+      const { idempotencyKey, ...listingInput } = input;
+      const res = await runWithTransactionalIdempotency(
+        db,
+        {
+          scope: 'catalog.create_listing',
+          userId: user.id,
+          idempotencyKey,
+        },
+        async (tx) =>
+          createListingForUser(
+            { id: user.id, dateOfBirth: user.dateOfBirth },
+            listingInput,
+            tx as unknown as AppDatabase
+          )
       );
       if (res.ok) {
         const target = await resolveListingCacheTarget(res.data.listingId, db);
         updateStorefrontCacheTags({
           home: true,
+          listings: true,
+          bookSwap: true,
           listingSlug: res.data.slug,
           bundleSlug: target.bundleSlug,
           profileUsername: user.username,
         });
         revalidatePath('/');
         revalidatePath('/search');
+        revalidatePath('/book-swap');
         revalidatePath('/dashboard');
         revalidatePath('/dashboard/listings');
         revalidatePath(`/u/${user.username.toLowerCase()}`);
@@ -112,12 +136,15 @@ export async function deleteMyListingAction(
       if (res.ok) {
         updateStorefrontCacheTags({
           home: true,
+          listings: true,
+          bookSwap: true,
           listingSlug: targetBeforeDelete.listingSlug,
           bundleSlug: targetBeforeDelete.bundleSlug,
           profileUsername: user.username,
         });
         revalidatePath('/');
         revalidatePath('/search');
+        revalidatePath('/book-swap');
         revalidatePath('/dashboard');
         revalidatePath('/dashboard/listings');
         revalidatePath(`/u/${user.username.toLowerCase()}`);
@@ -149,12 +176,15 @@ export async function reportListingAction(
         const target = await resolveListingCacheTarget(input.listingId, db);
         updateStorefrontCacheTags({
           home: true,
+          listings: true,
+          bookSwap: true,
           listingSlug: target.listingSlug,
           bundleSlug: target.bundleSlug,
           profileUsername: target.sellerUsername,
         });
         revalidatePath('/');
         revalidatePath('/search');
+        revalidatePath('/book-swap');
       }
       return res;
     }
@@ -197,12 +227,17 @@ const submitPriceOfferGateway = createAuthenticatedAction(
     ipRateLimit: { limit: 180, windowSeconds: 3600 },
   },
   submitPriceOfferSchema,
-  async ({ user, input }) =>
-    submitPriceOfferForBuyer({
+  async ({ user, input }) => {
+    const res = await submitPriceOfferForBuyer({
       buyerId: user.id,
       input,
       database: db,
-    })
+    });
+    if (res.ok) {
+      revalidatePath('/messages');
+    }
+    return res;
+  }
 );
 
 export async function submitPriceOfferAction(
@@ -226,6 +261,7 @@ const respondPriceOfferGateway = createAuthenticatedAction(
     });
     if (res.ok) {
       revalidatePath('/dashboard/listings');
+      revalidatePath('/messages');
     }
     return res;
   }
@@ -261,12 +297,15 @@ const claimGiveawayFlashGateway = createAuthenticatedAction(
       const target = await resolveListingCacheTarget(input.listingId, db);
       updateStorefrontCacheTags({
         home: true,
+        listings: true,
+        bookSwap: true,
         listingSlug: res.listingSlug ?? target.listingSlug,
         bundleSlug: target.bundleSlug,
         profileUsername: target.sellerUsername,
       });
       revalidatePath('/');
       revalidatePath('/search');
+      revalidatePath('/book-swap');
       if (res.listingSlug) {
         revalidatePath(`/items/${res.listingSlug}`);
       }

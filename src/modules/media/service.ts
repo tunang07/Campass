@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { and, asc, eq, inArray, lt, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, extractQueryRows, type AppDatabase } from '@/db';
+import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { mediaAssets, type MediaAssetStatus } from '@/db/schema';
 import {
   buildUserMediaStorageKey,
@@ -11,7 +12,8 @@ import {
   type MediaStorageAdapter,
 } from '@/modules/media/storage';
 import { sanitizeWebpRiffBuffer } from '@/modules/media/webp-riff-sanitizer';
-import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/modules/outbox';
+import { generateWebpCardVariantIfBeneficial } from '@/modules/media/webp-thumbnail';
+import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/lib/outbox';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
 export type MediaEntityType = 'LISTING' | 'USER_AVATAR';
@@ -61,6 +63,8 @@ export interface VerifiedMediaAssetRow {
   width: number | null;
   height: number | null;
   status: MediaAssetStatus;
+  attachedEntityType?: string | null;
+  attachedEntityId?: string | null;
 }
 
 function buildRefPredicate(refs: {
@@ -145,25 +149,34 @@ export async function stageUploadedWebpMediaForUser(params: {
   storageAdapter?: MediaStorageAdapter;
 }): Promise<StagedMediaAssetDto> {
   const database = params.database ?? db;
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
   const storageAdapter = params.storageAdapter ?? defaultMediaStorageAdapter;
 
   const { sanitized, width, height } = sanitizeWebpRiffBuffer(params.rawBytes);
+  const cardVariantBuffer = await generateWebpCardVariantIfBeneficial(
+    sanitized,
+    { width, height }
+  );
   const assetId = crypto.randomUUID();
-  const storageKey = buildUserMediaStorageKey(params.ownerId, assetId);
+  const baseStorageKey = buildUserMediaStorageKey(params.ownerId, assetId);
 
   const uploaded = await storageAdapter.uploadWebp({
     buffer: sanitized,
-    storageKey,
+    storageKey: baseStorageKey,
     assetId,
     ownerId: params.ownerId,
+    cardVariantBuffer,
   });
+  const storedKey = uploaded.storageKey || baseStorageKey;
 
   try {
     await database.insert(mediaAssets).values({
       id: assetId,
       ownerId: params.ownerId,
       provider: uploaded.provider,
-      storageKey,
+      storageKey: storedKey,
       publicUrl: uploaded.url,
       byteSize: sanitized.byteLength,
       mimeType: 'image/webp',
@@ -174,7 +187,7 @@ export async function stageUploadedWebpMediaForUser(params: {
     });
   } catch (error) {
     await storageAdapter
-      .deleteByStorageKeys([storageKey])
+      .deleteByStorageKeys([storedKey])
       .catch(() => undefined);
     throw error;
   }
@@ -182,7 +195,7 @@ export async function stageUploadedWebpMediaForUser(params: {
   return {
     assetId,
     url: uploaded.url,
-    storageKey,
+    storageKey: storedKey,
     byteSize: sanitized.byteLength,
     width,
     height,
@@ -249,6 +262,8 @@ export async function verifyAndAttachMediaAssetsInTx(
       width: mediaAssets.width,
       height: mediaAssets.height,
       status: mediaAssets.status,
+      attachedEntityType: mediaAssets.attachedEntityType,
+      attachedEntityId: mediaAssets.attachedEntityId,
     })
     .from(mediaAssets)
     .where(predicate)
@@ -296,7 +311,19 @@ export async function verifyAndAttachMediaAssetsInTx(
       );
     }
 
-    if (matched.status !== 'STAGED' && matched.status !== 'ATTACHED') {
+    const isStaged = matched.status === 'STAGED';
+    const isSameAttachedEntity =
+      matched.status === 'ATTACHED' &&
+      matched.attachedEntityType === params.entityType &&
+      matched.attachedEntityId === params.entityId;
+
+    if (!isStaged && !isSameAttachedEntity) {
+      if (matched.status === 'ATTACHED') {
+        return actionErr(
+          'FORBIDDEN',
+          'Ảnh này đã được đính kèm với một tin đăng khác. Vui lòng không dùng chung một bản ghi ảnh cho nhiều tin đăng.'
+        );
+      }
       return actionErr(
         'FORBIDDEN',
         'Ảnh này đã bị gỡ bỏ hoặc không còn khả dụng để đính kèm.'
@@ -318,7 +345,14 @@ export async function verifyAndAttachMediaAssetsInTx(
       and(
         eq(mediaAssets.ownerId, params.actorUserId),
         inArray(mediaAssets.id, Array.from(attachIds)),
-        inArray(mediaAssets.status, ['STAGED', 'ATTACHED'])
+        or(
+          eq(mediaAssets.status, 'STAGED'),
+          and(
+            eq(mediaAssets.status, 'ATTACHED'),
+            eq(mediaAssets.attachedEntityType, params.entityType),
+            eq(mediaAssets.attachedEntityId, params.entityId)
+          )
+        )
       )
     )
     .returning({ id: mediaAssets.id });
@@ -590,6 +624,9 @@ export async function cleanupStaleStagedMediaAssets(options?: {
   processedIds: string[];
 }> {
   const database = options?.database ?? db;
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
   const now = options?.now ?? new Date();
   const storageAdapter = options?.storageAdapter ?? defaultMediaStorageAdapter;
   const effectiveLimit = Math.min(
@@ -681,6 +718,9 @@ export async function enqueuePendingAndStaleMediaPurgeToOutbox(options?: {
   assetIds: string[];
 }> {
   const database = options?.database ?? db;
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
   const now = options?.now ?? new Date();
   const effectiveLimit = Math.min(
     Math.max(1, Math.trunc(options?.limit ?? STALE_STAGED_MEDIA_BATCH_LIMIT)),

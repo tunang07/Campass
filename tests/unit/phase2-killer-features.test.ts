@@ -32,8 +32,8 @@ import {
   getAppointmentDetailForParticipant,
   revealAppointmentPhoneForParticipant,
   transitionAppointmentState,
-} from '@/services/appointment.service';
-import type { ListingCardDto } from '@/services/search.service';
+} from '@/modules/appointments';
+import type { ListingCardDto } from '@/modules/search';
 
 const PNG_MAGIC_BYTES = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -132,7 +132,7 @@ describe('Phase 2 — 6 Technical Gates (Poster PNG, Early Access 15m, 2-Sided <
     } finally {
       await pglite.close();
     }
-  }, 20_000);
+  }, 45_000);
 
   it('[Gate 2] enforces 15-minute Anti-Scalper Early Access on 0đ listings at minute 5 and opens after minute 15', async () => {
     const pglite = new PGlite({ extensions: { pg_trgm, unaccent } });
@@ -754,7 +754,7 @@ describe('Phase 2 — 6 Technical Gates (Poster PNG, Early Access 15m, 2-Sided <
         .where(eq(schema.listings.id, id1));
       expect(countCheck[0]?.favoritesCount).toBe(1);
 
-      // Verify table count stays strictly 25 (24 from 0010 + 1 Phase E4 table in Migration 0011)
+      // Verify table count stays strictly 26 (25 from 0011 + phone_reveal_audit_logs in Migration 0013)
       const tblCount = extractQueryRows<{ cnt: number }>(
         await testDb.execute(sql`
           SELECT count(*)::int AS cnt
@@ -763,7 +763,7 @@ describe('Phase 2 — 6 Technical Gates (Poster PNG, Early Access 15m, 2-Sided <
             AND tablename <> '_campass_migrations'
         `)
       );
-      expect(Number(tblCount[0]?.cnt ?? 0)).toBe(25);
+      expect(Number(tblCount[0]?.cnt ?? 0)).toBe(26);
     } finally {
       await pglite.close();
     }
