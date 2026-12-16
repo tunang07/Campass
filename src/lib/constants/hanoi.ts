@@ -740,3 +740,20 @@ export const HANOI_LANDMARKS_SEED: SeedLandmarkItem[] = [
     lng: 105.7829,
   },
 ];
+
+const LANDMARK_BY_SLUG_MAP = new Map<string, SeedLandmarkItem>(
+  HANOI_LANDMARKS_SEED.map((lm) => [lm.slug, lm])
+);
+
+export function getLandmarkBySlug(
+  slug: string | null | undefined
+): SeedLandmarkItem | null {
+  if (!slug) return null;
+  return LANDMARK_BY_SLUG_MAP.get(slug.trim()) ?? null;
+}
+
+export function getLandmarkDistrictBySlug(
+  slug: string | null | undefined
+): HanoiDistrict | null {
+  return getLandmarkBySlug(slug)?.district ?? null;
+}

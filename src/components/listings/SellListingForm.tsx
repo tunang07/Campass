@@ -391,7 +391,7 @@ export function SellListingForm({
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
         <p className="text-xs font-semibold text-slate-700">
-          Xem trước thẻ tin (1:1)
+          Xem trước thẻ tin
         </p>
         <Badge variant="neutral" className="text-[10px]">
           Cập nhật trực tiếp

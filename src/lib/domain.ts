@@ -30,8 +30,19 @@ export const DOMAIN_TOPOLOGY = {
   timezone: 'Asia/Ho_Chi_Minh',
 } as const;
 
-export const PUBLIC_SUPPORT_EMAIL: string =
-  process.env.NEXT_PUBLIC_SUPPORT_EMAIL?.trim() || DOMAIN_TOPOLOGY.supportEmail;
+export const DEFAULT_PUBLIC_SUPPORT_EMAIL = 'support@campass.vn' as const;
+
+export function resolvePublicSupportEmail(
+  configuredEmail: string | undefined = process.env.NEXT_PUBLIC_SUPPORT_EMAIL
+): string {
+  const trimmed = configuredEmail?.trim();
+  if (!trimmed || trimmed.toLowerCase().endsWith('.dpdns.org')) {
+    return DEFAULT_PUBLIC_SUPPORT_EMAIL;
+  }
+  return trimmed;
+}
+
+export const PUBLIC_SUPPORT_EMAIL: string = resolvePublicSupportEmail();
 
 export function getActiveCanonicalHost(appUrl?: string): string {
   return extractHostnameSafe(

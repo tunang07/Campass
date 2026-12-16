@@ -1,52 +1,68 @@
 import React from 'react';
 import Link from 'next/link';
-import { PUBLIC_SUPPORT_EMAIL } from '@/lib/domain';
+import { resolvePublicSupportEmail } from '@/lib/domain';
 
 export function StorefrontFooter(): React.JSX.Element {
+  const supportEmail = resolvePublicSupportEmail(
+    process.env.NEXT_PUBLIC_SUPPORT_EMAIL
+  );
+
   return (
     <footer
       data-shell="storefront-footer"
-      className="border-t border-slate-200 bg-white pb-24 pt-10 text-xs text-slate-600 lg:pb-10"
+      className="border-t border-[#E7E5E0] bg-[#F5F4F0] pb-24 pt-10 text-xs text-[#57534E] lg:pb-10"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6">
         <div className="grid gap-8 sm:grid-cols-3">
           <div className="space-y-2.5">
-            <div className="flex items-center gap-2 font-semibold text-slate-900">
-              <span className="flex h-6 w-6 items-center justify-center rounded-md bg-[#047857] text-xs font-bold text-white">
+            <div className="flex items-center gap-2 font-semibold tracking-tight text-[#1C1917]">
+              <span className="flex h-6 w-6 items-center justify-center rounded-md bg-[#065F46] text-xs font-bold text-white">
                 C
               </span>
               <span>CamPass Hà Nội</span>
             </div>
-            <p className="leading-relaxed text-slate-600">
-              Nền tảng cộng đồng phi lợi nhuận giúp sinh viên Hà Nội trao đổi giáo trình,
-              đồ học tập và đồ phòng trọ trực tiếp tại điểm hẹn an toàn.
+            <p className="leading-relaxed text-[#57534E]">
+              Nền tảng kết nối trao đổi giáo trình, đồ học tập và đồ phòng trọ
+              trực tiếp cho sinh viên Hà Nội. Miễn phí đăng tin cơ bản, hẹn gặp
+              tại điểm an toàn.
             </p>
-            <p className="text-xs text-slate-600">
+            <p className="text-xs text-[#57534E]">
               Liên hệ hỗ trợ:{' '}
               <a
-                href={`mailto:${PUBLIC_SUPPORT_EMAIL}`}
-                className="font-medium text-slate-900 hover:text-[#047857] hover:underline"
+                href={`mailto:${supportEmail}`}
+                className="font-medium text-[#1C1917] transition-colors hover:text-[#065F46] hover:underline"
               >
-                {PUBLIC_SUPPORT_EMAIL}
+                {supportEmail}
               </a>
             </p>
           </div>
 
           <div className="space-y-2">
-            <p className="font-semibold text-slate-900">An toàn và quy định</p>
-            <ul className="space-y-1.5 text-slate-600">
+            <p className="font-semibold tracking-tight text-[#1C1917]">
+              An toàn và quy định
+            </p>
+            <ul className="space-y-1.5 text-[#57534E]">
               <li>
-                <Link href="/safety" className="hover:text-slate-900 hover:underline">
+                <Link
+                  href="/safety"
+                  className="transition-colors hover:text-[#1C1917] hover:underline"
+                >
                   Hướng dẫn gặp mặt an toàn
                 </Link>
               </li>
               <li>
-                <Link href="/terms" className="hover:text-slate-900 hover:underline">
+                <Link
+                  href="/terms"
+                  className="transition-colors hover:text-[#1C1917] hover:underline"
+                >
                   Điều khoản sử dụng
                 </Link>
               </li>
               <li>
-                <Link href="/privacy" className="hover:text-slate-900 hover:underline">
+                <Link
+                  href="/privacy"
+                  className="transition-colors hover:text-[#1C1917] hover:underline"
+                >
                   Chính sách bảo mật dữ liệu cá nhân
                 </Link>
               </li>
@@ -54,17 +70,30 @@ export function StorefrontFooter(): React.JSX.Element {
           </div>
 
           <div className="space-y-2">
-            <p className="font-semibold text-slate-900">Khám phá nhanh</p>
-            <ul className="space-y-1.5 text-slate-600">
+            <p className="font-semibold tracking-tight text-[#1C1917]">
+              Khám phá nhanh
+            </p>
+            <ul className="space-y-1.5 text-[#57534E]">
               <li>
-                <Link href="/bundles" className="hover:text-slate-900 hover:underline">
+                <Link
+                  href="/book-swap"
+                  className="transition-colors hover:text-[#1C1917] hover:underline"
+                >
+                  Đổi sách theo mã môn
+                </Link>
+              </li>
+              <li>
+                <Link
+                  href="/bundles"
+                  className="transition-colors hover:text-[#1C1917] hover:underline"
+                >
                   Combo dọn phòng
                 </Link>
               </li>
               <li>
                 <Link
                   href="/search?giveaway=1"
-                  className="hover:text-slate-900 hover:underline"
+                  className="transition-colors hover:text-[#1C1917] hover:underline"
                 >
                   Góc tặng 0đ
                 </Link>
@@ -72,7 +101,7 @@ export function StorefrontFooter(): React.JSX.Element {
               <li>
                 <Link
                   href="/dashboard/verification"
-                  className="hover:text-slate-900 hover:underline"
+                  className="transition-colors hover:text-[#1C1917] hover:underline"
                 >
                   Xác thực sinh viên .edu.vn
                 </Link>
@@ -81,9 +110,11 @@ export function StorefrontFooter(): React.JSX.Element {
           </div>
         </div>
 
-        <div className="mt-8 border-t border-slate-200 pt-4 text-xs leading-relaxed text-slate-600">
-          CamPass không thu phí trung gian, không có giỏ hàng hay thanh toán trực tuyến. Mức giá
-          niêm yết chỉ mang tính tham khảo để hai bên tự kiểm tra đồ khi gặp trực tiếp.
+        <div className="mt-8 border-t border-[#E7E5E0] pt-4 text-xs leading-relaxed text-[#78716C]">
+          Lưu ý minh bạch: Các giao dịch trên CamPass được thực hiện trực tiếp
+          giữa người mua và người bán. Vui lòng tự kiểm tra kỹ tình trạng đồ khi
+          gặp mặt tại điểm hẹn công cộng an toàn và không chuyển khoản đặt cọc
+          trước.
         </div>
       </div>
     </footer>

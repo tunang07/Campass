@@ -1,27 +1,42 @@
 import React, { Suspense } from 'react';
 import Link from 'next/link';
 import { connection } from 'next/server';
-import { ArrowRight, BellPlus, MapPin, RotateCcw, SearchX } from 'lucide-react';
+import {
+  ArrowRight,
+  MapPin,
+  Megaphone,
+  RotateCcw,
+  SearchX,
+} from 'lucide-react';
 import { ListingCard } from '@/components/listings/ListingCard';
 import {
+  ActiveFilterChipsBar,
   FacetedSearchSidebar,
   MobileSearchFilterBar,
   RadiusQuickFilterBar,
-  SearchResultsHeaderBar,
+  SearchSortAndCountControl,
 } from '@/components/search/SearchFilterPanels';
-import { getCategoryLabel } from '@/lib/constants/categories';
+import { getQuickRadiusAnchorBySlug } from '@/lib/constants/academics';
+import {
+  CATEGORY_BY_SLUG,
+  getCategoryLabel,
+} from '@/lib/constants/categories';
+import {
+  getLandmarkBySlug,
+  getLandmarkDistrictBySlug,
+} from '@/lib/constants/hanoi';
 import {
   HANOI_DISTRICTS,
   HANOI_DISTRICT_LABELS,
   type HanoiDistrict,
 } from '@/lib/constants/locations';
+import { getCachedReferenceData } from '@/lib/dal/cached-storefront';
 import {
-  getCachedDistrictActiveCounts,
-  getCachedReferenceData,
-} from '@/lib/dal/cached-storefront';
-import { searchListings } from '@/services/search.service';
+  getSearchFacetCounts,
+  searchListings,
+} from '@/services/search.service';
 import { Button } from '@/components/ui/button';
-import { Skeleton } from '@/components/ui/skeleton';
+import { ListingCardSkeleton, Skeleton } from '@/components/ui/skeleton';
 
 const VALID_CONDITIONS = new Set(['LIKE_NEW', 'GOOD', 'FAIR', 'WELL_USED']);
 const VALID_SORTS = new Set(['newest', 'price_asc', 'price_desc', 'nearest']);
@@ -29,6 +44,7 @@ const VALID_SORTS = new Set(['newest', 'price_asc', 'price_desc', 'nearest']);
 type SearchPageParams = Promise<{
   q?: string;
   district?: string;
+  landmark?: string;
   origin?: string;
   radius?: string;
   category?: string;
@@ -44,19 +60,24 @@ type SearchPageParams = Promise<{
 
 function SearchPageSkeleton(): React.JSX.Element {
   return (
-    <div className="mx-auto max-w-7xl space-y-5 px-3.5 py-5 sm:px-6 sm:py-6">
-      <div className="space-y-1.5">
-        <Skeleton className="h-7 w-64" />
-        <Skeleton className="h-4 w-96 max-w-full" />
+    <div className="mx-auto max-w-7xl space-y-3.5 px-3.5 py-4 sm:px-6 sm:py-5">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="space-y-1.5">
+          <Skeleton className="h-6 w-64" />
+          <Skeleton className="h-3.5 w-80 max-w-full" />
+        </div>
+        <div className="flex items-center gap-3">
+          <Skeleton className="h-5 w-16" />
+          <Skeleton className="hidden h-8 w-36 sm:block" />
+        </div>
       </div>
-      <Skeleton className="h-14 w-full" />
+      <Skeleton className="h-11 w-full rounded-xl" />
       <div className="flex items-start gap-6">
-        <Skeleton className="hidden h-[560px] w-[240px] shrink-0 lg:block" />
-        <div className="grid min-w-0 flex-1 grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
-          <Skeleton className="h-60 w-full rounded-xl" />
-          <Skeleton className="h-60 w-full rounded-xl" />
-          <Skeleton className="h-60 w-full rounded-xl" />
-          <Skeleton className="h-60 w-full rounded-xl" />
+        <Skeleton className="hidden h-[540px] w-[244px] shrink-0 rounded-xl lg:block" />
+        <div className="grid min-w-0 flex-1 grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-4">
+          {Array.from({ length: 8 }).map((_, idx) => (
+            <ListingCardSkeleton key={idx} />
+          ))}
         </div>
       </div>
     </div>
@@ -79,61 +100,77 @@ async function SearchResultsContent({
     ? (params.condition as 'LIKE_NEW' | 'GOOD' | 'FAIR' | 'WELL_USED')
     : undefined;
 
-  const validSort = VALID_SORTS.has(params.sort ?? '')
-    ? (params.sort as 'newest' | 'price_asc' | 'price_desc' | 'nearest')
-    : 'newest';
-
-  const minPriceNum = params.minPrice ? Number(params.minPrice) : undefined;
-  const maxPriceNum = params.maxPrice ? Number(params.maxPrice) : undefined;
+  const validLandmark = (params.landmark ?? params.origin)?.trim() || undefined;
   const parsedRadiusKm = params.radius ? Number(params.radius) : undefined;
-  const validOrigin = params.origin?.trim() || undefined;
   const validRadiusKm =
-    validOrigin &&
+    validLandmark &&
     typeof parsedRadiusKm === 'number' &&
     Number.isFinite(parsedRadiusKm) &&
     parsedRadiusKm >= 0.5 &&
     parsedRadiusKm <= 25
       ? parsedRadiusKm
-      : validOrigin
+      : validLandmark
         ? 3
         : undefined;
 
-  const [referenceData, districtCounts, result] = await Promise.all([
+  // Single Source of Truth vị trí: nếu đang lọc quanh landmark + radius thì không khóa cứng theo quận để bán kính mở rộng mượt
+  const effectiveDistrict = validLandmark ? undefined : validDistrict;
+
+  const requestedSort = VALID_SORTS.has(params.sort ?? '')
+    ? (params.sort as 'newest' | 'price_asc' | 'price_desc' | 'nearest')
+    : 'newest';
+  const validSort =
+    requestedSort === 'nearest' && !validLandmark ? 'newest' : requestedSort;
+
+  const minPriceNum = params.minPrice ? Number(params.minPrice) : undefined;
+  const maxPriceNum = params.maxPrice ? Number(params.maxPrice) : undefined;
+
+  const sharedFilter = {
+    query: params.q,
+    district: effectiveDistrict,
+    originLandmarkId: validLandmark,
+    radiusKm: validRadiusKm,
+    categorySlug: params.category || undefined,
+    onlyGiveaway: params.giveaway === '1',
+    onlyEduVerified: params.edu === '1',
+    condition: validCondition,
+    minPriceVnd:
+      typeof minPriceNum === 'number' && !Number.isNaN(minPriceNum)
+        ? minPriceNum
+        : undefined,
+    maxPriceVnd:
+      typeof maxPriceNum === 'number' && !Number.isNaN(maxPriceNum)
+        ? maxPriceNum
+        : undefined,
+    examTag: params.exam || undefined,
+  };
+
+  const [referenceData, facets, result] = await Promise.all([
     getCachedReferenceData(),
-    getCachedDistrictActiveCounts(),
+    getSearchFacetCounts(sharedFilter),
     searchListings({
-      query: params.q,
-      district: validDistrict,
-      originLandmarkId: validOrigin,
-      radiusKm: validRadiusKm,
-      categorySlug: params.category || undefined,
-      onlyGiveaway: params.giveaway === '1',
-      onlyEduVerified: params.edu === '1',
-      condition: validCondition,
-      minPriceVnd:
-        typeof minPriceNum === 'number' && !Number.isNaN(minPriceNum)
-          ? minPriceNum
-          : undefined,
-      maxPriceVnd:
-        typeof maxPriceNum === 'number' && !Number.isNaN(maxPriceNum)
-          ? maxPriceNum
-          : undefined,
-      examTag: params.exam || undefined,
+      ...sharedFilter,
       sort: validSort,
       cursor: params.cursor,
       limit: 16,
     }),
   ]);
 
-  const categoryFacets = referenceData.categories.map((c) => ({
-    slug: c.slug,
-    name: getCategoryLabel(c.slug, c.name),
-  }));
+  // Ẩn danh mục Xe máy > 50cc (18+) khỏi danh sách mặc định để giữ đúng tệp đồ sinh viên an toàn
+  const categoryFacets = referenceData.categories
+    .filter((c) => {
+      const def = CATEGORY_BY_SLUG[c.slug];
+      return def ? def.showInStorefrontNav : c.slug !== 'phuong-tien-dang-ky-18-plus';
+    })
+    .map((c) => ({
+      slug: c.slug,
+      name: getCategoryLabel(c.slug, c.name),
+    }));
 
   const nextCursorParams = new URLSearchParams();
   if (params.q) nextCursorParams.set('q', params.q);
-  if (validDistrict) nextCursorParams.set('district', validDistrict);
-  if (validOrigin) nextCursorParams.set('origin', validOrigin);
+  if (effectiveDistrict) nextCursorParams.set('district', effectiveDistrict);
+  if (validLandmark) nextCursorParams.set('landmark', validLandmark);
   if (validRadiusKm !== undefined) {
     nextCursorParams.set('radius', String(validRadiusKm));
   }
@@ -147,69 +184,118 @@ async function SearchResultsContent({
   if (validSort !== 'newest') nextCursorParams.set('sort', validSort);
   if (result.nextCursor) nextCursorParams.set('cursor', result.nextCursor);
 
-  const scopeLabel = validDistrict
-    ? HANOI_DISTRICT_LABELS[validDistrict]
-    : 'toàn Hà Nội';
+  const landmarkLabel = validLandmark
+    ? (getQuickRadiusAnchorBySlug(validLandmark)?.label ??
+      getLandmarkBySlug(validLandmark)?.shortName ??
+      validLandmark)
+    : null;
+  const landmarkDistrict = getLandmarkDistrictBySlug(validLandmark);
+  const activeDistrictForWanted = effectiveDistrict ?? landmarkDistrict ?? undefined;
+
+  const scopeLabel = landmarkLabel
+    ? `quanh ${landmarkLabel} (≤ ${validRadiusKm ?? 3}km)`
+    : effectiveDistrict
+      ? `tại ${HANOI_DISTRICT_LABELS[effectiveDistrict]}`
+      : 'toàn Hà Nội';
+
+  const activeCategoryName = params.category
+    ? getCategoryLabel(
+        params.category,
+        referenceData.categories.find((c) => c.slug === params.category)?.name
+      )
+    : null;
+
+  const pageHeading = params.q
+    ? `Kết quả cho "${params.q}" ${scopeLabel}`
+    : activeCategoryName
+      ? `${activeCategoryName} ${scopeLabel}`
+      : params.giveaway === '1'
+        ? `Góc tặng 0đ ${scopeLabel}`
+        : `Tìm đồ sinh viên ${scopeLabel}`;
+
+  const wantedParams = new URLSearchParams();
+  if (activeDistrictForWanted) {
+    wantedParams.set('district', activeDistrictForWanted);
+  }
+  if (params.category) wantedParams.set('category', params.category);
+  if (params.q) wantedParams.set('q', params.q);
+  const wantedHref = wantedParams.toString()
+    ? `/wanted?${wantedParams.toString()}`
+    : '/wanted';
+
+  const showWantedSuggestionCard = result.items.length < 8;
 
   return (
-    <div className="mx-auto max-w-7xl space-y-5 px-3.5 py-5 sm:px-6 sm:py-6">
-      <div className="scroll-mt-[calc(var(--header-height)+16px)] space-y-0.5">
-        <h1 className="text-lg font-semibold tracking-tight text-slate-900 sm:text-xl">
-          {params.q
-            ? `Kết quả cho "${params.q}" tại ${scopeLabel}`
-            : `Tìm đồ sinh viên tại ${scopeLabel}`}
-        </h1>
-        <p className="text-xs text-slate-600">
-          Hỗ trợ tiếng lóng sinh viên Hà Nội &amp; mã học phần (VD: gt1 bk, ca nau mi, casio 580, prf192).
-        </p>
+    <div className="mx-auto max-w-7xl space-y-3.5 px-3.5 py-4 sm:px-6 sm:py-5">
+      {/* Dòng 1: Tiêu đề + gợi ý ngắn bên trái, Số kết quả + Sắp xếp cùng hàng bên phải */}
+      <div className="scroll-mt-[calc(var(--header-height)+16px)] flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <h1 className="text-xl font-semibold tracking-tight text-[#1C1917]">
+            {pageHeading}
+          </h1>
+          <p className="mt-0.5 text-xs text-[#78716C]">
+            Hỗ trợ tiếng lóng sinh viên Hà Nội &amp; mã học phần (VD: gt1 bk, ca nau mi, casio 580, prf192).
+          </p>
+        </div>
+
+        <Suspense
+          fallback={
+            <div className="flex shrink-0 items-center gap-3">
+              <Skeleton className="h-5 w-16" />
+              <Skeleton className="hidden h-8 w-36 sm:block" />
+            </div>
+          }
+        >
+          <SearchSortAndCountControl resultCount={facets.totalMatched} />
+        </Suspense>
       </div>
 
-      <Suspense fallback={<Skeleton className="h-14 w-full" />}>
+      {/* Dòng 2: Thanh Quanh điểm mốc thanh mảnh */}
+      <Suspense fallback={<Skeleton className="h-11 w-full rounded-xl" />}>
         <RadiusQuickFilterBar />
       </Suspense>
 
-      <Suspense fallback={<Skeleton className="h-24 w-full lg:hidden" />}>
+      {/* Mobile filter bar + drawer */}
+      <Suspense fallback={<Skeleton className="h-20 w-full lg:hidden" />}>
         <MobileSearchFilterBar
           categories={categoryFacets}
-          resultCount={result.items.length}
+          resultCount={facets.totalMatched}
         />
       </Suspense>
 
       <div className="flex items-start gap-6">
         <Suspense
           fallback={
-            <Skeleton className="hidden h-[560px] w-[240px] shrink-0 lg:block" />
+            <Skeleton className="hidden h-[540px] w-[244px] shrink-0 rounded-xl lg:block" />
           }
         >
           <FacetedSearchSidebar
             categories={categoryFacets}
-            districtCounts={districtCounts}
+            districtCounts={facets.districtCounts}
+            totalAllDistricts={facets.totalAllDistricts}
           />
         </Suspense>
 
-        <div className="min-w-0 flex-1 space-y-4 pt-0.5">
-          <Suspense fallback={<Skeleton className="h-9 w-full" />}>
-            <SearchResultsHeaderBar
-              resultCount={result.items.length}
-              categories={categoryFacets}
-            />
+        <div className="min-w-0 flex-1 space-y-4">
+          <Suspense fallback={null}>
+            <ActiveFilterChipsBar categories={categoryFacets} />
           </Suspense>
 
           {result.items.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-zinc-200 bg-white p-10 text-center">
-              <span className="flex h-12 w-12 items-center justify-center rounded-lg bg-zinc-100 text-zinc-500">
-                <SearchX className="h-6 w-6" />
+            <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-[#E7E5E0] bg-white px-6 py-9 text-center">
+              <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#F5F3EE] text-[#78716C]">
+                <SearchX className="h-5 w-5" strokeWidth={1.75} />
               </span>
               <div className="max-w-md space-y-1">
-                <p className="text-sm font-semibold text-zinc-900">
-                  Không tìm thấy tin đăng phù hợp tại {scopeLabel}
+                <p className="text-sm font-semibold text-[#1C1917]">
+                  Không tìm thấy tin đăng phù hợp {scopeLabel}
                 </p>
-                <p className="text-xs leading-relaxed text-zinc-500">
-                  Thử bỏ bớt điều kiện lọc, tìm rộng ra toàn Hà Nội hoặc tạo thông báo săn giáo trình.
+                <p className="text-xs leading-relaxed text-[#78716C]">
+                  Thử bỏ bớt điều kiện lọc, mở rộng sang toàn Hà Nội hoặc đăng tin Cần tìm ngay bên dưới.
                 </p>
               </div>
               <div className="flex flex-wrap justify-center gap-2 pt-1">
-                {validDistrict ? (
+                {effectiveDistrict || validLandmark ? (
                   <Button asChild size="sm">
                     <Link
                       href={
@@ -223,13 +309,12 @@ async function SearchResultsContent({
                     </Link>
                   </Button>
                 ) : null}
-                <Button asChild variant="outline" size="sm">
-                  <Link href="/dashboard/wishlist">
-                    <BellPlus className="h-3.5 w-3.5" />
-                    Tạo thông báo săn đồ
-                  </Link>
-                </Button>
-                <Button asChild variant="ghost" size="sm">
+                <Button
+                  asChild
+                  variant="outline"
+                  size="sm"
+                  className="border-[#E7E5E0] text-[#1C1917] hover:bg-[#FAF9F6]"
+                >
                   <Link href="/search">
                     <RotateCcw className="h-3.5 w-3.5" />
                     Xóa bộ lọc
@@ -238,7 +323,7 @@ async function SearchResultsContent({
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5 md:grid-cols-3 xl:grid-cols-4">
+            <div className="grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-4">
               {result.items.map((item) => (
                 <ListingCard key={item.id} item={item} />
               ))}
@@ -246,13 +331,43 @@ async function SearchResultsContent({
           )}
 
           {result.nextCursor ? (
-            <div className="flex justify-center pt-2">
-              <Button asChild variant="outline">
+            <div className="flex justify-center pt-1">
+              <Button
+                asChild
+                variant="outline"
+                className="border-[#E7E5E0] bg-white text-[#1C1917] hover:border-[#D6D3CD] hover:bg-[#FAF9F6]"
+              >
                 <Link href={`/search?${nextCursorParams.toString()}`}>
                   Xem thêm kết quả
                   <ArrowRight className="h-4 w-4" />
                 </Link>
               </Button>
+            </div>
+          ) : null}
+
+          {/* Thẻ gợi ý Cần tìm nền giấy ấm khi ít kết quả (< 8 tin) hoặc 0 kết quả */}
+          {showWantedSuggestionCard ? (
+            <div className="flex flex-col items-start justify-between gap-4 rounded-2xl border border-dashed border-[#D6D3CD] bg-[#F5F4F0] px-5 py-4 sm:flex-row sm:items-center">
+              <div className="flex items-start gap-3">
+                <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#E7E5E0] bg-white text-[#065F46]">
+                  <Megaphone className="h-4 w-4" strokeWidth={1.8} />
+                </span>
+                <div className="space-y-0.5">
+                  <p className="text-sm font-semibold text-[#1C1917]">
+                    Chưa tìm thấy món bạn cần quanh đây?
+                  </p>
+                  <p className="text-xs leading-relaxed text-[#57534E]">
+                    Đăng tin Cần tìm để đàn anh cùng trường nhắn bạn
+                  </p>
+                </div>
+              </div>
+              <Link
+                href={wantedHref}
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[#065F46] bg-white px-4 text-xs font-semibold text-[#065F46] transition-colors hover:bg-[#ECFDF5]"
+              >
+                <Megaphone className="h-3.5 w-3.5" strokeWidth={1.85} />
+                Đăng tin Cần tìm
+              </Link>
             </div>
           ) : null}
         </div>

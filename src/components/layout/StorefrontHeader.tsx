@@ -17,6 +17,7 @@ import {
   type HeaderViewerInfo,
 } from '@/components/layout/HeaderAuthControls';
 import {
+  HEADER_SEARCH_PLACEHOLDER,
   HeaderCategorySubnav,
   HeaderLocationAndSearch,
   HeaderMobileChatVisibility,
@@ -29,22 +30,31 @@ function StaticLocationAndSearchFallback(): React.JSX.Element {
   const defaultCluster = HANOI_CAMPUS_CLUSTERS[0]!;
   return (
     <>
-      <div className="hidden h-10 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-700 md:inline-flex">
-        <MapPin className="h-3.5 w-3.5 shrink-0 text-[#047857]" />
+      <div className="hidden h-10 shrink-0 items-center gap-1.5 rounded-lg border border-[#E7E5E0] bg-white px-3 text-xs font-medium text-[#1C1917] shadow-[0_1px_2px_rgba(28,25,23,0.04)] md:inline-flex">
+        <MapPin
+          className="h-3.5 w-3.5 shrink-0 text-[#065F46]"
+          strokeWidth={1.85}
+        />
         <span className="max-w-[148px] truncate">
           {defaultCluster.shortLabel}
         </span>
-        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+        <ChevronDown
+          className="h-3.5 w-3.5 shrink-0 text-[#78716C]"
+          strokeWidth={1.75}
+        />
       </div>
       <div className="relative min-w-0 flex-1">
         <div className="relative flex items-center">
-          <Search className="pointer-events-none absolute left-3 h-4 w-4 text-slate-400" />
+          <Search
+            className="pointer-events-none absolute left-3 h-4 w-4 text-[#78716C]"
+            strokeWidth={1.75}
+          />
           <input
             type="search"
             readOnly
-            placeholder="Tìm giáo trình, mã môn MI1111, quạt cây, Casio..."
+            placeholder={HEADER_SEARCH_PLACEHOLDER}
             aria-label="Tìm kiếm tin đăng trên CamPass"
-            className="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-8 text-sm text-slate-900 placeholder:text-slate-500"
+            className="h-10 w-full rounded-lg border border-[#E7E5E0] bg-white pl-9 pr-8 text-sm text-[#1C1917] shadow-[0_1px_2px_rgba(28,25,23,0.04)] placeholder:text-[#78716C]"
           />
         </div>
       </div>
@@ -54,52 +64,63 @@ function StaticLocationAndSearchFallback(): React.JSX.Element {
 
 function StaticCategorySubnavFallback(): React.JSX.Element {
   return (
-    <div className="mx-auto flex h-[var(--subnav-height)] max-w-7xl items-center justify-between gap-4 px-6 text-[13px]">
-      <div className="no-scrollbar flex h-full min-w-0 flex-1 items-center gap-5 overflow-x-auto">
-        <Link
-          href="/"
-          className="relative flex h-full shrink-0 items-center whitespace-nowrap font-medium text-slate-600 hover:text-slate-900"
-        >
-          Tất cả
-        </Link>
-        {STOREFRONT_SUBNAV_CATEGORIES.map((cat) => (
+    <div className="mx-auto flex h-[var(--subnav-height)] max-w-7xl items-center gap-3 px-6 text-[13px]">
+      <div className="relative flex h-full min-w-0 flex-1 items-center">
+        <div className="no-scrollbar fade-edge-right flex h-full w-full items-center gap-1 overflow-x-auto pr-8">
           <Link
-            key={cat.slug}
-            href={`/search?category=${cat.slug}`}
-            className="relative flex h-full shrink-0 items-center whitespace-nowrap font-medium text-slate-600 hover:text-slate-900"
+            href="/"
+            className="relative flex h-full shrink-0 items-center whitespace-nowrap px-2.5 font-medium text-[#57534E] hover:text-[#1C1917]"
           >
-            {cat.name}
+            Tất cả
           </Link>
-        ))}
+          {STOREFRONT_SUBNAV_CATEGORIES.map((cat) => (
+            <Link
+              key={cat.slug}
+              href={`/search?category=${cat.slug}`}
+              className="relative flex h-full shrink-0 items-center whitespace-nowrap px-2.5 font-medium text-[#57534E] hover:text-[#1C1917]"
+            >
+              {cat.name}
+            </Link>
+          ))}
+        </div>
       </div>
-      <div className="flex h-full shrink-0 items-center gap-3.5 border-l border-slate-200 pl-3.5">
+
+      <span aria-hidden="true" className="h-5 w-px shrink-0 bg-[#E7E5E0]" />
+
+      <div className="flex h-full shrink-0 items-center gap-1.5">
         <Link
           href="/book-swap"
-          className="relative flex h-full items-center gap-1 whitespace-nowrap font-medium text-slate-700 hover:text-[#047857]"
+          className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-2.5 font-medium text-[#1C1917] hover:bg-[#F5F3EE] hover:text-[#065F46]"
         >
-          <ArrowLeftRight className="h-3.5 w-3.5" />
-          Đổi sách
+          <ArrowLeftRight
+            className="h-3.5 w-3.5 shrink-0 text-[#065F46]"
+            strokeWidth={1.75}
+          />
+          <span>Đổi sách</span>
         </Link>
         <Link
           href="/wanted"
-          className="relative flex h-full items-center gap-1 whitespace-nowrap font-medium text-slate-700 hover:text-[#047857]"
+          className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-2.5 font-medium text-[#57534E] hover:bg-[#F5F3EE] hover:text-[#1C1917]"
         >
-          <Megaphone className="h-3.5 w-3.5" />
-          Cần tìm
+          <Megaphone className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+          <span>Cần tìm</span>
         </Link>
         <Link
           href="/bundles"
-          className="relative flex h-full items-center gap-1 whitespace-nowrap font-medium text-slate-700 hover:text-[#047857]"
+          className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-2.5 font-medium text-[#1C1917] hover:bg-[#F5F3EE] hover:text-[#065F46]"
         >
-          <PackageOpen className="h-3.5 w-3.5" />
-          Combo dọn phòng
+          <PackageOpen
+            className="h-3.5 w-3.5 shrink-0 text-[#065F46]"
+            strokeWidth={1.75}
+          />
+          <span>Combo dọn phòng</span>
         </Link>
         <Link
           href="/search?giveaway=1"
-          className="relative flex h-full items-center gap-1 whitespace-nowrap font-medium text-emerald-700 hover:text-[#065F46]"
+          className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-2.5 font-medium text-[#065F46] hover:bg-[#ECFDF5]/70"
         >
-          <Gift className="h-3.5 w-3.5" />
-          Góc tặng 0đ
+          <Gift className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+          <span>Góc tặng 0đ</span>
         </Link>
       </div>
     </div>
@@ -129,10 +150,10 @@ export function StorefrontHeader({
         href="/"
         className="flex shrink-0 items-center gap-2 focus-visible:outline-none"
       >
-        <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#047857] text-sm font-bold text-white">
+        <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#065F46] text-sm font-bold text-white shadow-[0_1px_2px_rgba(28,25,23,0.06)]">
           C
         </span>
-        <span className="text-[16px] font-bold tracking-tight text-slate-900">
+        <span className="text-[16px] font-bold tracking-tight text-[#1C1917]">
           CamPass
         </span>
       </Link>
@@ -155,9 +176,9 @@ export function StorefrontHeader({
 
         <Link
           href="/sell"
-          className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#047857] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#065F46]"
+          className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[#065F46] px-3.5 text-xs font-semibold text-white shadow-[0_1px_2px_rgba(28,25,23,0.06)] transition-colors hover:bg-[#047857]"
         >
-          <Plus className="h-4 w-4" strokeWidth={2.2} />
+          <Plus className="h-4 w-4" strokeWidth={2} />
           <span>Đăng tin</span>
         </Link>
       </div>
@@ -171,7 +192,7 @@ export function StorefrontHeader({
           fallback={
             <header
               data-shell="storefront-header"
-              className="sticky top-0 z-40 h-[var(--header-height)] border-b border-slate-200 bg-white"
+              className="sticky top-0 z-40 h-[var(--header-height)] border-b border-[#E7E5E0] bg-[#FAF9F6]/90 backdrop-blur-md"
             >
               {headerInner}
             </header>
@@ -182,7 +203,7 @@ export function StorefrontHeader({
       ) : (
         <header
           data-shell="storefront-header"
-          className="sticky top-0 z-40 h-[var(--header-height)] border-b border-slate-200 bg-white"
+          className="sticky top-0 z-40 h-[var(--header-height)] border-b border-[#E7E5E0] bg-[#FAF9F6]/90 backdrop-blur-md"
         >
           {headerInner}
         </header>
@@ -191,7 +212,7 @@ export function StorefrontHeader({
       {showCategoryBar ? (
         <nav
           aria-label="Danh mục sản phẩm"
-          className="hidden border-b border-slate-200 bg-white lg:block"
+          className="hidden border-b border-[#E7E5E0] bg-[#FAF9F6] lg:block"
         >
           <Suspense fallback={<StaticCategorySubnavFallback />}>
             <HeaderCategorySubnav />

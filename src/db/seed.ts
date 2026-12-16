@@ -243,6 +243,20 @@ export const DEMO_USERS = {
     landmarkSlug: 'thpt-chuyen-amsterdam',
     rawPhone: '0912334455',
   },
+  linhUlis: {
+    id: '3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f',
+    username: 'linh_ulis_k66',
+    email: 'linh.ulis@example.com',
+    eduEmail: 'linh.nt210488@ulis.vnu.edu.vn',
+    fullName: 'Phạm Thùy Linh',
+    dateOfBirth: '2003-11-08',
+    persona: 'UNIVERSITY_STUDENT' as const,
+    role: 'USER' as const,
+    isEduVerified: true,
+    hanoiDistrict: 'CAU_GIAY' as const,
+    landmarkSlug: 'dhqghn-xuan-thuy-vnu',
+    rawPhone: '0966554433',
+  },
   adminHanoi: {
     id: '99999999-9999-4999-8999-999999999999',
     username: 'campass_admin',
@@ -392,9 +406,14 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
         condition: 'LIKE_NEW' as const,
         academicMeta: {
           courseCode: 'MI1111',
+          universityCode: 'HUST',
+          academicTerm: 'KY_1' as const,
           universityShortName: 'Bách Khoa HUST',
           examTag: 'TSA' as const,
         },
+        universityCode: 'HUST' as const,
+        courseCode: 'MI1111',
+        academicTerm: 'KY_1' as const,
         hanoiDistrict: 'HAI_BA_TRUNG' as const,
         landmarkSlug: 'dh-bach-khoa-hust',
         metroSlug: 'metro-2a-cat-linh',
@@ -413,8 +432,13 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
         condition: 'GOOD' as const,
         academicMeta: {
           courseCode: 'IT3011',
+          universityCode: 'HUST',
+          academicTerm: 'KY_2' as const,
           universityShortName: 'Bách Khoa HUST',
         },
+        universityCode: 'HUST' as const,
+        courseCode: 'IT3011',
+        academicTerm: 'KY_2' as const,
         hanoiDistrict: 'HAI_BA_TRUNG' as const,
         landmarkSlug: 'dh-bach-khoa-hust',
         metroSlug: null,
@@ -461,7 +485,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
       },
       {
         slug: 'sach-cambridge-ielts-academic-va-giao-trinh-kinh-te-vi-mo-neu',
-        sellerId: DEMO_USERS.adminHanoi.id,
+        sellerId: DEMO_USERS.linhUlis.id,
         categorySlug: 'on-thi-thpt-ielts-hsa-tsa',
         title: 'Trọn bộ sách luyện thi IELTS Academic và giáo trình Kinh tế vi mô ĐHQGHN',
         description:
@@ -472,9 +496,14 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
         condition: 'LIKE_NEW' as const,
         academicMeta: {
           courseCode: 'INE1050',
+          universityCode: 'VNU',
+          academicTerm: 'KY_1' as const,
           universityShortName: 'ĐHQGHN Xuân Thủy',
           examTag: 'IELTS' as const,
         },
+        universityCode: 'VNU' as const,
+        courseCode: 'INE1050',
+        academicTerm: 'KY_1' as const,
         hanoiDistrict: 'CAU_GIAY' as const,
         landmarkSlug: 'dhqghn-xuan-thuy-vnu',
         metroSlug: 'metro-3-dhqghn',
@@ -533,7 +562,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
       },
       {
         slug: 'ban-phim-co-akko-blue-switch-va-chuot-logitech-g102',
-        sellerId: DEMO_USERS.adminHanoi.id,
+        sellerId: DEMO_USERS.linhUlis.id,
         categorySlug: 'phu-kien-cong-nghe',
         title: 'Combo bàn phím cơ nhỏ gọn 68 phím và chuột Logitech G102 Gen 2',
         description:
@@ -561,8 +590,13 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
         condition: 'LIKE_NEW' as const,
         academicMeta: {
           courseCode: 'LAW201',
+          universityCode: 'HLU',
+          academicTerm: 'KY_2' as const,
           universityShortName: 'ĐH Luật HLU',
         },
+        universityCode: 'HLU' as const,
+        courseCode: 'LAW201',
+        academicTerm: 'KY_2' as const,
         hanoiDistrict: 'DONG_DA' as const,
         landmarkSlug: 'dh-luat-ha-noi-hlu',
         metroSlug: null,
@@ -664,6 +698,9 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
           isNegotiable: !item.isGiveaway,
           condition: item.condition,
           academicMeta: hasAcademic ? item.academicMeta : null,
+          universityCode: 'universityCode' in item ? item.universityCode : null,
+          courseCode: 'courseCode' in item ? item.courseCode : null,
+          academicTerm: 'academicTerm' in item ? item.academicTerm : null,
           hanoiDistrict: item.hanoiDistrict,
           landmarkId: lm.id,
           preferredMetroStationId: metro?.id ?? null,
@@ -674,8 +711,14 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
         .onConflictDoUpdate({
           target: listings.slug,
           set: {
+            sellerId: item.sellerId,
+            categoryId: cat.id,
             title: item.title,
             searchText,
+            academicMeta: hasAcademic ? item.academicMeta : null,
+            universityCode: 'universityCode' in item ? item.universityCode : null,
+            courseCode: 'courseCode' in item ? item.courseCode : null,
+            academicTerm: 'academicTerm' in item ? item.academicTerm : null,
             images: itemImages,
           },
         });
@@ -796,6 +839,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
                 .onConflictDoUpdate({
                   target: listings.slug,
                   set: {
+                    categoryId: bi.catId,
                     title: bi.title,
                     bundleId,
                     searchText: biSearchText,
@@ -811,6 +855,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
         const hustLm = landmarkBySlug.get('dh-bach-khoa-hust');
         const vnuLm = landmarkBySlug.get('dhqghn-xuan-thuy-vnu');
         const bookCat = categoryBySlug.get('giao-trinh-dai-hoc');
+        const studyToolsCat = categoryBySlug.get('dung-cu-hoc-tap-casio');
         const techCat = categoryBySlug.get('phu-kien-cong-nghe');
 
         const extraBundles = [
@@ -860,6 +905,9 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
                     isGiveaway: true,
                     status: 'ACTIVE' as const,
                     catId: bookCat.id,
+                    universityCode: 'HUST' as const,
+                    courseCode: 'PH1110',
+                    academicTerm: 'ON_THI' as const,
                   },
                   {
                     slug: 'combo-bkx-5-noi-com-dien-mini-1-2l-ktx-b7',
@@ -872,9 +920,9 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
                 ],
               }
             : null,
-          vnuLm && furnitureCat && bookCat && techCat
+          vnuLm && furnitureCat && studyToolsCat && techCat
             ? {
-                sellerId: DEMO_USERS.adminHanoi.id,
+                sellerId: DEMO_USERS.linhUlis.id,
                 slug: 'combo-don-tro-ngo-175-xuan-thuy-cau-giay-4-mon',
                 title: 'Combo dọn trọ ngõ 175 Xuân Thủy – ĐHQGHN Cầu Giấy (4 món sinh viên)',
                 description:
@@ -882,7 +930,8 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
                 hanoiDistrict: 'CAU_GIAY' as const,
                 landmarkId: vnuLm.id,
                 daysAhead: 4,
-                discountNote: 'Ôm trọn Combo tặng luôn kệ đựng tài liệu 3 ngăn & 10 móc áo!',
+                discountNote:
+                  'Ôm trọn combo 280.000đ (tiết kiệm 55.000đ) + tặng khay tài liệu 3 ngăn & 10 móc áo!',
                 searchHint: 'Xuân Thủy Cầu Giấy ĐHQGHN chuyển trọ',
                 meetupNote: 'Cổng 144 Xuân Thủy dưới chân Ga Metro ĐHQGHN.',
                 items: [
@@ -912,11 +961,11 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
                   },
                   {
                     slug: 'combo-cg-4-tang-0d-khay-dung-tai-lieu-3-ngan',
-                    title: 'Khay đựng giáo trình để bàn 3 ngăn',
+                    title: 'Khay đựng tài liệu để bàn 3 ngăn',
                     priceVnd: 0,
                     isGiveaway: true,
                     status: 'ACTIVE' as const,
-                    catId: bookCat.id,
+                    catId: studyToolsCat.id,
                   },
                 ],
               }
@@ -941,7 +990,9 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
             .onConflictDoUpdate({
               target: listingBundles.slug,
               set: {
+                sellerId: eb.sellerId,
                 title: eb.title,
+                bundleDiscountNote: eb.discountNote,
               },
             })
             .returning({ id: listingBundles.id });
@@ -972,6 +1023,12 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
               const biImg = SEED_IMAGE_BY_LISTING_SLUG[bi.slug];
               const biImages: ListingImageItem[] = biImg ? [biImg] : [];
 
+              const biUniCode =
+                'universityCode' in bi ? bi.universityCode : null;
+              const biCourseCode = 'courseCode' in bi ? bi.courseCode : null;
+              const biAcademicTerm =
+                'academicTerm' in bi ? bi.academicTerm : null;
+
               await database
                 .insert(listings)
                 .values({
@@ -986,6 +1043,9 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
                   isGiveaway: bi.isGiveaway,
                   isNegotiable: !bi.isGiveaway,
                   condition: 'GOOD',
+                  universityCode: biUniCode,
+                  courseCode: biCourseCode,
+                  academicTerm: biAcademicTerm,
                   hanoiDistrict: eb.hanoiDistrict,
                   landmarkId: eb.landmarkId,
                   meetupNote: eb.meetupNote,
@@ -995,9 +1055,14 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
                 .onConflictDoUpdate({
                   target: listings.slug,
                   set: {
+                    sellerId: eb.sellerId,
+                    categoryId: bi.catId,
                     title: bi.title,
                     bundleId: ebId,
                     searchText: biSearchText,
+                    universityCode: biUniCode,
+                    courseCode: biCourseCode,
+                    academicTerm: biAcademicTerm,
                     images: biImages,
                   },
                 });

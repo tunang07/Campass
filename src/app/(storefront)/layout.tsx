@@ -16,7 +16,7 @@ export default function StorefrontLayout({
     <SavedItemsProvider isAuthenticated={false} initialSavedIds={[]}>
       <div
         data-shell="storefront"
-        className="flex min-h-screen flex-col bg-[#F8F9FA]"
+        className="flex min-h-screen flex-col bg-[#FAF9F6]"
       >
         <WebViewGuardBanner />
 

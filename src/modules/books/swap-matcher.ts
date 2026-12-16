@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, desc, eq, gt, inArray, isNull, ne } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNotNull, isNull, ne } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type AppDatabase } from '@/db';
 import {
@@ -12,8 +12,10 @@ import {
   type ListingImageItem,
 } from '@/db/schema';
 import {
+  getUniversityLabel,
   normalizeCourseCodeList,
   normalizeUniversityCode,
+  type FeaturedBookSeniorCardData,
   type HanoiUniversityCode,
 } from '@/lib/constants/academics';
 import { formatLandmarkCardShortName } from '@/lib/constants/locations';
@@ -423,4 +425,140 @@ export async function findBookSwapMatches(
     mutualSwaps,
     totalMatchedListings: matchedRows.length,
   };
+}
+
+/**
+ * Truy vấn danh sách đàn anh thực tế trong DB đang đăng nhiều sách theo mã môn
+ * để hiển thị trong section "Đàn anh đang sẵn nhiều sách kỳ này" (khử Cold Start).
+ */
+export async function listFeaturedBookSeniors(
+  database: AppDatabase = db,
+  options?: {
+    viewerUserId?: string;
+    limit?: number;
+  }
+): Promise<FeaturedBookSeniorCardData[]> {
+  const safeLimit = Math.min(Math.max(options?.limit ?? 80, 10), 120);
+
+  const conditions = [
+    eq(listings.status, 'ACTIVE'),
+    isNull(listings.deletedAt),
+    isNull(users.deletedAt),
+    eq(users.isBanned, false),
+    isNotNull(listings.universityCode),
+    isNotNull(listings.courseCode),
+  ];
+
+  if (options?.viewerUserId) {
+    conditions.push(ne(listings.sellerId, options.viewerUserId));
+  }
+
+  const rows = await database
+    .select({
+      courseCode: listings.courseCode,
+      universityCode: listings.universityCode,
+      sellerId: users.id,
+      sellerUsername: users.username,
+      sellerFullName: users.fullName,
+      sellerAvatarUrl: users.avatarUrl,
+      sellerIsEduVerified: users.isEduVerified,
+      sellerMannerTempCelsius: users.mannerTempCelsius,
+      landmarkId: hanoiLandmarks.id,
+      landmarkShortName: hanoiLandmarks.shortName,
+      landmarkSafeSpotHint: hanoiLandmarks.safeSpotHint,
+    })
+    .from(listings)
+    .innerJoin(users, eq(listings.sellerId, users.id))
+    .innerJoin(hanoiLandmarks, eq(listings.landmarkId, hanoiLandmarks.id))
+    .where(and(...conditions))
+    .orderBy(desc(listings.createdAt))
+    .limit(safeLimit);
+
+  interface SeniorAcc {
+    id: string;
+    username: string;
+    fullName: string;
+    avatarUrl: string | null;
+    isEduVerified: boolean;
+    mannerTempCelsius: number;
+    universityCode: HanoiUniversityCode;
+    booksCount: number;
+    courseCodes: Set<string>;
+    landmarkFreq: Map<
+      number,
+      { count: number; shortName: string; safeSpotHint: string }
+    >;
+  }
+
+  const accMap = new Map<string, SeniorAcc>();
+
+  for (const row of rows) {
+    const uni = normalizeUniversityCode(row.universityCode);
+    if (!uni || !row.courseCode) continue;
+
+    const key = `${uni}:${row.sellerId}`;
+    let acc = accMap.get(key);
+    if (!acc) {
+      acc = {
+        id: `real-${uni.toLowerCase()}-${row.sellerId}`,
+        username: row.sellerUsername,
+        fullName: row.sellerFullName,
+        avatarUrl: row.sellerAvatarUrl,
+        isEduVerified: row.sellerIsEduVerified,
+        mannerTempCelsius: parseTempCelsius(row.sellerMannerTempCelsius),
+        universityCode: uni,
+        booksCount: 0,
+        courseCodes: new Set<string>(),
+        landmarkFreq: new Map(),
+      };
+      accMap.set(key, acc);
+    }
+
+    acc.booksCount += 1;
+    acc.courseCodes.add(row.courseCode);
+
+    const prevLm = acc.landmarkFreq.get(row.landmarkId);
+    if (prevLm) {
+      prevLm.count += 1;
+    } else {
+      acc.landmarkFreq.set(row.landmarkId, {
+        count: 1,
+        shortName: formatLandmarkCardShortName(row.landmarkShortName),
+        safeSpotHint: row.landmarkSafeSpotHint,
+      });
+    }
+  }
+
+  const results: FeaturedBookSeniorCardData[] = [];
+  for (const acc of accMap.values()) {
+    const topLm = Array.from(acc.landmarkFreq.values()).sort(
+      (a, b) => b.count - a.count
+    )[0];
+    if (!topLm) continue;
+
+    results.push({
+      id: acc.id,
+      username: acc.username,
+      fullName: acc.fullName,
+      cohortLabel: `@${acc.username.toLowerCase()}`,
+      avatarUrl: acc.avatarUrl,
+      isEduVerified: acc.isEduVerified,
+      mannerTempCelsius: acc.mannerTempCelsius,
+      universityCode: acc.universityCode,
+      universityShortName: getUniversityLabel(acc.universityCode),
+      booksCount: acc.booksCount,
+      highlightedCourseCodes: Array.from(acc.courseCodes).slice(0, 4),
+      safeSpotShortName: topLm.shortName,
+      safeSpotHint: topLm.safeSpotHint,
+      profileHref: `/u/${acc.username.toLowerCase()}`,
+      isCuratedSuggestion: false,
+    });
+  }
+
+  results.sort((a, b) => {
+    if (b.booksCount !== a.booksCount) return b.booksCount - a.booksCount;
+    return b.mannerTempCelsius - a.mannerTempCelsius;
+  });
+
+  return results;
 }

@@ -102,6 +102,12 @@ export interface SearchListingsResult {
   elapsedMs: number;
 }
 
+export interface SearchFacetCountsResult {
+  districtCounts: Record<string, number>;
+  totalAllDistricts: number;
+  totalMatched: number;
+}
+
 const EARLY_ACCESS_WINDOW_MS = 15 * 60 * 1000;
 const CURSOR_HMAC_CONTEXT = 'search_keyset_cursor_v51';
 const EARTH_RADIUS_KM = 6371.0;
@@ -405,6 +411,175 @@ function buildCompositeKeysetCondition(params: {
   )!;
 }
 
+function buildNonLocationSearchConditions(
+  filter: SearchListingsFilter,
+  tokenGroups: readonly HanoiSearchTokenGroup[]
+): SQL[] {
+  const conditions: SQL[] = [
+    eq(listings.status, 'ACTIVE'),
+    isNull(listings.deletedAt),
+    isNull(users.deletedAt),
+    eq(users.isBanned, false),
+  ];
+
+  if (filter.sellerId) {
+    conditions.push(eq(listings.sellerId, filter.sellerId));
+  }
+  if (filter.categorySlug) {
+    conditions.push(eq(categories.slug, filter.categorySlug));
+  }
+  if (filter.onlyGiveaway) {
+    conditions.push(eq(listings.isGiveaway, true));
+  }
+  if (filter.onlyEduVerified) {
+    conditions.push(eq(users.isEduVerified, true));
+  }
+  if (filter.condition) {
+    conditions.push(eq(listings.condition, filter.condition));
+  }
+  if (typeof filter.minPriceVnd === 'number' && filter.minPriceVnd >= 0) {
+    conditions.push(gte(listings.priceVnd, filter.minPriceVnd));
+  }
+  if (typeof filter.maxPriceVnd === 'number' && filter.maxPriceVnd >= 0) {
+    conditions.push(lte(listings.priceVnd, filter.maxPriceVnd));
+  }
+  if (filter.examTag) {
+    conditions.push(
+      sql`${listings.academicMeta} ->> 'examTag' = ${filter.examTag}`
+    );
+  }
+
+  if (tokenGroups.length > 0) {
+    for (const group of tokenGroups) {
+      conditions.push(buildTokenGroupCondition(group));
+    }
+  }
+
+  return conditions;
+}
+
+function buildGeoRadiusConditions(
+  originCoords: { lat: number; lng: number },
+  effectiveRadiusKm: number,
+  haversineKmExpr: SQL<number>
+): SQL[] {
+  // 1) Bounding-Box pre-filter tận dụng idx_landmarks_lat_lng
+  const bbox = computeBoundingBox(
+    originCoords.lat,
+    originCoords.lng,
+    effectiveRadiusKm
+  );
+  return [
+    gte(hanoiLandmarks.lat, bbox.minLat),
+    lte(hanoiLandmarks.lat, bbox.maxLat),
+    gte(hanoiLandmarks.lng, bbox.minLng),
+    lte(hanoiLandmarks.lng, bbox.maxLng),
+    // 2) Haversine thuần SQL lọc chính xác ngay trong WHERE trước ORDER BY & LIMIT
+    sql`${haversineKmExpr} <= ${effectiveRadiusKm}`,
+  ];
+}
+
+/**
+ * Faceted Counts cho Sidebar `Khu vực Hà Nội` và tổng số tin khớp bộ lọc trên `/search`:
+ * - Áp dụng toàn bộ bộ lọc đang bật (`category`, `price`, `giveaway`, `condition`, `exam`, `edu`, `q`, `sellerId`),
+ *   CHỈ loại trừ filter `district` (và `landmark/radius` khi tính phân bổ theo quận) để người dùng thấy đúng số tin ở từng quận.
+ * - Trả kèm `totalMatched` khớp 100% với tập kết quả đang hiển thị.
+ */
+export async function getSearchFacetCounts(
+  filter: SearchListingsFilter,
+  database: AppDatabase = db
+): Promise<SearchFacetCountsResult> {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+
+  const expandedQuery = filter.query
+    ? expandHanoiSearchQuery(filter.query)
+    : null;
+  const tokenGroups = expandedQuery?.tokenGroups ?? [];
+  const baseConditions = buildNonLocationSearchConditions(filter, tokenGroups);
+
+  const originCoords = await resolveOriginCoordinates(filter, database);
+  const effectiveRadiusKm =
+    originCoords &&
+    typeof filter.radiusKm === 'number' &&
+    Number.isFinite(filter.radiusKm)
+      ? Math.min(MAX_RADIUS_KM, Math.max(MIN_RADIUS_KM, filter.radiusKm))
+      : null;
+
+  const haversineKmExpr = originCoords
+    ? buildHaversineKmSql(originCoords.lat, originCoords.lng)
+    : null;
+
+  const hasGeoConstraint =
+    Boolean(filter.landmarkId) ||
+    Boolean(originCoords && effectiveRadiusKm !== null && haversineKmExpr);
+
+  const districtRowsPromise = database
+    .select({
+      district: listings.hanoiDistrict,
+      count: sql<number>`count(*)::int`,
+    })
+    .from(listings)
+    .innerJoin(users, eq(listings.sellerId, users.id))
+    .innerJoin(categories, eq(listings.categoryId, categories.id))
+    .where(and(...baseConditions))
+    .groupBy(listings.hanoiDistrict);
+
+  const matchedCountPromise = hasGeoConstraint
+    ? (() => {
+        const matchedConditions: SQL[] = [...baseConditions];
+        if (filter.district) {
+          matchedConditions.push(eq(listings.hanoiDistrict, filter.district));
+        }
+        if (filter.landmarkId) {
+          matchedConditions.push(eq(listings.landmarkId, filter.landmarkId));
+        }
+        if (originCoords && effectiveRadiusKm !== null && haversineKmExpr) {
+          matchedConditions.push(
+            ...buildGeoRadiusConditions(
+              originCoords,
+              effectiveRadiusKm,
+              haversineKmExpr
+            )
+          );
+        }
+        return database
+          .select({ count: sql<number>`count(*)::int` })
+          .from(listings)
+          .innerJoin(users, eq(listings.sellerId, users.id))
+          .innerJoin(categories, eq(listings.categoryId, categories.id))
+          .innerJoin(hanoiLandmarks, eq(listings.landmarkId, hanoiLandmarks.id))
+          .where(and(...matchedConditions));
+      })()
+    : null;
+
+  const [districtRows, matchedRows] = await Promise.all([
+    districtRowsPromise,
+    matchedCountPromise,
+  ]);
+
+  const districtCounts: Record<string, number> = {};
+  let totalAllDistricts = 0;
+  for (const row of districtRows) {
+    const qty = Number(row.count ?? 0);
+    districtCounts[row.district] = qty;
+    totalAllDistricts += qty;
+  }
+
+  const totalMatched = matchedRows
+    ? Number(matchedRows[0]?.count ?? 0)
+    : filter.district
+      ? (districtCounts[filter.district] ?? 0)
+      : totalAllDistricts;
+
+  return {
+    districtCounts,
+    totalAllDistricts,
+    totalMatched,
+  };
+}
+
 /**
  * Full-Text & Hyperlocal Search Service (CamPass v5.1):
  * - PostgreSQL unaccent + pg_trgm + GIN Index (`idx_listings_search_trgm`)
@@ -472,16 +647,11 @@ export async function searchListings(
         : sql<number>`CASE WHEN ${listings.searchText} ILIKE ${exactExpandedPattern} THEN 1 ELSE 0 END`
       : sql<number>`0`;
 
-  const conditions: SQL[] = [
-    eq(listings.status, 'ACTIVE'),
-    isNull(listings.deletedAt),
-    isNull(users.deletedAt),
-    eq(users.isBanned, false),
-  ];
+  const conditions: SQL[] = buildNonLocationSearchConditions(
+    filter,
+    tokenGroups
+  );
 
-  if (filter.sellerId) {
-    conditions.push(eq(listings.sellerId, filter.sellerId));
-  }
   if (filter.district) {
     conditions.push(eq(listings.hanoiDistrict, filter.district));
   }
@@ -489,47 +659,13 @@ export async function searchListings(
     conditions.push(eq(listings.landmarkId, filter.landmarkId));
   }
   if (originCoords && effectiveRadiusKm !== null && haversineKmExpr) {
-    // 1) Bounding-Box pre-filter tận dụng idx_landmarks_lat_lng
-    const bbox = computeBoundingBox(
-      originCoords.lat,
-      originCoords.lng,
-      effectiveRadiusKm
-    );
-    conditions.push(gte(hanoiLandmarks.lat, bbox.minLat));
-    conditions.push(lte(hanoiLandmarks.lat, bbox.maxLat));
-    conditions.push(gte(hanoiLandmarks.lng, bbox.minLng));
-    conditions.push(lte(hanoiLandmarks.lng, bbox.maxLng));
-    // 2) Haversine thuần SQL lọc chính xác ngay trong WHERE trước ORDER BY & LIMIT
-    conditions.push(sql`${haversineKmExpr} <= ${effectiveRadiusKm}`);
-  }
-  if (filter.categorySlug) {
-    conditions.push(eq(categories.slug, filter.categorySlug));
-  }
-  if (filter.onlyGiveaway) {
-    conditions.push(eq(listings.isGiveaway, true));
-  }
-  if (filter.onlyEduVerified) {
-    conditions.push(eq(users.isEduVerified, true));
-  }
-  if (filter.condition) {
-    conditions.push(eq(listings.condition, filter.condition));
-  }
-  if (typeof filter.minPriceVnd === 'number' && filter.minPriceVnd >= 0) {
-    conditions.push(gte(listings.priceVnd, filter.minPriceVnd));
-  }
-  if (typeof filter.maxPriceVnd === 'number' && filter.maxPriceVnd >= 0) {
-    conditions.push(lte(listings.priceVnd, filter.maxPriceVnd));
-  }
-  if (filter.examTag) {
     conditions.push(
-      sql`${listings.academicMeta} ->> 'examTag' = ${filter.examTag}`
+      ...buildGeoRadiusConditions(
+        originCoords,
+        effectiveRadiusKm,
+        haversineKmExpr
+      )
     );
-  }
-
-  if (tokenGroups.length > 0) {
-    for (const group of tokenGroups) {
-      conditions.push(buildTokenGroupCondition(group));
-    }
   }
 
   if (decodedCursor) {

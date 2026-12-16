@@ -105,15 +105,15 @@ export function MoveOutCountdown({
     );
   }
 
-  // Compact variant for Bundle Cards & Homepage Carousel
+  // Compact variant for Bundle Cards & Profile — tông ấm mộc mạc
   return (
     <div
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#F97316] to-[#EA580C] px-2.5 py-1 text-[11px] font-bold text-white shadow-xs tabular-nums',
+        'inline-flex items-center gap-1.5 rounded-full border border-[#FDE68A] bg-[#FFFBEB] px-2.5 py-1 text-[11px] font-semibold text-[#B45309] tabular-nums',
         className
       )}
     >
-      <Flame className="h-3 w-3 shrink-0" />
+      <Clock className="h-3 w-3 shrink-0 text-[#B45309]" />
       <span>
         {parts === null
           ? 'Đang đếm ngược trả phòng...'

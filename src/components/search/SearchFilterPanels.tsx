@@ -1,21 +1,31 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import { parseAsString, useQueryStates } from 'nuqs';
 import { Drawer as DrawerPrimitive } from 'vaul';
 import {
   Check,
+  ChevronDown,
   MapPin,
   RotateCcw,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
 import {
   QUICK_RADIUS_ANCHOR_SLUGS,
   QUICK_RADIUS_KM_OPTIONS,
+  getQuickRadiusAnchorBySlug,
 } from '@/lib/constants/academics';
-import { getCategoryLabel } from '@/lib/constants/categories';
+import {
+  CATEGORY_BY_SLUG,
+  getCategoryLabel,
+} from '@/lib/constants/categories';
+import {
+  getLandmarkBySlug,
+  getLandmarkDistrictBySlug,
+} from '@/lib/constants/hanoi';
 import {
   HANOI_DISTRICTS,
   HANOI_DISTRICT_LABELS,
@@ -24,6 +34,11 @@ import {
 } from '@/lib/constants/locations';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 
 export interface SearchCategoryFacet {
   slug: string;
@@ -33,6 +48,8 @@ export interface SearchCategoryFacet {
 export interface SearchFilterState {
   q: string;
   district: string;
+  landmark: string;
+  /** Legacy fallback param kept for backwards compatibility; always cleared on write */
   origin: string;
   radius: string;
   category: string;
@@ -49,6 +66,7 @@ export interface SearchFilterState {
 const searchParsers = {
   q: parseAsString.withDefault(''),
   district: parseAsString.withDefault(''),
+  landmark: parseAsString.withDefault(''),
   origin: parseAsString.withDefault(''),
   radius: parseAsString.withDefault(''),
   category: parseAsString.withDefault(''),
@@ -63,7 +81,7 @@ const searchParsers = {
 };
 
 const CONDITION_OPTIONS = [
-  { value: 'LIKE_NEW', label: 'Như mới (95%+)' },
+  { value: 'LIKE_NEW', label: 'Như mới 95%+' },
   { value: 'GOOD', label: 'Còn tốt' },
   { value: 'FAIR', label: 'Khá ổn' },
   { value: 'WELL_USED', label: 'Đã dùng nhiều' },
@@ -78,10 +96,30 @@ const SORT_OPTIONS = [
   { value: 'price_desc', label: 'Giá cao đến thấp' },
 ] as const;
 
+function resolveActiveLandmark(state: SearchFilterState): string {
+  return state.landmark || state.origin;
+}
+
+function getLandmarkDisplayLabel(slug: string): string {
+  return (
+    getQuickRadiusAnchorBySlug(slug)?.label ??
+    getLandmarkBySlug(slug)?.shortName ??
+    slug
+  );
+}
+
+function filterDefaultStudentCategories(
+  categories: SearchCategoryFacet[]
+): SearchCategoryFacet[] {
+  return categories.filter((cat) => {
+    const def = CATEGORY_BY_SLUG[cat.slug];
+    return def ? def.showInStorefrontNav : cat.slug !== 'phuong-tien-dang-ky-18-plus';
+  });
+}
+
 function countActiveFilters(state: SearchFilterState): number {
   let count = 0;
-  if (state.district) count += 1;
-  if (state.origin) count += 1;
+  if (state.district || resolveActiveLandmark(state)) count += 1;
   if (state.category) count += 1;
   if (state.giveaway === '1') count += 1;
   if (state.minPrice || state.maxPrice) count += 1;
@@ -91,9 +129,158 @@ function countActiveFilters(state: SearchFilterState): number {
   return count;
 }
 
+function CustomRadioDot({ checked }: { checked: boolean }): React.JSX.Element {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        'flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors',
+        checked
+          ? 'border-[#065F46] bg-[#065F46]'
+          : 'border-[#D6D3CD] bg-white group-hover:border-[#A8A29E]'
+      )}
+    >
+      {checked ? (
+        <span className="h-1.5 w-1.5 rounded-full bg-white" />
+      ) : null}
+    </span>
+  );
+}
+
+function CustomCheckboxBox({
+  checked,
+}: {
+  checked: boolean;
+}): React.JSX.Element {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        'flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors',
+        checked
+          ? 'border-[#065F46] bg-[#065F46] text-white'
+          : 'border-[#D6D3CD] bg-white text-transparent group-hover:border-[#A8A29E]'
+      )}
+    >
+      <Check className="h-3 w-3" strokeWidth={2.5} />
+    </span>
+  );
+}
+
+function FilterAccordionSection({
+  title,
+  defaultOpen = false,
+  hasActiveValue = false,
+  activeBadge,
+  children,
+}: {
+  title: string;
+  defaultOpen?: boolean;
+  hasActiveValue?: boolean;
+  activeBadge?: string;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  const [open, setOpen] = useState(defaultOpen || hasActiveValue);
+  const contentId = useId();
+
+  useEffect(() => {
+    if (hasActiveValue) {
+      setOpen(true);
+    }
+  }, [hasActiveValue]);
+
+  return (
+    <div className="border-t border-[#E7E5E0] pt-2.5">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={contentId}
+        onClick={() => setOpen((prev) => !prev)}
+        className="flex w-full cursor-pointer items-center justify-between gap-2 py-0.5 text-left transition-colors hover:text-[#065F46]"
+      >
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="text-xs font-semibold text-[#1C1917]">{title}</span>
+          {hasActiveValue && !open ? (
+            <span className="truncate rounded-full bg-[#ECFDF5] px-1.5 py-0.5 text-[10px] font-medium text-[#065F46]">
+              {activeBadge ?? 'Đang lọc'}
+            </span>
+          ) : null}
+        </span>
+        <ChevronDown
+          className={cn(
+            'h-3.5 w-3.5 shrink-0 text-[#78716C] transition-transform duration-200',
+            open && 'rotate-180 text-[#1C1917]'
+          )}
+          strokeWidth={1.85}
+        />
+      </button>
+
+      {open ? (
+        <div id={contentId} className="pt-1.5">
+          {children}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /**
- * Thanh chọn nhanh cụm điểm mốc Hà Nội + chip bán kính (1km • 3km • 5km • 10km)
- * hiển thị ngay đầu trang `/search` trên cả Desktop và Mobile.
+ * Dòng 1 bên phải: Số kết quả (`5 tin đăng`) + Dropdown Sắp xếp nằm gọn cùng hàng tiêu đề.
+ */
+export function SearchSortAndCountControl({
+  resultCount,
+}: {
+  resultCount: number;
+}): React.JSX.Element {
+  const [state, setState] = useQueryStates(searchParsers, {
+    shallow: false,
+    history: 'push',
+  });
+
+  const activeLandmark = resolveActiveLandmark(state);
+  const availableSorts = SORT_OPTIONS.filter(
+    (opt) => opt.value !== 'nearest' || Boolean(activeLandmark)
+  );
+  const effectiveSort = availableSorts.some((o) => o.value === state.sort)
+    ? state.sort
+    : 'newest';
+
+  return (
+    <div className="flex shrink-0 items-center gap-3">
+      <span className="text-xs font-medium text-[#57534E] tabular-nums">
+        <strong className="font-semibold text-[#1C1917]">{resultCount}</strong>{' '}
+        tin đăng
+      </span>
+
+      <div className="hidden items-center gap-1.5 sm:flex">
+        <label
+          htmlFor="desktop-search-sort"
+          className="text-xs text-[#78716C]"
+        >
+          Sắp xếp:
+        </label>
+        <select
+          id="desktop-search-sort"
+          value={effectiveSort}
+          onChange={(e) => void setState({ sort: e.target.value, cursor: '' })}
+          className="h-8 cursor-pointer rounded-lg border border-[#E7E5E0] bg-white px-2.5 text-xs font-medium text-[#1C1917] shadow-[0_1px_2px_rgba(28,25,23,0.03)] transition-colors hover:border-[#D6D3CD] focus:border-[#065F46] focus:outline-none focus:ring-2 focus:ring-[#065F46]/15"
+        >
+          {availableSorts.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Dòng 2: Thanh Quanh điểm mốc thanh mảnh (`rounded-xl py-2 px-3 bg-white border-[#E7E5E0]`).
+ * - Nhóm nút bán kính `1km / 3km / 5km / 10km` mặc định làm mờ + tooltip khi chưa chọn điểm mốc (ẩn trên mobile),
+ *   chỉ kích hoạt ngay khi người dùng chọn 1 cụm trường.
+ * - Chọn 1 điểm mốc -> tự động bật bán kính mặc định `3km`, xóa `district` khỏi URL và đồng bộ highlight quận tương ứng.
  */
 export function RadiusQuickFilterBar(): React.JSX.Element {
   const [state, setState] = useQueryStates(searchParsers, {
@@ -101,21 +288,26 @@ export function RadiusQuickFilterBar(): React.JSX.Element {
     history: 'push',
   });
 
-  const activeOrigin = state.origin;
-  const activeRadius = state.radius || (activeOrigin ? '3' : '');
+  const activeLandmark = resolveActiveLandmark(state);
+  const hasLandmark = Boolean(activeLandmark);
+  const activeRadius = hasLandmark ? state.radius || '3' : '';
 
-  const selectOrigin = (slug: string) => {
-    if (activeOrigin === slug) {
+  const selectLandmark = (slug: string) => {
+    if (activeLandmark === slug) {
       void setState({
+        landmark: '',
         origin: '',
         radius: '',
+        district: '',
         sort: state.sort === 'nearest' ? 'newest' : state.sort,
         cursor: '',
       });
       return;
     }
     void setState({
-      origin: slug,
+      landmark: slug,
+      origin: '',
+      district: '',
       radius: state.radius || '3',
       sort: 'nearest',
       cursor: '',
@@ -123,9 +315,11 @@ export function RadiusQuickFilterBar(): React.JSX.Element {
   };
 
   const selectRadius = (km: number) => {
-    const targetOrigin = activeOrigin || QUICK_RADIUS_ANCHOR_SLUGS[0].slug;
+    if (!activeLandmark) return;
     void setState({
-      origin: targetOrigin,
+      landmark: activeLandmark,
+      origin: '',
+      district: '',
       radius: String(km),
       sort: 'nearest',
       cursor: '',
@@ -133,25 +327,29 @@ export function RadiusQuickFilterBar(): React.JSX.Element {
   };
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-3">
-      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-        <div className="no-scrollbar flex min-w-0 items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0">
-          <span className="inline-flex shrink-0 items-center gap-1 pr-1 text-xs font-semibold text-slate-700">
-            <MapPin className="h-3.5 w-3.5 text-[#047857]" />
+    <div className="rounded-xl border border-[#E7E5E0] bg-[#FFFFFF] px-3 py-2 shadow-[0_1px_2px_rgba(28,25,23,0.03)]">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="no-scrollbar flex min-w-0 items-center gap-1.5 overflow-x-auto">
+          <span className="inline-flex shrink-0 items-center gap-1 pr-1 text-xs font-semibold text-[#1C1917]">
+            <MapPin
+              className="h-3.5 w-3.5 text-[#065F46]"
+              strokeWidth={1.85}
+            />
             Quanh điểm mốc:
           </span>
           {QUICK_RADIUS_ANCHOR_SLUGS.map((anchor) => {
-            const selected = activeOrigin === anchor.slug;
+            const selected = activeLandmark === anchor.slug;
             return (
               <button
                 key={anchor.slug}
                 type="button"
-                onClick={() => selectOrigin(anchor.slug)}
+                aria-pressed={selected}
+                onClick={() => selectLandmark(anchor.slug)}
                 className={cn(
-                  'h-8 shrink-0 rounded-full border px-2.5 text-xs font-medium transition-colors cursor-pointer',
+                  'h-7 shrink-0 cursor-pointer rounded-full border px-2.5 text-xs font-medium transition-colors',
                   selected
-                    ? 'border-[#047857] bg-[#ECFDF5] font-semibold text-[#047857]'
-                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    ? 'border-[#065F46] bg-[#ECFDF5] font-semibold text-[#065F46]'
+                    : 'border-[#E7E5E0] bg-[#FAF9F6] text-[#57534E] hover:border-[#D6D3CD] hover:bg-[#F5F3EE] hover:text-[#1C1917]'
                 )}
               >
                 {anchor.label}
@@ -160,43 +358,76 @@ export function RadiusQuickFilterBar(): React.JSX.Element {
           })}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          <span className="text-[11px] font-medium text-slate-500">
-            Bán kính:
-          </span>
-          {QUICK_RADIUS_KM_OPTIONS.map((km) => {
-            const selected = Boolean(activeOrigin) && activeRadius === String(km);
-            return (
-              <button
-                key={km}
-                type="button"
-                onClick={() => selectRadius(km)}
-                className={cn(
-                  'h-7 rounded-md border px-2 text-[11px] font-semibold tabular-nums transition-colors cursor-pointer',
-                  selected
-                    ? 'border-slate-900 bg-slate-900 text-white'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                )}
+        {hasLandmark ? (
+          <div className="flex shrink-0 items-center gap-1.5">
+            <span className="text-[11px] font-medium text-[#78716C]">
+              Bán kính:
+            </span>
+            {QUICK_RADIUS_KM_OPTIONS.map((km) => {
+              const selected = activeRadius === String(km);
+              return (
+                <button
+                  key={km}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => selectRadius(km)}
+                  className={cn(
+                    'h-7 cursor-pointer rounded-md border px-2 text-[11px] font-semibold tabular-nums transition-colors',
+                    selected
+                      ? 'border-[#065F46] bg-[#065F46] text-white'
+                      : 'border-[#E7E5E0] bg-white text-[#57534E] hover:border-[#D6D3CD] hover:bg-[#FAF9F6] hover:text-[#1C1917]'
+                  )}
+                >
+                  {km}km
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <div
+                tabIndex={0}
+                aria-label="Chọn 1 điểm mốc để lọc bán kính"
+                className="hidden shrink-0 cursor-not-allowed items-center gap-1.5 opacity-45 outline-none sm:flex"
               >
-                {km}km
-              </button>
-            );
-          })}
-        </div>
+                <span className="text-[11px] font-medium text-[#78716C]">
+                  Bán kính:
+                </span>
+                {QUICK_RADIUS_KM_OPTIONS.map((km) => (
+                  <button
+                    key={km}
+                    type="button"
+                    disabled
+                    tabIndex={-1}
+                    className="pointer-events-none h-7 rounded-md border border-[#E7E5E0] bg-[#FAF9F6] px-2 text-[11px] font-semibold text-[#78716C] tabular-nums"
+                  >
+                    {km}km
+                  </button>
+                ))}
+              </div>
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              Chọn 1 điểm mốc để lọc bán kính
+            </TooltipContent>
+          </Tooltip>
+        )}
       </div>
     </div>
   );
 }
 
 /**
- * Desktop Faceted Filter Sidebar (cố định 240px bên trái).
+ * Desktop Sticky Faceted Filter Sidebar (`lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto pr-2`).
  */
 export function FacetedSearchSidebar({
   categories,
   districtCounts,
+  totalAllDistricts,
 }: {
   categories: SearchCategoryFacet[];
   districtCounts: Record<string, number>;
+  totalAllDistricts: number;
 }): React.JSX.Element {
   const [state, setState] = useQueryStates(searchParsers, {
     shallow: false,
@@ -205,21 +436,46 @@ export function FacetedSearchSidebar({
 
   const [minInput, setMinInput] = useState(state.minPrice);
   const [maxInput, setMaxInput] = useState(state.maxPrice);
+  const [showZeroDistricts, setShowZeroDistricts] = useState(false);
 
   useEffect(() => {
     setMinInput(state.minPrice);
     setMaxInput(state.maxPrice);
   }, [state.minPrice, state.maxPrice]);
 
+  const activeLandmark = resolveActiveLandmark(state);
+  const landmarkDistrict = getLandmarkDistrictBySlug(activeLandmark);
+  const highlightedDistrict = (state.district ||
+    landmarkDistrict ||
+    '') as HanoiDistrict | '';
+  const visibleCategories = useMemo(
+    () => filterDefaultStudentCategories(categories),
+    [categories]
+  );
+
   const activeCount = countActiveFilters(state);
 
   const patch = (next: Partial<SearchFilterState>) => {
-    void setState({ ...next, cursor: '' });
+    void setState({ ...next, origin: '', cursor: '' });
+  };
+
+  /** Chọn quận từ Sidebar -> tự động xóa landmark & radius (Single Source of Truth) */
+  const selectDistrict = (dist: HanoiDistrict | '') => {
+    const nextDistrict = state.district === dist ? '' : dist;
+    void setState({
+      district: nextDistrict,
+      landmark: '',
+      origin: '',
+      radius: '',
+      sort: state.sort === 'nearest' ? 'newest' : state.sort,
+      cursor: '',
+    });
   };
 
   const resetAll = () => {
     void setState({
       district: '',
+      landmark: '',
       origin: '',
       radius: '',
       category: '',
@@ -234,17 +490,60 @@ export function FacetedSearchSidebar({
     });
   };
 
+  const { activeDistrictList, zeroPriorityDistrictList } = useMemo(() => {
+    const allCandidates = Array.from(
+      new Set<HanoiDistrict>([
+        ...PRIORITY_HANOI_DISTRICTS,
+        ...HANOI_DISTRICTS.filter(
+          (d) => (districtCounts[d] ?? 0) > 0 || highlightedDistrict === d
+        ),
+      ])
+    );
+
+    const withListings = allCandidates.filter(
+      (d) => (districtCounts[d] ?? 0) > 0 || highlightedDistrict === d
+    );
+    const withoutListings = PRIORITY_HANOI_DISTRICTS.filter(
+      (d) => (districtCounts[d] ?? 0) === 0 && highlightedDistrict !== d
+    );
+
+    if (withListings.length === 0) {
+      return {
+        activeDistrictList: PRIORITY_HANOI_DISTRICTS.slice(0, 6),
+        zeroPriorityDistrictList: PRIORITY_HANOI_DISTRICTS.slice(6),
+      };
+    }
+
+    return {
+      activeDistrictList: withListings,
+      zeroPriorityDistrictList: withoutListings,
+    };
+  }, [districtCounts, highlightedDistrict]);
+
+  const displayedDistricts = showZeroDistricts
+    ? [...activeDistrictList, ...zeroPriorityDistrictList]
+    : activeDistrictList;
+
+  const hasPriceFilter =
+    state.giveaway === '1' || Boolean(state.minPrice) || Boolean(state.maxPrice);
+  const priceBadge =
+    state.giveaway === '1'
+      ? 'Tặng 0đ'
+      : state.minPrice || state.maxPrice
+        ? 'Đang lọc'
+        : undefined;
+
   return (
-    <aside className="hidden w-[240px] shrink-0 space-y-5 lg:block">
-      <div className="flex items-center justify-between border-b border-zinc-200 pb-3">
-        <span className="text-xs font-semibold uppercase tracking-wider text-zinc-900">
+    <aside className="hidden w-[244px] shrink-0 space-y-3 pr-2 lg:sticky lg:top-20 lg:block lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto">
+      <div className="flex items-center justify-between border-b border-[#E7E5E0] pb-2">
+        <span className="text-xs font-semibold uppercase tracking-wider text-[#1C1917]">
           Bộ lọc
         </span>
         {activeCount > 0 ? (
           <button
             type="button"
             onClick={resetAll}
-            className="inline-flex items-center gap-1 text-xs font-medium text-[#DC2626] hover:underline cursor-pointer"
+            className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-[#DC2626] hover:underline"
           >
             <RotateCcw className="h-3 w-3" />
             Xóa ({activeCount})
@@ -252,258 +551,342 @@ export function FacetedSearchSidebar({
         ) : null}
       </div>
 
-      {/* 1. Khu vực Hà Nội (1 nguồn duy nhất, đồng bộ với Header Dropdown & Active Chip — không lặp <select>) */}
-      <div className="space-y-2">
-        <p className="text-xs font-semibold text-slate-900">Khu vực Hà Nội</p>
-        <div className="space-y-0.5">
+      {/* 1. Khu vực Hà Nội (Faceted counts phản ánh đúng mọi bộ lọc trừ district) */}
+      <div className="space-y-1">
+        <p className="text-xs font-semibold text-[#1C1917]">Khu vực Hà Nội</p>
+        <div
+          role="radiogroup"
+          aria-label="Chọn khu vực Hà Nội"
+          className="space-y-0.5"
+        >
           <button
             type="button"
-            onClick={() => patch({ district: '' })}
+            role="radio"
+            aria-checked={!highlightedDistrict}
+            onClick={() => selectDistrict('')}
             className={cn(
-              'flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
-              !state.district
-                ? 'bg-[#ECFDF5] font-semibold text-[#047857]'
-                : 'text-slate-700 hover:bg-slate-100'
+              'group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-xs transition-colors',
+              !highlightedDistrict
+                ? 'bg-[#ECFDF5] font-semibold text-[#065F46]'
+                : 'text-[#57534E] hover:bg-[#F5F3EE] hover:text-[#1C1917]'
             )}
           >
-            <span>Toàn Hà Nội</span>
+            <span className="flex min-w-0 items-center gap-2">
+              <CustomRadioDot checked={!highlightedDistrict} />
+              <span className="truncate">Toàn Hà Nội</span>
+            </span>
+            <span className="shrink-0 text-[11px] font-medium text-[#78716C] tabular-nums">
+              {totalAllDistricts}
+            </span>
           </button>
-          {(() => {
-            const visibleDistricts = Array.from(
-              new Set<HanoiDistrict>([
-                ...PRIORITY_HANOI_DISTRICTS,
-                ...HANOI_DISTRICTS.filter(
-                  (d) => (districtCounts[d] ?? 0) > 0 || state.district === d
-                ),
-              ])
-            );
-            return visibleDistricts.map((dist) => {
-              const selected = state.district === dist;
-              const qty = districtCounts[dist] ?? 0;
-              return (
-                <button
-                  key={dist}
-                  type="button"
-                  onClick={() => patch({ district: selected ? '' : dist })}
-                  className={cn(
-                    'flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
-                    selected
-                      ? 'bg-[#ECFDF5] font-semibold text-[#047857]'
-                      : 'text-slate-700 hover:bg-slate-100',
-                    !selected && qty === 0 && 'opacity-50'
-                  )}
-                >
+
+          {displayedDistricts.map((dist) => {
+            const isExplicitDistrict = state.district === dist;
+            const isLandmarkSynced =
+              !state.district && landmarkDistrict === dist;
+            const selected = isExplicitDistrict || isLandmarkSynced;
+            const qty = districtCounts[dist] ?? 0;
+            return (
+              <button
+                key={dist}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                onClick={() => selectDistrict(dist)}
+                className={cn(
+                  'group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-xs transition-colors',
+                  selected
+                    ? 'bg-[#ECFDF5] font-semibold text-[#065F46]'
+                    : 'text-[#57534E] hover:bg-[#F5F3EE] hover:text-[#1C1917]',
+                  !selected && qty === 0 && 'opacity-55'
+                )}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <CustomRadioDot checked={selected} />
                   <span className="truncate">{HANOI_DISTRICT_LABELS[dist]}</span>
-                  <span className="ml-2 shrink-0 text-[11px] text-slate-500 tabular-nums">
+                </span>
+                <span className="flex shrink-0 items-center gap-1 text-[11px] tabular-nums">
+                  {isLandmarkSynced ? (
+                    <span className="rounded bg-[#065F46]/10 px-1 py-0.5 text-[10px] font-medium text-[#065F46]">
+                      ≤{state.radius || '3'}km
+                    </span>
+                  ) : null}
+                  <span
+                    className={cn(
+                      selected
+                        ? 'font-semibold text-[#065F46]'
+                        : 'text-[#78716C]'
+                    )}
+                  >
                     {qty}
                   </span>
-                </button>
-              );
-            });
-          })()}
+                </span>
+              </button>
+            );
+          })}
+
+          {zeroPriorityDistrictList.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setShowZeroDistricts((prev) => !prev)}
+              className="mt-0.5 w-full cursor-pointer rounded-md px-2 py-1 text-left text-[11px] font-medium text-[#78716C] transition-colors hover:bg-[#F5F3EE] hover:text-[#1C1917]"
+            >
+              {showZeroDistricts
+                ? 'Thu gọn quận chưa có tin'
+                : `+ ${zeroPriorityDistrictList.length} quận khác (0 tin)`}
+            </button>
+          ) : null}
         </div>
       </div>
 
-      {/* 2. Danh mục (nhãn ngắn <= 22 ký tự từ SSOT, không cắt cụt ...) */}
-      <div className="space-y-2 border-t border-slate-200 pt-4">
-        <p className="text-xs font-semibold text-slate-900">Danh mục</p>
-        <div className="space-y-0.5">
+      {/* 2. Danh mục (custom radio rõ ràng, ẩn Xe máy > 50cc 18+ khỏi mặc định) */}
+      <div className="space-y-1 border-t border-[#E7E5E0] pt-2.5">
+        <p className="text-xs font-semibold text-[#1C1917]">Danh mục</p>
+        <div
+          role="radiogroup"
+          aria-label="Chọn danh mục sản phẩm"
+          className="space-y-0.5"
+        >
           <button
             type="button"
+            role="radio"
+            aria-checked={!state.category}
             onClick={() => patch({ category: '' })}
             className={cn(
-              'block w-full rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
+              'group flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-left text-xs transition-colors',
               !state.category
-                ? 'bg-[#ECFDF5] font-semibold text-[#047857]'
-                : 'text-slate-700 hover:bg-slate-100'
+                ? 'bg-[#ECFDF5] font-semibold text-[#065F46]'
+                : 'text-[#57534E] hover:bg-[#F5F3EE] hover:text-[#1C1917]'
             )}
           >
-            Tất cả danh mục
+            <CustomRadioDot checked={!state.category} />
+            <span className="truncate">Tất cả danh mục</span>
           </button>
-          {categories.map((cat) => {
+
+          {visibleCategories.map((cat) => {
             const selected = state.category === cat.slug;
             const shortLabel = getCategoryLabel(cat.slug, cat.name);
             return (
               <button
                 key={cat.slug}
                 type="button"
+                role="radio"
+                aria-checked={selected}
                 onClick={() => patch({ category: selected ? '' : cat.slug })}
                 className={cn(
-                  'block w-full rounded-md px-2 py-1.5 text-left text-xs leading-5 transition-colors cursor-pointer',
+                  'group flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-left text-xs leading-5 transition-colors',
                   selected
-                    ? 'bg-[#ECFDF5] font-semibold text-[#047857]'
-                    : 'text-slate-700 hover:bg-slate-100'
+                    ? 'bg-[#ECFDF5] font-semibold text-[#065F46]'
+                    : 'text-[#57534E] hover:bg-[#F5F3EE] hover:text-[#1C1917]'
                 )}
               >
-                {shortLabel}
+                <CustomRadioDot checked={selected} />
+                <span className="truncate">{shortLabel}</span>
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* 3. Khoảng giá tham khảo */}
-      <div className="space-y-2.5 border-t border-zinc-200 pt-4">
-        <p className="text-xs font-semibold text-zinc-900">Giá tham khảo</p>
-        <div className="flex flex-wrap gap-1.5">
-          <button
-            type="button"
-            onClick={() =>
-              patch({
-                giveaway: state.giveaway === '1' ? '' : '1',
-                minPrice: '',
-                maxPrice: '',
-              })
-            }
-            className={cn(
-              'rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer',
-              state.giveaway === '1'
-                ? 'border-[#047857] bg-[#ECFDF5] text-[#047857]'
-                : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
-            )}
-          >
-            Tặng 0đ
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              patch({
-                giveaway: '',
-                minPrice: '',
-                maxPrice: state.maxPrice === '100000' ? '' : '100000',
-              })
-            }
-            className={cn(
-              'rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer',
-              state.maxPrice === '100000' && !state.minPrice
-                ? 'border-[#047857] bg-[#ECFDF5] text-[#047857]'
-                : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
-            )}
-          >
-            Dưới 100k
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              patch({
-                giveaway: '',
-                minPrice:
-                  state.minPrice === '100000' && state.maxPrice === '300000'
-                    ? ''
-                    : '100000',
-                maxPrice:
-                  state.minPrice === '100000' && state.maxPrice === '300000'
-                    ? ''
-                    : '300000',
-              })
-            }
-            className={cn(
-              'rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer',
-              state.minPrice === '100000' && state.maxPrice === '300000'
-                ? 'border-[#047857] bg-[#ECFDF5] text-[#047857]'
-                : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
-            )}
-          >
-            100k – 300k
-          </button>
-        </div>
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            patch({
-              giveaway: '',
-              minPrice: minInput.replace(/\D/g, ''),
-              maxPrice: maxInput.replace(/\D/g, ''),
-            });
-          }}
-          className="space-y-2"
-        >
-          <div className="grid grid-cols-2 gap-1.5">
-            <input
-              type="text"
-              inputMode="numeric"
-              value={minInput}
-              onChange={(e) => setMinInput(e.target.value)}
-              placeholder="Từ (đ)"
-              className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs tabular-nums focus:border-[#047857] focus:outline-none"
-            />
-            <input
-              type="text"
-              inputMode="numeric"
-              value={maxInput}
-              onChange={(e) => setMaxInput(e.target.value)}
-              placeholder="Đến (đ)"
-              className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs tabular-nums focus:border-[#047857] focus:outline-none"
-            />
-          </div>
-          <Button type="submit" variant="outline" size="sm" className="w-full">
-            Áp dụng mức giá
-          </Button>
-        </form>
-      </div>
-
-      {/* 4. Tình trạng */}
-      <div className="space-y-2 border-t border-zinc-200 pt-4">
-        <p className="text-xs font-semibold text-zinc-900">Tình trạng</p>
-        <div className="space-y-1">
+      {/* 3. Tình trạng — Accordion + Custom Checkbox rõ ràng */}
+      <FilterAccordionSection
+        title="Tình trạng"
+        defaultOpen
+        hasActiveValue={Boolean(state.condition)}
+        activeBadge={
+          CONDITION_OPTIONS.find((c) => c.value === state.condition)?.label
+        }
+      >
+        <div role="group" aria-label="Lọc theo tình trạng" className="space-y-0.5">
           {CONDITION_OPTIONS.map((opt) => {
             const selected = state.condition === opt.value;
             return (
               <button
                 key={opt.value}
                 type="button"
+                role="checkbox"
+                aria-checked={selected}
                 onClick={() => patch({ condition: selected ? '' : opt.value })}
                 className={cn(
-                  'flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition-colors cursor-pointer',
+                  'group flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-left text-xs transition-colors',
                   selected
-                    ? 'bg-[#ECFDF5] font-semibold text-[#047857]'
-                    : 'text-zinc-700 hover:bg-zinc-100'
+                    ? 'bg-[#ECFDF5] font-semibold text-[#065F46]'
+                    : 'text-[#57534E] hover:bg-[#F5F3EE] hover:text-[#1C1917]'
                 )}
               >
-                <span>{opt.label}</span>
-                {selected ? <Check className="h-3.5 w-3.5" /> : null}
+                <CustomCheckboxBox checked={selected} />
+                <span className="truncate">{opt.label}</span>
               </button>
             );
           })}
         </div>
-      </div>
+      </FilterAccordionSection>
 
-      {/* 5. Kỳ thi & Xác thực */}
-      <div className="space-y-3 border-t border-zinc-200 pt-4">
-        <div className="space-y-2">
-          <p className="text-xs font-semibold text-zinc-900">Kỳ thi</p>
+      {/* 4. Giá tham khảo — Accordion */}
+      <FilterAccordionSection
+        title="Giá tham khảo"
+        defaultOpen={false}
+        hasActiveValue={hasPriceFilter}
+        activeBadge={priceBadge}
+      >
+        <div className="space-y-2.5">
           <div className="flex flex-wrap gap-1.5">
-            {EXAM_TAGS.map((tag) => {
-              const selected = state.exam === tag;
-              return (
-                <button
-                  key={tag}
-                  type="button"
-                  onClick={() => patch({ exam: selected ? '' : tag })}
-                  className={cn(
-                    'rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer',
-                    selected
-                      ? 'border-zinc-900 bg-zinc-900 text-white'
-                      : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
-                  )}
-                >
-                  {tag}
-                </button>
-              );
-            })}
+            <button
+              type="button"
+              onClick={() =>
+                patch({
+                  giveaway: state.giveaway === '1' ? '' : '1',
+                  minPrice: '',
+                  maxPrice: '',
+                })
+              }
+              className={cn(
+                'cursor-pointer rounded-md border px-2 py-1 text-[11px] font-medium transition-colors',
+                state.giveaway === '1'
+                  ? 'border-[#065F46] bg-[#ECFDF5] font-semibold text-[#065F46]'
+                  : 'border-[#E7E5E0] bg-white text-[#57534E] hover:border-[#D6D3CD] hover:bg-[#FAF9F6]'
+              )}
+            >
+              Tặng 0đ
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                patch({
+                  giveaway: '',
+                  minPrice: '',
+                  maxPrice: state.maxPrice === '100000' ? '' : '100000',
+                })
+              }
+              className={cn(
+                'cursor-pointer rounded-md border px-2 py-1 text-[11px] font-medium transition-colors',
+                state.maxPrice === '100000' && !state.minPrice
+                  ? 'border-[#065F46] bg-[#ECFDF5] font-semibold text-[#065F46]'
+                  : 'border-[#E7E5E0] bg-white text-[#57534E] hover:border-[#D6D3CD] hover:bg-[#FAF9F6]'
+              )}
+            >
+              Dưới 100k
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                patch({
+                  giveaway: '',
+                  minPrice:
+                    state.minPrice === '100000' && state.maxPrice === '300000'
+                      ? ''
+                      : '100000',
+                  maxPrice:
+                    state.minPrice === '100000' && state.maxPrice === '300000'
+                      ? ''
+                      : '300000',
+                })
+              }
+              className={cn(
+                'cursor-pointer rounded-md border px-2 py-1 text-[11px] font-medium transition-colors',
+                state.minPrice === '100000' && state.maxPrice === '300000'
+                  ? 'border-[#065F46] bg-[#ECFDF5] font-semibold text-[#065F46]'
+                  : 'border-[#E7E5E0] bg-white text-[#57534E] hover:border-[#D6D3CD] hover:bg-[#FAF9F6]'
+              )}
+            >
+              100k – 300k
+            </button>
           </div>
-        </div>
 
-        <label className="flex cursor-pointer items-center gap-2 pt-1 text-xs text-zinc-700">
-          <input
-            type="checkbox"
-            checked={state.edu === '1'}
-            onChange={(e) => patch({ edu: e.target.checked ? '1' : '' })}
-            className="h-4 w-4 rounded border-zinc-300 accent-[#047857]"
-          />
-          <span>Chỉ sinh viên đã xác thực .edu.vn</span>
-        </label>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              patch({
+                giveaway: '',
+                minPrice: minInput.replace(/\D/g, ''),
+                maxPrice: maxInput.replace(/\D/g, ''),
+              });
+            }}
+            className="space-y-2"
+          >
+            <div className="grid grid-cols-2 gap-1.5">
+              <input
+                type="text"
+                inputMode="numeric"
+                value={minInput}
+                onChange={(e) => setMinInput(e.target.value)}
+                placeholder="Từ (đ)"
+                className="h-8 w-full rounded-lg border border-[#E7E5E0] bg-white px-2.5 text-xs text-[#1C1917] tabular-nums placeholder:text-[#78716C] focus:border-[#065F46] focus:outline-none"
+              />
+              <input
+                type="text"
+                inputMode="numeric"
+                value={maxInput}
+                onChange={(e) => setMaxInput(e.target.value)}
+                placeholder="Đến (đ)"
+                className="h-8 w-full rounded-lg border border-[#E7E5E0] bg-white px-2.5 text-xs text-[#1C1917] tabular-nums placeholder:text-[#78716C] focus:border-[#065F46] focus:outline-none"
+              />
+            </div>
+            <Button
+              type="submit"
+              variant="outline"
+              size="sm"
+              className="h-8 min-h-8 w-full border-[#E7E5E0] text-[#1C1917] hover:border-[#D6D3CD] hover:bg-[#FAF9F6]"
+            >
+              Áp dụng mức giá
+            </Button>
+          </form>
+        </div>
+      </FilterAccordionSection>
+
+      {/* 5. Kỳ thi — Accordion */}
+      <FilterAccordionSection
+        title="Kỳ thi"
+        defaultOpen={false}
+        hasActiveValue={Boolean(state.exam)}
+        activeBadge={state.exam || undefined}
+      >
+        <div className="flex flex-wrap gap-1.5">
+          {EXAM_TAGS.map((tag) => {
+            const selected = state.exam === tag;
+            return (
+              <button
+                key={tag}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => patch({ exam: selected ? '' : tag })}
+                className={cn(
+                  'cursor-pointer rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors',
+                  selected
+                    ? 'border-[#065F46] bg-[#065F46] text-white'
+                    : 'border-[#E7E5E0] bg-white text-[#57534E] hover:border-[#D6D3CD] hover:bg-[#FAF9F6]'
+                )}
+              >
+                {tag}
+              </button>
+            );
+          })}
+        </div>
+      </FilterAccordionSection>
+
+      {/* 6. Lọc xác thực sinh viên .edu.vn */}
+      <div className="border-t border-[#E7E5E0] pt-2.5">
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={state.edu === '1'}
+          onClick={() => patch({ edu: state.edu === '1' ? '' : '1' })}
+          className={cn(
+            'group flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-left text-xs transition-colors',
+            state.edu === '1'
+              ? 'bg-[#ECFDF5] font-semibold text-[#065F46]'
+              : 'text-[#57534E] hover:bg-[#F5F3EE] hover:text-[#1C1917]'
+          )}
+        >
+          <CustomCheckboxBox checked={state.edu === '1'} />
+          <span className="inline-flex min-w-0 items-center gap-1">
+            <ShieldCheck
+              className="h-3.5 w-3.5 shrink-0 text-[#065F46]"
+              strokeWidth={1.8}
+            />
+            <span className="truncate">Chỉ sinh viên .edu.vn</span>
+          </span>
+        </button>
       </div>
     </aside>
   );
@@ -527,6 +910,11 @@ export function MobileSearchFilterBar({
   const [localQuery, setLocalQuery] = useState(state.q);
   const [draft, setDraft] = useState<SearchFilterState>(state);
 
+  const visibleCategories = useMemo(
+    () => filterDefaultStudentCategories(categories),
+    [categories]
+  );
+
   useEffect(() => {
     setLocalQuery(state.q);
   }, [state.q]);
@@ -538,33 +926,63 @@ export function MobileSearchFilterBar({
 
   const applyDraft = () => {
     setSheetOpen(false);
-    void setState({ ...draft, cursor: '' });
+    const activeDraftLandmark = resolveActiveLandmark(draft);
+    const hasExplicitDistrict = Boolean(draft.district);
+    void setState({
+      ...draft,
+      landmark: hasExplicitDistrict ? '' : activeDraftLandmark,
+      origin: '',
+      radius: hasExplicitDistrict
+        ? ''
+        : activeDraftLandmark
+          ? draft.radius || '3'
+          : '',
+      sort:
+        !hasExplicitDistrict && activeDraftLandmark
+          ? draft.sort
+          : draft.sort === 'nearest'
+            ? 'newest'
+            : draft.sort,
+      cursor: '',
+    });
   };
 
+  const activeLandmark = resolveActiveLandmark(state);
+  const landmarkDistrict = getLandmarkDistrictBySlug(activeLandmark);
+  const effectiveDistrict = (state.district || landmarkDistrict || '') as
+    | HanoiDistrict
+    | '';
   const activeCount = countActiveFilters(state);
 
+  const availableMobileSorts = SORT_OPTIONS.filter(
+    (opt) => opt.value !== 'nearest' || Boolean(resolveActiveLandmark(draft))
+  );
+
   return (
-    <div className="space-y-2.5 lg:hidden">
+    <div className="space-y-2 lg:hidden">
       {/* Ô tìm kiếm Mobile */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          void setState({ q: localQuery.trim(), cursor: '' });
+          void setState({ q: localQuery.trim(), origin: '', cursor: '' });
         }}
         className="relative flex items-center"
       >
-        <Search className="pointer-events-none absolute left-3 h-4 w-4 text-zinc-400" />
+        <Search
+          className="pointer-events-none absolute left-3 h-4 w-4 text-[#78716C]"
+          strokeWidth={1.75}
+        />
         <input
           type="search"
           value={localQuery}
           onChange={(e) => setLocalQuery(e.target.value)}
           placeholder="Tìm sách, mã môn, quạt cây, Casio..."
           aria-label="Tìm kiếm trên CamPass"
-          className="h-11 w-full rounded-lg border border-zinc-200 bg-white pl-9 pr-16 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-[#047857] focus:outline-none"
+          className="h-10 w-full rounded-lg border border-[#E7E5E0] bg-white pl-9 pr-16 text-sm text-[#1C1917] placeholder:text-[#78716C] focus:border-[#065F46] focus:outline-none"
         />
         <button
           type="submit"
-          className="absolute right-1.5 h-8 rounded-md bg-[#047857] px-3 text-xs font-medium text-white cursor-pointer"
+          className="absolute right-1.5 h-7 cursor-pointer rounded-md bg-[#065F46] px-3 text-xs font-medium text-white hover:bg-[#047857]"
         >
           Tìm
         </button>
@@ -576,16 +994,16 @@ export function MobileSearchFilterBar({
           type="button"
           onClick={openSheet}
           className={cn(
-            'inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold cursor-pointer',
+            'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold',
             activeCount > 0
-              ? 'border-[#047857] bg-[#ECFDF5] text-[#047857]'
-              : 'border-zinc-200 bg-white text-zinc-800'
+              ? 'border-[#065F46] bg-[#ECFDF5] text-[#065F46]'
+              : 'border-[#E7E5E0] bg-white text-[#1C1917]'
           )}
         >
           <SlidersHorizontal className="h-3.5 w-3.5" />
           <span>Bộ lọc</span>
           {activeCount > 0 ? (
-            <span className="rounded bg-[#047857] px-1.5 py-0.5 text-[10px] text-white tabular-nums">
+            <span className="rounded bg-[#065F46] px-1.5 py-0.5 text-[10px] text-white tabular-nums">
               {activeCount}
             </span>
           ) : null}
@@ -595,14 +1013,14 @@ export function MobileSearchFilterBar({
           type="button"
           onClick={openSheet}
           className={cn(
-            'inline-flex h-9 shrink-0 items-center rounded-lg border px-3 text-xs font-medium cursor-pointer',
-            state.district
-              ? 'border-zinc-900 bg-zinc-900 text-white'
-              : 'border-zinc-200 bg-white text-zinc-700'
+            'inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border px-2.5 text-xs font-medium',
+            effectiveDistrict
+              ? 'border-[#065F46] bg-[#ECFDF5] font-semibold text-[#065F46]'
+              : 'border-[#E7E5E0] bg-white text-[#57534E]'
           )}
         >
-          {state.district
-            ? HANOI_DISTRICT_LABELS[state.district as HanoiDistrict] ?? 'Khu vực'
+          {effectiveDistrict
+            ? (HANOI_DISTRICT_LABELS[effectiveDistrict] ?? 'Khu vực')
             : 'Khu vực'}
         </button>
 
@@ -610,10 +1028,10 @@ export function MobileSearchFilterBar({
           type="button"
           onClick={openSheet}
           className={cn(
-            'inline-flex h-9 shrink-0 items-center rounded-lg border px-3 text-xs font-medium cursor-pointer',
+            'inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border px-2.5 text-xs font-medium',
             state.category
-              ? 'border-zinc-900 bg-zinc-900 text-white'
-              : 'border-zinc-200 bg-white text-zinc-700'
+              ? 'border-[#065F46] bg-[#ECFDF5] font-semibold text-[#065F46]'
+              : 'border-[#E7E5E0] bg-white text-[#57534E]'
           )}
         >
           {state.category
@@ -631,14 +1049,15 @@ export function MobileSearchFilterBar({
               giveaway: state.giveaway === '1' ? '' : '1',
               minPrice: '',
               maxPrice: '',
+              origin: '',
               cursor: '',
             })
           }
           className={cn(
-            'inline-flex h-9 shrink-0 items-center rounded-lg border px-3 text-xs font-medium cursor-pointer',
+            'inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border px-2.5 text-xs font-medium',
             state.giveaway === '1'
-              ? 'border-[#047857] bg-[#ECFDF5] font-semibold text-[#047857]'
-              : 'border-zinc-200 bg-white text-zinc-700'
+              ? 'border-[#065F46] bg-[#ECFDF5] font-semibold text-[#065F46]'
+              : 'border-[#E7E5E0] bg-white text-[#57534E]'
           )}
         >
           Tặng 0đ
@@ -648,10 +1067,10 @@ export function MobileSearchFilterBar({
           type="button"
           onClick={openSheet}
           className={cn(
-            'inline-flex h-9 shrink-0 items-center rounded-lg border px-3 text-xs font-medium cursor-pointer',
+            'inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border px-2.5 text-xs font-medium',
             state.minPrice || state.maxPrice
-              ? 'border-zinc-900 bg-zinc-900 text-white'
-              : 'border-zinc-200 bg-white text-zinc-700'
+              ? 'border-[#065F46] bg-[#ECFDF5] font-semibold text-[#065F46]'
+              : 'border-[#E7E5E0] bg-white text-[#57534E]'
           )}
         >
           Giá
@@ -666,26 +1085,26 @@ export function MobileSearchFilterBar({
                 : state.sort === 'price_asc'
                   ? 'price_desc'
                   : 'newest';
-            void setState({ sort: nextSort, cursor: '' });
+            void setState({ sort: nextSort, origin: '', cursor: '' });
           }}
-          className="inline-flex h-9 shrink-0 items-center rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 cursor-pointer"
+          className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-[#E7E5E0] bg-white px-2.5 text-xs font-medium text-[#57534E]"
         >
           {SORT_OPTIONS.find((s) => s.value === state.sort)?.label ?? 'Sắp xếp'}
         </button>
       </div>
 
-      {/* Mobile Bottom Sheet (max-h-[85dvh], cuộn mượt, nút Áp dụng dính đáy) */}
+      {/* Mobile Bottom Sheet */}
       <DrawerPrimitive.Root open={sheetOpen} onOpenChange={setSheetOpen}>
         <DrawerPrimitive.Portal>
-          <DrawerPrimitive.Overlay className="fixed inset-0 z-50 bg-zinc-950/45" />
-          <DrawerPrimitive.Content className="fixed inset-x-0 bottom-0 z-50 flex max-h-[85dvh] flex-col rounded-t-2xl border-t border-zinc-200 bg-white outline-none">
+          <DrawerPrimitive.Overlay className="fixed inset-0 z-50 bg-[#1C1917]/45" />
+          <DrawerPrimitive.Content className="fixed inset-x-0 bottom-0 z-50 flex max-h-[85dvh] flex-col rounded-t-2xl border-t border-[#E7E5E0] bg-white outline-none">
             <div
               aria-hidden="true"
-              className="mx-auto mt-2.5 h-1.5 w-10 shrink-0 rounded-full bg-zinc-300"
+              className="mx-auto mt-2.5 h-1.5 w-10 shrink-0 rounded-full bg-[#D6D3CD]"
             />
 
-            <div className="flex items-center justify-between border-b border-zinc-200 px-4 py-3">
-              <DrawerPrimitive.Title className="text-sm font-semibold text-zinc-900">
+            <div className="flex items-center justify-between border-b border-[#E7E5E0] px-4 py-3">
+              <DrawerPrimitive.Title className="text-sm font-semibold text-[#1C1917]">
                 Bộ lọc tìm kiếm
               </DrawerPrimitive.Title>
               <DrawerPrimitive.Description className="sr-only">
@@ -695,7 +1114,7 @@ export function MobileSearchFilterBar({
                 type="button"
                 onClick={() => setSheetOpen(false)}
                 aria-label="Đóng bộ lọc"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100 cursor-pointer"
+                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[#78716C] hover:bg-[#F5F3EE]"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -704,9 +1123,9 @@ export function MobileSearchFilterBar({
             <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4">
               {/* Sắp xếp */}
               <div className="space-y-2">
-                <p className="text-xs font-semibold text-zinc-900">Sắp xếp</p>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {SORT_OPTIONS.map((opt) => (
+                <p className="text-xs font-semibold text-[#1C1917]">Sắp xếp</p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {availableMobileSorts.map((opt) => (
                     <button
                       key={opt.value}
                       type="button"
@@ -714,10 +1133,10 @@ export function MobileSearchFilterBar({
                         setDraft((prev) => ({ ...prev, sort: opt.value }))
                       }
                       className={cn(
-                        'h-10 rounded-lg border px-2 text-xs font-medium cursor-pointer',
+                        'h-10 cursor-pointer rounded-lg border px-2 text-xs font-medium',
                         draft.sort === opt.value
-                          ? 'border-zinc-900 bg-zinc-900 text-white'
-                          : 'border-zinc-200 bg-white text-zinc-700'
+                          ? 'border-[#065F46] bg-[#065F46] text-white'
+                          : 'border-[#E7E5E0] bg-white text-[#57534E]'
                       )}
                     >
                       {opt.label}
@@ -728,15 +1147,22 @@ export function MobileSearchFilterBar({
 
               {/* Khu vực */}
               <div className="space-y-2">
-                <p className="text-xs font-semibold text-zinc-900">
+                <p className="text-xs font-semibold text-[#1C1917]">
                   Khu vực / Quận Hà Nội
                 </p>
                 <select
                   value={draft.district}
                   onChange={(e) =>
-                    setDraft((prev) => ({ ...prev, district: e.target.value }))
+                    setDraft((prev) => ({
+                      ...prev,
+                      district: e.target.value,
+                      landmark: '',
+                      origin: '',
+                      radius: '',
+                      sort: prev.sort === 'nearest' ? 'newest' : prev.sort,
+                    }))
                   }
-                  className="h-11 w-full rounded-lg border border-zinc-200 bg-white px-3 text-sm text-zinc-900"
+                  className="h-11 w-full rounded-lg border border-[#E7E5E0] bg-white px-3 text-sm text-[#1C1917]"
                 >
                   <option value="">Toàn Hà Nội</option>
                   {HANOI_DISTRICTS.map((dist) => (
@@ -749,16 +1175,16 @@ export function MobileSearchFilterBar({
 
               {/* Danh mục */}
               <div className="space-y-2">
-                <p className="text-xs font-semibold text-zinc-900">Danh mục</p>
+                <p className="text-xs font-semibold text-[#1C1917]">Danh mục</p>
                 <select
                   value={draft.category}
                   onChange={(e) =>
                     setDraft((prev) => ({ ...prev, category: e.target.value }))
                   }
-                  className="h-11 w-full rounded-lg border border-zinc-200 bg-white px-3 text-sm text-zinc-900"
+                  className="h-11 w-full rounded-lg border border-[#E7E5E0] bg-white px-3 text-sm text-[#1C1917]"
                 >
                   <option value="">Tất cả danh mục</option>
-                  {categories.map((cat) => (
+                  {visibleCategories.map((cat) => (
                     <option key={cat.slug} value={cat.slug}>
                       {getCategoryLabel(cat.slug, cat.name)}
                     </option>
@@ -768,7 +1194,7 @@ export function MobileSearchFilterBar({
 
               {/* Mức giá */}
               <div className="space-y-2">
-                <p className="text-xs font-semibold text-zinc-900">
+                <p className="text-xs font-semibold text-[#1C1917]">
                   Giá tham khảo (VNĐ)
                 </p>
                 <div className="flex flex-wrap gap-1.5">
@@ -783,10 +1209,10 @@ export function MobileSearchFilterBar({
                       }))
                     }
                     className={cn(
-                      'h-9 rounded-lg border px-3 text-xs font-medium cursor-pointer',
+                      'h-9 cursor-pointer rounded-lg border px-3 text-xs font-medium',
                       draft.giveaway === '1'
-                        ? 'border-[#047857] bg-[#ECFDF5] text-[#047857]'
-                        : 'border-zinc-200 bg-white text-zinc-700'
+                        ? 'border-[#065F46] bg-[#ECFDF5] font-semibold text-[#065F46]'
+                        : 'border-[#E7E5E0] bg-white text-[#57534E]'
                     )}
                   >
                     Tặng 0đ
@@ -802,10 +1228,10 @@ export function MobileSearchFilterBar({
                       }))
                     }
                     className={cn(
-                      'h-9 rounded-lg border px-3 text-xs font-medium cursor-pointer',
+                      'h-9 cursor-pointer rounded-lg border px-3 text-xs font-medium',
                       draft.maxPrice === '100000' && !draft.minPrice
-                        ? 'border-[#047857] bg-[#ECFDF5] text-[#047857]'
-                        : 'border-zinc-200 bg-white text-zinc-700'
+                        ? 'border-[#065F46] bg-[#ECFDF5] font-semibold text-[#065F46]'
+                        : 'border-[#E7E5E0] bg-white text-[#57534E]'
                     )}
                   >
                     Dưới 100k
@@ -824,7 +1250,7 @@ export function MobileSearchFilterBar({
                       }))
                     }
                     placeholder="Giá từ (đ)"
-                    className="h-11 rounded-lg border border-zinc-200 px-3 text-sm tabular-nums"
+                    className="h-11 rounded-lg border border-[#E7E5E0] px-3 text-sm text-[#1C1917] tabular-nums"
                   />
                   <input
                     type="text"
@@ -838,14 +1264,16 @@ export function MobileSearchFilterBar({
                       }))
                     }
                     placeholder="Giá đến (đ)"
-                    className="h-11 rounded-lg border border-zinc-200 px-3 text-sm tabular-nums"
+                    className="h-11 rounded-lg border border-[#E7E5E0] px-3 text-sm text-[#1C1917] tabular-nums"
                   />
                 </div>
               </div>
 
               {/* Tình trạng */}
               <div className="space-y-2">
-                <p className="text-xs font-semibold text-zinc-900">Tình trạng</p>
+                <p className="text-xs font-semibold text-[#1C1917]">
+                  Tình trạng
+                </p>
                 <div className="grid grid-cols-2 gap-1.5">
                   {CONDITION_OPTIONS.map((opt) => (
                     <button
@@ -859,13 +1287,16 @@ export function MobileSearchFilterBar({
                         }))
                       }
                       className={cn(
-                        'h-10 rounded-lg border px-2.5 text-xs font-medium cursor-pointer',
+                        'flex h-10 cursor-pointer items-center gap-2 rounded-lg border px-2.5 text-xs font-medium',
                         draft.condition === opt.value
-                          ? 'border-[#047857] bg-[#ECFDF5] text-[#047857]'
-                          : 'border-zinc-200 bg-white text-zinc-700'
+                          ? 'border-[#065F46] bg-[#ECFDF5] font-semibold text-[#065F46]'
+                          : 'border-[#E7E5E0] bg-white text-[#57534E]'
                       )}
                     >
-                      {opt.label}
+                      <CustomCheckboxBox
+                        checked={draft.condition === opt.value}
+                      />
+                      <span className="truncate">{opt.label}</span>
                     </button>
                   ))}
                 </div>
@@ -873,7 +1304,7 @@ export function MobileSearchFilterBar({
 
               {/* Kỳ thi & .edu.vn */}
               <div className="space-y-2">
-                <p className="text-xs font-semibold text-zinc-900">Kỳ thi</p>
+                <p className="text-xs font-semibold text-[#1C1917]">Kỳ thi</p>
                 <div className="flex flex-wrap gap-1.5">
                   {EXAM_TAGS.map((tag) => (
                     <button
@@ -886,10 +1317,10 @@ export function MobileSearchFilterBar({
                         }))
                       }
                       className={cn(
-                        'h-9 rounded-lg border px-3 text-xs font-medium cursor-pointer',
+                        'h-9 cursor-pointer rounded-lg border px-3 text-xs font-medium',
                         draft.exam === tag
-                          ? 'border-zinc-900 bg-zinc-900 text-white'
-                          : 'border-zinc-200 bg-white text-zinc-700'
+                          ? 'border-[#065F46] bg-[#065F46] text-white'
+                          : 'border-[#E7E5E0] bg-white text-[#57534E]'
                       )}
                     >
                       {tag}
@@ -897,7 +1328,7 @@ export function MobileSearchFilterBar({
                   ))}
                 </div>
 
-                <label className="flex items-center gap-2.5 pt-2 text-xs text-zinc-800">
+                <label className="flex cursor-pointer items-center gap-2.5 pt-2 text-xs text-[#1C1917]">
                   <input
                     type="checkbox"
                     checked={draft.edu === '1'}
@@ -907,7 +1338,7 @@ export function MobileSearchFilterBar({
                         edu: e.target.checked ? '1' : '',
                       }))
                     }
-                    className="h-4 w-4 rounded border-zinc-300 accent-[#047857]"
+                    className="h-4 w-4 rounded border-[#D6D3CD] accent-[#065F46]"
                   />
                   <span>Chỉ hiển thị sinh viên đã xác thực .edu.vn</span>
                 </label>
@@ -915,7 +1346,7 @@ export function MobileSearchFilterBar({
             </div>
 
             {/* Sticky Bottom Bar */}
-            <div className="bottom-safe flex shrink-0 items-center gap-2.5 border-t border-zinc-200 bg-white px-4 py-3">
+            <div className="bottom-safe flex shrink-0 items-center gap-2.5 border-t border-[#E7E5E0] bg-white px-4 py-3">
               <Button
                 type="button"
                 variant="outline"
@@ -923,6 +1354,7 @@ export function MobileSearchFilterBar({
                   setDraft({
                     q: state.q,
                     district: '',
+                    landmark: '',
                     origin: '',
                     radius: '',
                     category: '',
@@ -952,47 +1384,47 @@ export function MobileSearchFilterBar({
 }
 
 /**
- * Desktop Sort & Active Filter Chips Header bar.
+ * Thanh chips bộ lọc đang áp dụng — CHỈ hiển thị khi có ít nhất 1 bộ lọc (không chiếm không gian khi trống).
  */
-export function SearchResultsHeaderBar({
-  resultCount,
+export function ActiveFilterChipsBar({
   categories,
 }: {
-  resultCount: number;
   categories: SearchCategoryFacet[];
-}): React.JSX.Element {
+}): React.JSX.Element | null {
   const [state, setState] = useQueryStates(searchParsers, {
     shallow: false,
     history: 'push',
   });
 
-  const activeTags: Array<{ key: string; label: string; clear: () => void }> = [];
+  const activeLandmark = resolveActiveLandmark(state);
+  const activeTags: Array<{ key: string; label: string; clear: () => void }> =
+    [];
 
   if (state.q) {
     activeTags.push({
       key: 'q',
       label: `Từ khóa: "${state.q}"`,
-      clear: () => void setState({ q: '', cursor: '' }),
+      clear: () => void setState({ q: '', origin: '', cursor: '' }),
     });
   }
   if (state.district) {
     activeTags.push({
       key: 'district',
       label:
-        HANOI_DISTRICT_LABELS[state.district as HanoiDistrict] ?? state.district,
-      clear: () => void setState({ district: '', cursor: '' }),
+        HANOI_DISTRICT_LABELS[state.district as HanoiDistrict] ??
+        state.district,
+      clear: () => void setState({ district: '', origin: '', cursor: '' }),
     });
   }
-  if (state.origin) {
-    const anchorLabel =
-      QUICK_RADIUS_ANCHOR_SLUGS.find((a) => a.slug === state.origin)?.label ??
-      state.origin;
-    const radiusSuffix = state.radius ? ` (≤ ${state.radius}km)` : '';
+  if (activeLandmark) {
+    const anchorLabel = getLandmarkDisplayLabel(activeLandmark);
+    const radiusSuffix = ` (≤ ${state.radius || '3'}km)`;
     activeTags.push({
-      key: 'origin',
+      key: 'landmark',
       label: `Quanh ${anchorLabel}${radiusSuffix}`,
       clear: () =>
         void setState({
+          landmark: '',
           origin: '',
           radius: '',
           sort: state.sort === 'nearest' ? 'newest' : state.sort,
@@ -1008,21 +1440,22 @@ export function SearchResultsHeaderBar({
     activeTags.push({
       key: 'category',
       label: catName,
-      clear: () => void setState({ category: '', cursor: '' }),
+      clear: () => void setState({ category: '', origin: '', cursor: '' }),
     });
   }
   if (state.giveaway === '1') {
     activeTags.push({
       key: 'giveaway',
       label: 'Tặng 0đ',
-      clear: () => void setState({ giveaway: '', cursor: '' }),
+      clear: () => void setState({ giveaway: '', origin: '', cursor: '' }),
     });
   }
   if (state.minPrice || state.maxPrice) {
     activeTags.push({
       key: 'price',
       label: `Giá: ${state.minPrice ? `${Number(state.minPrice).toLocaleString('vi-VN')}đ` : '0đ'} – ${state.maxPrice ? `${Number(state.maxPrice).toLocaleString('vi-VN')}đ` : '∞'}`,
-      clear: () => void setState({ minPrice: '', maxPrice: '', cursor: '' }),
+      clear: () =>
+        void setState({ minPrice: '', maxPrice: '', origin: '', cursor: '' }),
     });
   }
   if (state.condition) {
@@ -1032,67 +1465,41 @@ export function SearchResultsHeaderBar({
     activeTags.push({
       key: 'condition',
       label: condLabel,
-      clear: () => void setState({ condition: '', cursor: '' }),
+      clear: () => void setState({ condition: '', origin: '', cursor: '' }),
     });
   }
   if (state.exam) {
     activeTags.push({
       key: 'exam',
       label: `Ôn ${state.exam}`,
-      clear: () => void setState({ exam: '', cursor: '' }),
+      clear: () => void setState({ exam: '', origin: '', cursor: '' }),
     });
   }
   if (state.edu === '1') {
     activeTags.push({
       key: 'edu',
-      label: 'Sinh viên .edu.vn',
-      clear: () => void setState({ edu: '', cursor: '' }),
+      label: 'SV .edu.vn',
+      clear: () => void setState({ edu: '', origin: '', cursor: '' }),
     });
   }
 
-  return (
-    <div className="scroll-mt-[calc(var(--header-height)+16px)] space-y-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-slate-600 tabular-nums">
-          Hiển thị <strong className="text-slate-900">{resultCount}</strong> kết
-          quả phù hợp
-        </p>
-        <div className="hidden items-center gap-2 lg:flex">
-          <label htmlFor="desktop-search-sort" className="text-xs text-slate-600">
-            Sắp xếp:
-          </label>
-          <select
-            id="desktop-search-sort"
-            value={state.sort}
-            onChange={(e) => void setState({ sort: e.target.value, cursor: '' })}
-            className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800 focus:border-[#047857] focus:outline-none"
-          >
-            {SORT_OPTIONS.filter(
-              (opt) => opt.value !== 'nearest' || Boolean(state.origin)
-            ).map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
+  if (activeTags.length === 0) {
+    return null;
+  }
 
-      {activeTags.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {activeTags.map((tag) => (
-            <button
-              key={tag.key}
-              type="button"
-              onClick={tag.clear}
-              className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50 cursor-pointer"
-            >
-              <span>{tag.label}</span>
-              <X className="h-3 w-3 text-zinc-400" />
-            </button>
-          ))}
-        </div>
-      ) : null}
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {activeTags.map((tag) => (
+        <button
+          key={tag.key}
+          type="button"
+          onClick={tag.clear}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#E7E5E0] bg-white px-2.5 py-1 text-[11px] font-medium text-[#57534E] transition-colors hover:border-[#D6D3CD] hover:bg-[#F5F3EE] hover:text-[#1C1917]"
+        >
+          <span>{tag.label}</span>
+          <X className="h-3 w-3 text-[#78716C]" />
+        </button>
+      ))}
     </div>
   );
 }

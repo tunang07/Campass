@@ -77,7 +77,15 @@ export function SavedItemsProvider({
   const hydrateAuthState = useCallback(
     (authenticated: boolean, nextSavedIds: string[]) => {
       setIsAuthenticated(authenticated);
-      setServerSavedIds(nextSavedIds);
+      setServerSavedIds((prev) => {
+        if (
+          prev.length === nextSavedIds.length &&
+          prev.every((id, idx) => id === nextSavedIds[idx])
+        ) {
+          return prev;
+        }
+        return nextSavedIds;
+      });
     },
     []
   );
@@ -132,7 +140,8 @@ export function SavedItemsProvider({
   }, [isAuthenticated, serverSavedIds]);
 
   const toggleSave = useCallback(
-    (listingId: string, title?: string) => {
+    (listingId: string, _title?: string) => {
+      void _title;
       const wasSaved = savedIds.has(listingId);
       const next = new Set(savedIds);
       if (wasSaved) next.delete(listingId);
@@ -149,9 +158,7 @@ export function SavedItemsProvider({
           // Ignore quota errors
         }
         toast.success(
-          wasSaved
-            ? 'Đã bỏ lưu tin'
-            : `Đã lưu "${(title ?? 'tin đăng').slice(0, 42)}"`
+          wasSaved ? 'Đã bỏ lưu tin' : 'Đã lưu vào danh sách của bạn'
         );
         return;
       }
@@ -167,7 +174,9 @@ export function SavedItemsProvider({
           toast.error(res.message);
           return;
         }
-        toast.success(res.data.favorited ? 'Đã lưu tin' : 'Đã bỏ lưu tin');
+        toast.success(
+          res.data.favorited ? 'Đã lưu vào danh sách của bạn' : 'Đã bỏ lưu tin'
+        );
       });
     },
     [isAuthenticated, savedIds]

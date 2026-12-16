@@ -33,7 +33,7 @@ export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
   maximumScale: 5,
-  themeColor: '#047857',
+  themeColor: '#065F46',
 };
 
 export default function RootLayout({
@@ -43,7 +43,7 @@ export default function RootLayout({
 }>): React.JSX.Element {
   return (
     <html lang="vi" className={beVietnamPro.variable}>
-      <body className="min-h-screen bg-[#F8F9FA] font-sans text-zinc-900 antialiased">
+      <body className="min-h-screen bg-[#FAF9F6] font-sans text-[#1C1917] leading-relaxed antialiased">
         <AppProviders>
           {children}
           <Toaster position="bottom-right" richColors closeButton />

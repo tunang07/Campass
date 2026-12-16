@@ -2,7 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
-import { Clock, ShieldCheck } from 'lucide-react';
+import { Clock, MapPin, ShieldCheck } from 'lucide-react';
 import { formatLandmarkCardShortName } from '@/lib/constants/locations';
 import { getCategoryLabel } from '@/lib/constants/categories';
 import { getOptimizedImageKitUrl } from '@/lib/imagekit-url';
@@ -13,7 +13,6 @@ import {
 } from '@/lib/utils';
 import type { ListingCardDto } from '@/services/search.service';
 import { FavoriteHeartButton } from '@/components/listings/FavoriteHeartButton';
-import { MannerTempBadge } from '@/components/shared/MannerTempBadge';
 import {
   Tooltip,
   TooltipContent,
@@ -47,6 +46,8 @@ export function ListingCard({
   const isReserved = item.status === 'RESERVED';
   const isPassed = item.status === 'PASSED';
   const isFree = item.isGiveaway || item.priceVnd <= 0;
+  const isLikeNew = item.condition === 'LIKE_NEW';
+
   const displayTitle = isPreview
     ? item.title.trim()
       ? stripGiveawayTitlePrefix(item.title)
@@ -55,7 +56,27 @@ export function ListingCard({
   const postedLabel =
     item.postedRelativeLabel ?? formatDeterministicDateVi(item.createdAt);
   const shortLandmark = formatLandmarkCardShortName(item.landmarkShortName);
-  const categoryShortName = getCategoryLabel(item.categorySlug, item.categoryName);
+  const categoryShortName = getCategoryLabel(
+    item.categorySlug,
+    item.categoryName
+  );
+
+  // Tối đa 1 badge tinh tế tối giản ở góc trên trái khung ảnh
+  const topLeftBadge: {
+    label: string;
+    isEarlyAccess?: boolean;
+    title?: string;
+  } | null = item.earlyAccessUnlockTimeVi
+    ? {
+        label: `Mở lúc ${item.earlyAccessUnlockTimeVi}`,
+        isEarlyAccess: true,
+        title: 'Ưu tiên sinh viên .edu.vn trong 15 phút đầu',
+      }
+    : isFree
+      ? { label: 'Tặng 0đ' }
+      : isLikeNew
+        ? { label: 'Như mới' }
+        : null;
 
   const imageContent = (
     <>
@@ -66,26 +87,26 @@ export function ListingCard({
           loading={isPreview ? undefined : 'lazy'}
           decoding="async"
           className={cn(
-            'h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]',
+            'h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]',
             (isReserved || isPassed) && 'opacity-70 grayscale-[20%]'
           )}
         />
       ) : (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-slate-100 p-4 text-center">
-          <span className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600">
+        <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-[#F5F3EE] p-4 text-center">
+          <span className="rounded-md border border-[#E7E5E0] bg-white px-2.5 py-1 text-[11px] font-medium text-[#57534E]">
             {item.academicMeta?.courseCode
               ? `Mã môn ${item.academicMeta.courseCode}`
-              : 'Khung ảnh 1:1'}
+              : 'Khung ảnh 4:3'}
           </span>
-          <span className="line-clamp-1 max-w-[90%] text-[11px] text-slate-500">
+          <span className="line-clamp-1 max-w-[90%] text-[11px] text-[#78716C]">
             {categoryShortName}
           </span>
         </div>
       )}
 
       {isReserved || isPassed ? (
-        <div className="absolute inset-0 flex items-center justify-center bg-slate-900/35">
-          <span className="rounded-md bg-white/95 px-2.5 py-1 text-[11px] font-semibold text-slate-900">
+        <div className="absolute inset-0 flex items-center justify-center bg-[#1C1917]/35">
+          <span className="rounded-full bg-white/95 px-2.5 py-1 text-[11px] font-semibold text-[#1C1917] shadow-xs">
             {isPassed ? 'Đã pass' : 'Đã hẹn'}
           </span>
         </div>
@@ -95,68 +116,77 @@ export function ListingCard({
 
   const bodyContent = (
     <>
+      {/* 1. Tiêu đề */}
       <h3
         className={cn(
-          'line-clamp-2 min-h-[40px] text-sm font-medium leading-5 text-slate-900 transition-colors',
-          !isPreview && 'group-hover:text-[#047857]'
+          'line-clamp-2 min-h-[2.5rem] text-[14px] font-medium leading-snug text-[#1C1917] transition-colors',
+          !isPreview && 'group-hover:text-[#065F46]'
         )}
       >
         {displayTitle}
       </h3>
 
-      <div className="space-y-1.5">
-        <div className="flex min-h-[24px] flex-wrap items-baseline gap-x-1.5 gap-y-0.5 tabular-nums">
-          {isFree ? (
-            <span className="inline-flex items-center rounded-md bg-emerald-50 px-2 py-0.5 text-sm font-semibold text-emerald-700">
-              0đ • Tặng
-            </span>
-          ) : (
-            <span className="text-[15px] font-bold tracking-tight text-slate-900 sm:text-base">
-              {formatReferencePriceVnd(item.priceVnd, false)}
-            </span>
-          )}
+      {/* 2. Giá tiền (Điểm nhấn chính) */}
+      <div className="flex min-h-[24px] flex-wrap items-baseline gap-x-1.5 gap-y-0.5 tabular-nums">
+        {isFree ? (
+          <span className="inline-flex w-fit items-center rounded-md bg-[#ECFDF5] px-2 py-0.5 text-xs font-semibold text-[#065F46]">
+            Tặng 0đ
+          </span>
+        ) : (
+          <span className="text-[15px] font-bold tracking-tight text-[#1C1917]">
+            {formatReferencePriceVnd(item.priceVnd, false)}
+          </span>
+        )}
 
-          {item.originalPriceVnd &&
-          item.originalPriceVnd > item.priceVnd &&
-          !isFree ? (
-            <span className="text-xs text-slate-600 line-through tabular-nums">
-              {new Intl.NumberFormat('vi-VN').format(item.originalPriceVnd)}đ
+        {item.originalPriceVnd &&
+        item.originalPriceVnd > item.priceVnd &&
+        !isFree ? (
+          <span className="text-xs text-[#78716C] line-through tabular-nums">
+            {new Intl.NumberFormat('vi-VN').format(item.originalPriceVnd)}đ
+          </span>
+        ) : null}
+      </div>
+
+      {/* 3. Chân thẻ tách 2 dòng rõ ràng */}
+      <div className="mt-auto flex flex-col gap-1.5 border-t border-[#F0EEE9] pt-2">
+        {/* Dòng 1: Địa điểm — ưu tiên hiển thị trọn vẹn tên trường */}
+        <div className="flex min-w-0 items-center justify-between gap-1.5 text-xs text-[#57534E]">
+          <span className="flex min-w-0 items-center gap-1 font-medium text-[#57534E]">
+            <MapPin
+              className="h-3.5 w-3.5 shrink-0 text-[#78716C]"
+              strokeWidth={1.75}
+            />
+            <span className="truncate">{shortLandmark}</span>
+          </span>
+          {typeof item.distanceKm === 'number' ? (
+            <span className="shrink-0 text-[11px] font-semibold text-[#065F46] tabular-nums">
+              {item.distanceKm < 1
+                ? `${Math.round(item.distanceKm * 1000)}m`
+                : `${item.distanceKm.toFixed(1)}km`}
             </span>
           ) : null}
         </div>
 
-        <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-          <div className="flex min-w-0 items-center gap-1">
-            <span className="truncate">{shortLandmark}</span>
-            {typeof item.distanceKm === 'number' ? (
-              <span className="shrink-0 font-semibold text-[#047857] tabular-nums">
-                • {item.distanceKm < 1 ? `${Math.round(item.distanceKm * 1000)}m` : `${item.distanceKm.toFixed(1)}km`}
-              </span>
-            ) : postedLabel ? (
-              <span className="shrink-0">• {postedLabel}</span>
-            ) : null}
-          </div>
+        {/* Dòng 2: Thời gian bên trái & Uy tín SV .edu.vn bên phải */}
+        <div className="flex min-h-[20px] items-center justify-between gap-2 text-[11px] text-[#78716C]">
+          <span className="truncate tabular-nums">{postedLabel}</span>
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            {item.sellerMannerTempCelsius !== undefined ? (
-              <MannerTempBadge celsius={item.sellerMannerTempCelsius} size="xs" />
-            ) : null}
-            {item.sellerIsEduVerified ? (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span
-                    aria-label="Người đăng đã xác thực email sinh viên .edu.vn"
-                    className="inline-flex shrink-0 items-center text-[#047857]"
-                  >
-                    <ShieldCheck className="h-3.5 w-3.5" strokeWidth={2.1} />
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent side="top">
-                  Người đăng đã xác thực email sinh viên .edu.vn
-                </TooltipContent>
-              </Tooltip>
-            ) : null}
-          </div>
+          {item.sellerIsEduVerified ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span
+                  aria-label="Người đăng đã xác thực email sinh viên .edu.vn"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#ECFDF5] px-1.5 py-0.5 text-[10.5px] font-medium text-[#065F46]"
+                >
+                  <ShieldCheck className="h-3 w-3 shrink-0" strokeWidth={1.85} />
+                  <span>SV .edu.vn</span>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                Sinh viên đã xác thực email trường .edu.vn
+              </TooltipContent>
+            </Tooltip>
+          ) : null}
         </div>
       </div>
     </>
@@ -164,8 +194,8 @@ export function ListingCard({
 
   return (
     <article className="surface-card surface-card-hover group relative flex flex-col overflow-hidden rounded-xl">
-      {/* Khung ảnh vuông 1:1 cố định hình học */}
-      <div className="relative aspect-square w-full overflow-hidden bg-slate-100">
+      {/* Khung ảnh tỷ lệ 4:3 */}
+      <div className="relative aspect-[4/3] w-full overflow-hidden rounded-t-xl bg-[#F5F3EE]">
         {isPreview ? (
           <div className="block h-full w-full">{imageContent}</div>
         ) : (
@@ -177,22 +207,24 @@ export function ListingCard({
           </Link>
         )}
 
-        {/* Chỉ hiển thị nhãn khung ưu tiên .edu.vn 15p đầu (KHÔNG lặp nhãn Tặng 0đ đè lên ảnh) */}
-        {item.earlyAccessUnlockTimeVi ? (
-          <div className="pointer-events-none absolute left-2 top-2">
+        {/* Góc trên trái: 1 badge tối giản khi Tặng 0đ hoặc Như mới */}
+        {topLeftBadge ? (
+          <div className="pointer-events-none absolute left-2.5 top-2.5">
             <span
-              title="Ưu tiên sinh viên .edu.vn trong 15 phút đầu"
-              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-[#ECFDF5]/95 px-2 py-0.5 text-[10px] font-semibold text-[#047857] tabular-nums"
+              title={topLeftBadge.title}
+              className="inline-flex items-center gap-1 rounded-full bg-white/90 px-2 py-0.5 text-[11px] font-medium text-[#1C1917] shadow-[0_1px_2px_rgba(28,25,23,0.08)] backdrop-blur-sm tabular-nums"
             >
-              <Clock className="h-3 w-3" />
-              Mở tự do lúc {item.earlyAccessUnlockTimeVi}
+              {topLeftBadge.isEarlyAccess ? (
+                <Clock className="h-3 w-3 text-[#065F46]" strokeWidth={1.85} />
+              ) : null}
+              {topLeftBadge.label}
             </span>
           </div>
         ) : null}
 
-        {/* Góc trên phải: Nút Tim lưu tin nền trắng đặc rõ ràng trên mọi ảnh */}
+        {/* Góc trên phải: Nút Tim lưu tin hoạt động ngay cho cả khách (localStorage) */}
         {!isPreview ? (
-          <div className="absolute right-2 top-2 z-10">
+          <div className="absolute right-2.5 top-2.5 z-10">
             <FavoriteHeartButton
               listingId={item.id}
               listingTitle={displayTitle}
@@ -201,15 +233,13 @@ export function ListingCard({
         ) : null}
       </div>
 
-      {/* Thân thẻ cố định chiều cao 3 tầng thông tin */}
+      {/* Phần nội dung thẻ */}
       {isPreview ? (
-        <div className="flex flex-1 flex-col justify-between gap-2 p-2.5 sm:p-3">
-          {bodyContent}
-        </div>
+        <div className="flex flex-1 flex-col gap-2 p-3.5">{bodyContent}</div>
       ) : (
         <Link
           href={`/items/${item.slug}`}
-          className="flex flex-1 flex-col justify-between gap-2 p-2.5 sm:p-3"
+          className="flex flex-1 flex-col gap-2 p-3.5"
         >
           {bodyContent}
         </Link>

@@ -14,7 +14,7 @@ export default function AccountLayout({
     <SavedItemsProvider isAuthenticated={false} initialSavedIds={[]}>
       <div
         data-shell="account"
-        className="flex min-h-dvh flex-col bg-[#F8F9FA]"
+        className="flex min-h-dvh flex-col bg-[#FAF9F6]"
       >
         <StorefrontHeader
           showCategoryBar={false}
@@ -29,7 +29,7 @@ export default function AccountLayout({
         <main className="flex min-h-0 flex-1 flex-col">
           <Suspense
             fallback={
-              <div className="flex-1 bg-[#F8F9FA]" aria-busy="true" />
+              <div className="flex-1 bg-[#FAF9F6]" aria-busy="true" />
             }
           >
             <AccountWorkspaceShell>{children}</AccountWorkspaceShell>

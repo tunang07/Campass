@@ -30,17 +30,17 @@ export function FavoriteHeartButton({
       aria-label={saved ? 'Bỏ lưu tin này' : 'Lưu tin để xem lại'}
       aria-pressed={saved}
       className={cn(
-        'relative inline-flex h-9 w-9 items-center justify-center rounded-full border border-slate-200/80 bg-white/95 text-slate-700 shadow-sm transition-colors hover:bg-white hover:text-slate-900 cursor-pointer before:absolute before:-inset-1.5 sm:before:inset-0',
-        saved && 'text-rose-600 hover:text-rose-700',
+        'relative inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[#E7E5E0]/90 bg-white/90 text-[#57534E] shadow-[0_1px_2px_rgba(28,25,23,0.08)] backdrop-blur-sm transition-colors hover:bg-white hover:text-[#1C1917] before:absolute before:-inset-1.5 sm:before:inset-0',
+        saved && 'border-rose-200/90 bg-white text-rose-600 hover:text-rose-700',
         className
       )}
     >
       <Heart
         className={cn(
           'h-4 w-4 transition-colors',
-          saved ? 'fill-rose-500 text-rose-500' : 'text-slate-700'
+          saved ? 'fill-rose-500 text-rose-500' : 'text-[#57534E]'
         )}
-        strokeWidth={1.9}
+        strokeWidth={1.85}
       />
     </button>
   );

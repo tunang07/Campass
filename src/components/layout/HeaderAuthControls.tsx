@@ -127,13 +127,13 @@ export function HeaderAuthControls({
       <Link
         href="/messages"
         aria-label={hasUnreadMessages ? 'Tin nhắn chưa đọc' : 'Tin nhắn'}
-        className="relative hidden h-10 w-10 items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 sm:inline-flex"
+        className="relative hidden h-10 w-10 items-center justify-center rounded-lg text-[#57534E] transition-colors hover:bg-[#F5F3EE] hover:text-[#1C1917] sm:inline-flex"
       >
-        <MessageSquare className="h-[18px] w-[18px]" strokeWidth={1.85} />
+        <MessageSquare className="h-[18px] w-[18px]" strokeWidth={1.75} />
         {hasUnreadMessages ? (
           <span
             aria-hidden="true"
-            className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[#DC2626] ring-2 ring-white"
+            className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[#B45309] ring-2 ring-[#FAF9F6]"
           />
         ) : null}
       </Link>
@@ -144,80 +144,80 @@ export function HeaderAuthControls({
             <button
               type="button"
               aria-label="Tài khoản"
-              className="hidden h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 sm:inline-flex cursor-pointer"
+              className="hidden h-10 items-center gap-2 rounded-lg border border-[#E7E5E0] bg-white px-2 text-xs font-medium text-[#1C1917] shadow-[0_1px_2px_rgba(28,25,23,0.04)] transition-colors hover:border-[#D6D3CD] hover:shadow-sm sm:inline-flex cursor-pointer"
             >
               <Avatar className="h-6 w-6">
                 {viewer.avatarUrl ? (
                   <AvatarImage src={viewer.avatarUrl} alt={viewer.fullName} />
                 ) : null}
-                <AvatarFallback className="bg-slate-100 text-[10px] font-semibold text-slate-700">
+                <AvatarFallback className="bg-[#F5F3EE] text-[10px] font-semibold text-[#57534E]">
                   {getInitials(viewer.fullName)}
                 </AvatarFallback>
               </Avatar>
               <span className="hidden max-w-[96px] truncate xl:inline">
                 {viewer.fullName}
               </span>
-              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+              <ChevronDown className="h-3.5 w-3.5 text-[#78716C]" strokeWidth={1.75} />
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-60">
-            <DropdownMenuLabel className="space-y-0.5">
-              <p className="flex items-center gap-1 truncate text-xs font-semibold text-slate-900">
+            <DropdownMenuLabel className="space-y-0.5 normal-case tracking-normal">
+              <p className="flex items-center gap-1 truncate text-xs font-semibold text-[#1C1917]">
                 <span className="truncate">{viewer.fullName}</span>
                 {viewer.isEduVerified ? (
-                  <BadgeCheck className="h-3.5 w-3.5 shrink-0 text-[#047857]" />
+                  <BadgeCheck className="h-3.5 w-3.5 shrink-0 text-[#065F46]" />
                 ) : null}
               </p>
-              <p className="truncate text-[11px] font-normal text-slate-500">
+              <p className="truncate text-[11px] font-normal text-[#78716C]">
                 {formatUsernameHandle(viewer.username)}
               </p>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
             <DropdownMenuItem asChild>
               <Link href="/dashboard" className="cursor-pointer text-xs">
-                <LayoutDashboard className="h-3.5 w-3.5" />
+                <LayoutDashboard className="h-3.5 w-3.5" strokeWidth={1.75} />
                 Tổng quan
               </Link>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
               <Link href="/dashboard/listings" className="cursor-pointer text-xs">
-                <Tag className="h-3.5 w-3.5" />
+                <Tag className="h-3.5 w-3.5" strokeWidth={1.75} />
                 Tin đăng của tôi
               </Link>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
               <Link href="/dashboard/bundles" className="cursor-pointer text-xs">
-                <PackageOpen className="h-3.5 w-3.5" />
+                <PackageOpen className="h-3.5 w-3.5" strokeWidth={1.75} />
                 Combo dọn phòng
               </Link>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
               <Link href="/appointments" className="cursor-pointer text-xs">
-                <CalendarCheck className="h-3.5 w-3.5" />
+                <CalendarCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
                 Lịch hẹn xem đồ
               </Link>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
               <Link href="/book-swap" className="cursor-pointer text-xs">
-                <ArrowLeftRight className="h-3.5 w-3.5" />
+                <ArrowLeftRight className="h-3.5 w-3.5" strokeWidth={1.75} />
                 Đổi sách theo mã môn
               </Link>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
               <Link href="/wanted" className="cursor-pointer text-xs">
-                <Megaphone className="h-3.5 w-3.5" />
+                <Megaphone className="h-3.5 w-3.5" strokeWidth={1.75} />
                 Bảng tin Cần tìm
               </Link>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
               <Link href="/dashboard/wishlist" className="cursor-pointer text-xs">
-                <BookMarked className="h-3.5 w-3.5" />
+                <BookMarked className="h-3.5 w-3.5" strokeWidth={1.75} />
                 Săn giáo trình
               </Link>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
               <Link href="/dashboard/camcoin" className="cursor-pointer text-xs">
-                <Coins className="h-3.5 w-3.5" />
+                <Coins className="h-3.5 w-3.5" strokeWidth={1.75} />
                 Ví CamCoin
               </Link>
             </DropdownMenuItem>
@@ -226,13 +226,13 @@ export function HeaderAuthControls({
                 href="/dashboard/verification"
                 className="cursor-pointer text-xs"
               >
-                <ShieldCheck className="h-3.5 w-3.5" />
+                <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
                 Xác thực .edu.vn
               </Link>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
               <Link href="/dashboard/profile" className="cursor-pointer text-xs">
-                <Settings className="h-3.5 w-3.5" />
+                <Settings className="h-3.5 w-3.5" strokeWidth={1.75} />
                 Hồ sơ &amp; Bảo mật
               </Link>
             </DropdownMenuItem>
@@ -242,9 +242,9 @@ export function HeaderAuthControls({
                 <DropdownMenuItem asChild>
                   <Link
                     href="/admin"
-                    className="cursor-pointer text-xs font-semibold text-[#047857]"
+                    className="cursor-pointer text-xs font-semibold text-[#065F46]"
                   >
-                    <Shield className="h-3.5 w-3.5" />
+                    <Shield className="h-3.5 w-3.5" strokeWidth={1.75} />
                     Khu vực quản trị
                   </Link>
                 </DropdownMenuItem>
@@ -256,7 +256,7 @@ export function HeaderAuthControls({
               onSelect={handleSignOut}
               className="cursor-pointer text-xs text-[#DC2626] focus:text-[#DC2626]"
             >
-              <LogOut className="h-3.5 w-3.5" />
+              <LogOut className="h-3.5 w-3.5" strokeWidth={1.75} />
               Đăng xuất
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -264,7 +264,7 @@ export function HeaderAuthControls({
       ) : (
         <Link
           href="/login"
-          className="hidden h-10 items-center rounded-lg px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 sm:inline-flex"
+          className="hidden h-10 items-center rounded-lg px-3 text-xs font-medium text-[#57534E] transition-colors hover:bg-[#F5F3EE] hover:text-[#1C1917] sm:inline-flex"
         >
           Đăng nhập
         </Link>
