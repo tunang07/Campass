@@ -754,7 +754,7 @@ describe('Phase 2 — 6 Technical Gates (Poster PNG, Early Access 15m, 2-Sided <
         .where(eq(schema.listings.id, id1));
       expect(countCheck[0]?.favoritesCount).toBe(1);
 
-      // Verify table count stays strictly 26 (25 from 0011 + phone_reveal_audit_logs in Migration 0013)
+      // Verify table count stays strictly 30 (26 core + auth_accounts in 0016 + cities/city_districts/city_safe_spots in 0020)
       const tblCount = extractQueryRows<{ cnt: number }>(
         await testDb.execute(sql`
           SELECT count(*)::int AS cnt
@@ -763,7 +763,7 @@ describe('Phase 2 — 6 Technical Gates (Poster PNG, Early Access 15m, 2-Sided <
             AND tablename <> '_campass_migrations'
         `)
       );
-      expect(Number(tblCount[0]?.cnt ?? 0)).toBe(26);
+      expect(Number(tblCount[0]?.cnt ?? 0)).toBe(30);
     } finally {
       await pglite.close();
     }

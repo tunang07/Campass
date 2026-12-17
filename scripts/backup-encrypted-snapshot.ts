@@ -23,8 +23,12 @@ import {
  * khôi phục tuần tự không vấp lỗi FK constraint.
  */
 export const TABLES_IN_BACKUP_ORDER = [
+  'cities',
+  'city_districts',
+  'city_safe_spots',
   'hanoi_landmarks',
   'categories',
+  'auth_accounts',
   'users',
   'listing_bundles',
   'listings',

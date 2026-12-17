@@ -63,7 +63,15 @@ export function StorefrontFooter(): React.JSX.Element {
                   href="/privacy"
                   className="transition-colors hover:text-[#1C1917] hover:underline"
                 >
-                  Chính sách bảo mật dữ liệu cá nhân
+                  Chính sách bảo mật dữ liệu cá nhân (BVDLCN 2025)
+                </Link>
+              </li>
+              <li>
+                <Link
+                  href="/dashboard/privacy"
+                  className="transition-colors hover:text-[#1C1917] hover:underline"
+                >
+                  Trung tâm Quyền riêng tư &amp; Trích xuất JSON
                 </Link>
               </li>
             </ul>
@@ -100,6 +108,14 @@ export function StorefrontFooter(): React.JSX.Element {
               </li>
               <li>
                 <Link
+                  href="/search?lane=NEW_DORM_ESSENTIALS"
+                  className="transition-colors hover:text-[#1C1917] hover:underline"
+                >
+                  Tiện ích trọ mới &amp; Hỗ trợ chuyển trọ
+                </Link>
+              </li>
+              <li>
+                <Link
                   href="/dashboard/verification"
                   className="transition-colors hover:text-[#1C1917] hover:underline"
                 >
@@ -110,11 +126,18 @@ export function StorefrontFooter(): React.JSX.Element {
           </div>
         </div>
 
-        <div className="mt-8 border-t border-[#E7E5E0] pt-4 text-xs leading-relaxed text-[#78716C]">
-          Lưu ý minh bạch: Các giao dịch trên CamPass được thực hiện trực tiếp
-          giữa người mua và người bán. Vui lòng tự kiểm tra kỹ tình trạng đồ khi
-          gặp mặt tại điểm hẹn công cộng an toàn và không chuyển khoản đặt cọc
-          trước.
+        <div className="mt-8 space-y-2 border-t border-[#E7E5E0] pt-4 text-xs leading-relaxed text-[#78716C]">
+          <p>
+            <strong>Minh bạch pháp lý &amp; Tự chủ giao dịch:</strong> CamPass hiện vận hành ở giai
+            đoạn Thử nghiệm Cộng đồng Phi thương mại (Non-Commercial Community Beta) — không thu phí
+            hoa hồng, không trung gian thanh toán/giữ hộ tiền pháp định. Mọi giao dịch được thực hiện
+            trực tiếp giữa hai bên tại điểm hẹn công cộng an toàn; hai bên tự kiểm tra hiện trạng món
+            đồ trước khi hoàn tất bàn giao và tuyệt đối không chuyển khoản đặt cọc trước.
+          </p>
+          <p className="text-[11px] text-[#A8A29E]">
+            Tuân thủ Luật Bảo vệ Dữ liệu Cá nhân 2025 &amp; Luật Trẻ em 2016 (Khung bảo vệ thành viên
+            16–17 tuổi) • Sẵn sàng mở rộng cụm trường Làng ĐH Thủ Đức (TP.HCM) &amp; Đà Nẵng.
+          </p>
         </div>
       </div>
     </footer>

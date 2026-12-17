@@ -3,7 +3,10 @@
 import { useRef, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { createListingAction } from '@/actions/listing.actions';
+import {
+  createListingAction,
+  updateMyListingAction,
+} from '@/actions/listing.actions';
 import type { SellExamTag } from '@/components/listings/sell/SellAcademicSection';
 import type { SellConditionValue } from '@/components/listings/sell/SellPricingAndOfferSection';
 import type { AcademicTerm, ListingImageItem } from '@/db/schema';
@@ -21,9 +24,13 @@ function createClientIdempotencyKey(): string {
 }
 
 export function useSellListingSubmit({
+  mode = 'create',
+  editingListingId,
   isMinor,
   onResetTurnstile,
 }: {
+  mode?: 'create' | 'edit';
+  editingListingId?: string;
   isMinor: boolean;
   onResetTurnstile: () => void;
 }) {
@@ -36,6 +43,9 @@ export function useSellListingSubmit({
     description: string;
     categoryId: number;
     isGiveaway: boolean;
+    isNegotiable?: boolean;
+    listingLane?: 'COMMUNITY_PASS' | 'NEW_DORM_ESSENTIALS';
+    flashDropStartsAtLocal?: string;
     priceVnd: string;
     originalPriceVnd: string;
     autoAcceptFloorPriceVnd: string;
@@ -79,18 +89,33 @@ export function useSellListingSubmit({
     }
 
     startTransition(async () => {
-      const res = await createListingAction({
+      const effectiveNegotiable = params.isGiveaway
+        ? false
+        : (params.isNegotiable ?? true);
+      const flashDropStartsAtIso =
+        params.isGiveaway &&
+        params.flashDropStartsAtLocal &&
+        params.flashDropStartsAtLocal.trim().length > 0
+          ? new Date(params.flashDropStartsAtLocal).toISOString()
+          : null;
+
+      const commonPayload = {
         title: params.title,
         description: params.description,
         categoryId: params.categoryId,
         isGiveaway: params.isGiveaway,
-        isNegotiable: !params.isGiveaway,
+        isNegotiable: effectiveNegotiable,
+        listingLane: params.isGiveaway
+          ? ('COMMUNITY_PASS' as const)
+          : (params.listingLane ?? ('COMMUNITY_PASS' as const)),
+        flashDropStartsAtIso,
         priceVnd: numericPrice,
         originalPriceVnd: params.originalPriceVnd
           ? Number(params.originalPriceVnd)
           : null,
         autoAcceptFloorPriceVnd:
           !params.isGiveaway &&
+          effectiveNegotiable &&
           numericPrice >= 20_000 &&
           params.autoAcceptFloorPriceVnd.trim().length > 0
             ? Number(params.autoAcceptFloorPriceVnd)
@@ -107,8 +132,18 @@ export function useSellListingSubmit({
         examTag: params.examTag,
         images: params.images,
         bundleId: params.bundleId || null,
-        idempotencyKey: draftIdempotencyKeyRef.current,
-      });
+      };
+
+      const res =
+        mode === 'edit' && editingListingId
+          ? await updateMyListingAction({
+              ...commonPayload,
+              listingId: editingListingId,
+            })
+          : await createListingAction({
+              ...commonPayload,
+              idempotencyKey: draftIdempotencyKeyRef.current,
+            });
 
       if (!res.ok) {
         if (res.code !== 'CONFLICT') {
@@ -126,7 +161,11 @@ export function useSellListingSubmit({
         );
         router.push('/dashboard/listings');
       } else {
-        toast.success('Đã đăng tin lên bảng tin sinh viên Hà Nội');
+        toast.success(
+          mode === 'edit'
+            ? 'Đã lưu thay đổi tin đăng thành công'
+            : 'Đã đăng tin lên bảng tin sinh viên Hà Nội'
+        );
         router.push(`/items/${res.data.slug}`);
       }
       router.refresh();

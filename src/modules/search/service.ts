@@ -22,6 +22,7 @@ import {
   users,
   type AcademicMeta,
   type ListingImageItem,
+  type ListingLane,
 } from '@/db/schema';
 import type { HanoiDistrict } from '@/lib/constants/hanoi';
 import { hmacSha256Hex, timingSafeEqualStrings } from '@/lib/crypto';
@@ -48,6 +49,7 @@ export interface SearchListingsFilter {
   categorySlug?: string;
   onlyGiveaway?: boolean;
   onlyEduVerified?: boolean;
+  listingLane?: ListingLane;
   condition?: 'LIKE_NEW' | 'GOOD' | 'FAIR' | 'WELL_USED';
   sort?: SearchSortMode;
   minPriceVnd?: number;
@@ -68,6 +70,8 @@ export interface ListingCardDto {
   originalPriceVnd: number | null;
   isGiveaway: boolean;
   isNegotiable: boolean;
+  listingLane?: ListingLane;
+  passGeneration?: number;
   condition: 'LIKE_NEW' | 'GOOD' | 'FAIR' | 'WELL_USED';
   status: string;
   hanoiDistrict: HanoiDistrict;
@@ -261,13 +265,30 @@ function buildHaversineKmSql(originLat: number, originLng: number): SQL<number> 
   )`;
 }
 
+const SIMPLE_FTS_TOKEN_REGEX = /^[a-z0-9]{2,32}$/;
+
 function buildTokenGroupCondition(group: HanoiSearchTokenGroup): SQL {
   const matchAllTokens = (tokens: readonly string[]): SQL => {
-    const tokenConds = tokens.map((token) => {
+    // Kết hợp GIN tsvector prefix scan (`search_tsv @@ to_tsquery('simple', 'tok1:* & tok2:*')`)
+    // với `pg_trgm` ILIKE fallback cho các từ viết dính / chuỗi con không nằm ở đầu từ
+    const allCleanPrefixTokens =
+      tokens.length > 0 && tokens.every((t) => SIMPLE_FTS_TOKEN_REGEX.test(t));
+    const ilikeConds = tokens.map((token) => {
       const pattern = `%${escapeSqlLikeToken(token)}%`;
       return sql`${listings.searchText} ILIKE ${pattern}`;
     });
-    return tokenConds.length === 1 ? tokenConds[0]! : and(...tokenConds)!;
+    const combinedIlike =
+      ilikeConds.length === 1 ? ilikeConds[0]! : and(...ilikeConds)!;
+
+    if (allCleanPrefixTokens) {
+      const tsQueryLiteral = tokens.map((t) => `${t}:*`).join(' & ');
+      return or(
+        sql`to_tsvector('simple', COALESCE(${listings.searchText}, '')) @@ to_tsquery('simple', ${tsQueryLiteral})`,
+        combinedIlike
+      )!;
+    }
+
+    return combinedIlike;
   };
 
   const branches: SQL[] = [matchAllTokens(group.originalTokens)];
@@ -434,6 +455,9 @@ function buildNonLocationSearchConditions(
   if (filter.onlyEduVerified) {
     conditions.push(eq(users.isEduVerified, true));
   }
+  if (filter.listingLane) {
+    conditions.push(eq(listings.listingLane, filter.listingLane));
+  }
   if (filter.condition) {
     conditions.push(eq(listings.condition, filter.condition));
   }
@@ -485,12 +509,53 @@ function buildGeoRadiusConditions(
  *   CHỈ loại trừ filter `district` (và `landmark/radius` khi tính phân bổ theo quận) để người dùng thấy đúng số tin ở từng quận.
  * - Trả kèm `totalMatched` khớp 100% với tập kết quả đang hiển thị.
  */
+const FACET_CACHE_TTL_MS = 30_000;
+const FACET_CACHE_MAX_ENTRIES = 256;
+interface FacetCacheEntry {
+  expiresAtMs: number;
+  value: SearchFacetCountsResult;
+}
+let facetCacheByDb = new WeakMap<AppDatabase, Map<string, FacetCacheEntry>>();
+
+export function clearSearchFacetCacheForTesting(): void {
+  facetCacheByDb = new WeakMap<AppDatabase, Map<string, FacetCacheEntry>>();
+}
+
 export async function getSearchFacetCounts(
   filter: SearchListingsFilter,
   database: AppDatabase = db
 ): Promise<SearchFacetCountsResult> {
   if (database === db) {
     await ensureDatabaseReady();
+  }
+
+  let dbCache = facetCacheByDb.get(database);
+  if (!dbCache) {
+    dbCache = new Map<string, FacetCacheEntry>();
+    facetCacheByDb.set(database, dbCache);
+  }
+  const facetKey = JSON.stringify({
+    q: filter.query ?? '',
+    s: filter.sellerId ?? '',
+    d: filter.district ?? '',
+    lm: filter.landmarkId ?? '',
+    oLm: filter.originLandmarkId ?? '',
+    oLat: filter.originLat ?? '',
+    oLng: filter.originLng ?? '',
+    rad: filter.radiusKm ?? '',
+    cat: filter.categorySlug ?? '',
+    gw: Boolean(filter.onlyGiveaway),
+    edu: Boolean(filter.onlyEduVerified),
+    lane: filter.listingLane ?? '',
+    cond: filter.condition ?? '',
+    min: filter.minPriceVnd ?? '',
+    max: filter.maxPriceVnd ?? '',
+    ex: filter.examTag ?? '',
+  });
+  const nowMs = Date.now();
+  const cachedFacet = dbCache.get(facetKey);
+  if (cachedFacet && cachedFacet.expiresAtMs > nowMs) {
+    return cachedFacet.value;
   }
 
   const expandedQuery = filter.query
@@ -573,11 +638,23 @@ export async function getSearchFacetCounts(
       ? (districtCounts[filter.district] ?? 0)
       : totalAllDistricts;
 
-  return {
+  const facetResult: SearchFacetCountsResult = {
     districtCounts,
     totalAllDistricts,
     totalMatched,
   };
+  if (dbCache.size >= FACET_CACHE_MAX_ENTRIES) {
+    const firstKey = dbCache.keys().next().value;
+    if (firstKey !== undefined) {
+      dbCache.delete(firstKey);
+    }
+  }
+  dbCache.set(facetKey, {
+    expiresAtMs: nowMs + FACET_CACHE_TTL_MS,
+    value: facetResult,
+  });
+
+  return facetResult;
 }
 
 /**
@@ -721,6 +798,8 @@ export async function searchListings(
       originalPriceVnd: listings.originalPriceVnd,
       isGiveaway: listings.isGiveaway,
       isNegotiable: listings.isNegotiable,
+      listingLane: listings.listingLane,
+      passGeneration: listings.passGeneration,
       condition: listings.condition,
       status: listings.status,
       hanoiDistrict: listings.hanoiDistrict,

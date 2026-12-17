@@ -128,9 +128,19 @@ const transitionApptSchema = z.object({
     'COMPLETE_PASSED',
     'MET_NO_DEAL',
     'FLAG_NO_SHOW',
+    'PROPOSE_RESCHEDULE',
+    'ACCEPT_RESCHEDULE',
+    'DECLINE_RESCHEDULE',
+    'CHECK_IN_AT_SPOT',
+    'APPEAL_NO_SHOW',
   ]),
   handoverPinInput: z.string().trim().max(12).optional(),
   enableCamCoinStakeOnAccept: z.boolean().optional(),
+  proposedScheduledAtIso: z.string().trim().max(64).optional(),
+  checkInProofAssetId: z.string().uuid().optional(),
+  checkInClientLat: z.number().min(-90).max(90).optional(),
+  checkInClientLng: z.number().min(-180).max(180).optional(),
+  noShowAppealNote: z.string().trim().max(500).optional(),
 });
 
 export type TransitionAppointmentInput = z.input<typeof transitionApptSchema>;
@@ -147,12 +157,29 @@ export async function transitionAppointmentAction(
     transitionApptSchema,
     params,
     async ({ user, input }) => {
+      let proposedScheduledAt: Date | undefined;
+      if (input.proposedScheduledAtIso) {
+        const parsedDate = new Date(input.proposedScheduledAtIso);
+        if (Number.isNaN(parsedDate.getTime())) {
+          return actionErr(
+            'VALIDATION_ERROR',
+            'Thời gian đề xuất dời lịch không hợp lệ.'
+          );
+        }
+        proposedScheduledAt = parsedDate;
+      }
+
       const res = await transitionAppointmentState({
         actorUserId: user.id,
         appointmentId: input.appointmentId,
         transition: input.transition,
         handoverPinInput: input.handoverPinInput,
         enableCamCoinStakeOnAccept: input.enableCamCoinStakeOnAccept,
+        proposedScheduledAt,
+        checkInProofAssetId: input.checkInProofAssetId,
+        checkInClientLat: input.checkInClientLat,
+        checkInClientLng: input.checkInClientLng,
+        noShowAppealNote: input.noShowAppealNote,
         database: db,
       });
 

@@ -425,6 +425,43 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
   const allLandmarks = await database.select().from(hanoiLandmarks);
   const landmarkBySlug = new Map(allLandmarks.map((item) => [item.slug, item]));
 
+  // 2b. Đồng bộ 56 điểm hẹn an toàn Hà Nội sang bảng đa thành phố `city_safe_spots` (Chặng 14)
+  try {
+    await database.execute(sql`
+      INSERT INTO public.city_safe_spots (
+        slug, city_slug, district_code, name, short_name, spot_type, transit_line, lat, lng, safe_spot_hint, is_minor_safe_spot, is_active
+      )
+      SELECT
+        hl.slug,
+        'ha-noi',
+        'HN_' || hl.district::text,
+        hl.name,
+        hl.short_name,
+        hl.landmark_type::text,
+        COALESCE(hl.metro_line::text, 'NONE'),
+        hl.lat,
+        hl.lng,
+        hl.safe_spot_hint,
+        hl.is_minor_safe_spot,
+        true
+      FROM public.hanoi_landmarks hl
+      WHERE EXISTS (
+        SELECT 1 FROM public.city_districts cd WHERE cd.code = ('HN_' || hl.district::text)
+      )
+      ON CONFLICT (slug) DO UPDATE SET
+        name = EXCLUDED.name,
+        short_name = EXCLUDED.short_name,
+        spot_type = EXCLUDED.spot_type,
+        transit_line = EXCLUDED.transit_line,
+        lat = EXCLUDED.lat,
+        lng = EXCLUDED.lng,
+        safe_spot_hint = EXCLUDED.safe_spot_hint,
+        is_minor_safe_spot = EXCLUDED.is_minor_safe_spot
+    `);
+  } catch {
+    // Bỏ qua nếu môi trường test cục bộ chưa chạy tới migration 0020
+  }
+
   const allCategories = await database.select().from(categories);
   const categoryBySlug = new Map(allCategories.map((item) => [item.slug, item]));
 

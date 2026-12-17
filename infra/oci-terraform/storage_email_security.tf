@@ -168,3 +168,36 @@ resource "oci_monitoring_alarm" "arm_high_memory" {
   query                 = "MemoryUtilization[1m]{resourceId = \"${oci_core_instance.campass_arm_prod.id}\"}.mean() > 85"
   body                  = "CamPass ARM production node exceeded 85% RAM utilization for 5 minutes."
 }
+
+# ------------------------------------------------------------------------------
+# 6. Zero-Cost PAYG Guardrail — OCI Tenancy Budget Alert ($0.50 Hard Early-Warning)
+# ------------------------------------------------------------------------------
+resource "oci_budget_budget" "campass_zero_cost_guard" {
+  compartment_id = var.tenancy_ocid
+  amount         = 1
+  reset_period   = "MONTHLY"
+  display_name   = "campass-payg-zero-cost-guardrail"
+  description    = "Hard $1 monthly guardrail budget with 50% ($0.50) forecast & actual alert to guarantee $0 PAYG Always Free discipline."
+  target_type    = "COMPARTMENT"
+  targets        = [var.compartment_ocid]
+}
+
+resource "oci_budget_alert_rule" "campass_zero_cost_forecast_alert" {
+  budget_id      = oci_budget_budget.campass_zero_cost_guard.id
+  type           = "FORECAST"
+  threshold      = 50
+  threshold_type = "PERCENTAGE"
+  display_name   = "campass-forecast-50-cents-alert"
+  recipients     = var.admin_alert_email
+  message        = "ALERT: CamPass OCI PAYG compartment is forecasted to exceed $0.50 this month. Audit volumes (>200GB), unattached reserved IPs, or Object Storage API requests immediately."
+}
+
+resource "oci_budget_alert_rule" "campass_zero_cost_actual_alert" {
+  budget_id      = oci_budget_budget.campass_zero_cost_guard.id
+  type           = "ACTUAL"
+  threshold      = 50
+  threshold_type = "PERCENTAGE"
+  display_name   = "campass-actual-50-cents-alert"
+  recipients     = var.admin_alert_email
+  message        = "CRITICAL: CamPass OCI PAYG compartment reached $0.50 actual spend. Inspect OCI Cost Analysis immediately."
+}

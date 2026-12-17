@@ -1,7 +1,10 @@
 import type { AgeTier } from '@/lib/age-guard';
-import type { AcademicTerm, ListingImageItem } from '@/db/schema';
+import type { AcademicTerm, ListingImageItem, ListingLane } from '@/db/schema';
+import type { EditableListingDto } from '@/modules/catalog';
 
 export interface SellListingFormProps {
+  mode?: 'create' | 'edit';
+  initialListing?: EditableListingDto;
   sellerAgeTier: AgeTier;
   sellerIsEduVerified?: boolean;
   defaultDistrict: HanoiDistrict;
@@ -24,6 +27,8 @@ export interface SellListingFormProps {
   }>;
   bundles?: Array<{ id: string; title: string }>;
 }
+
+export type { ListingLane };
 
 export function isLongAllCapsTitle(title: string): boolean {
   const trimmed = title.trim();

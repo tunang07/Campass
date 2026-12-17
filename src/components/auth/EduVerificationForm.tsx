@@ -34,6 +34,12 @@ export function EduVerificationForm({
   const [turnstileToken, setTurnstileToken] = useState<string | undefined>(
     undefined
   );
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+
+  const resetTurnstile = () => {
+    setTurnstileToken(undefined);
+    setTurnstileResetKey((k) => k + 1);
+  };
 
   const handleRequestOtp = (e: React.FormEvent) => {
     e.preventDefault();
@@ -43,6 +49,7 @@ export function EduVerificationForm({
         turnstileToken
       );
       if (!res.ok) {
+        resetTurnstile();
         toast.error(res.message);
         return;
       }
@@ -119,7 +126,10 @@ export function EduVerificationForm({
                     onChange={(e) => setEduEmail(e.target.value)}
                   />
                 </div>
-                <TurnstileWidget onTokenChange={setTurnstileToken} />
+                <TurnstileWidget
+                  onTokenChange={setTurnstileToken}
+                  resetKey={turnstileResetKey}
+                />
                 <Button type="submit" disabled={isPending}>
                   <MailCheck className="h-4 w-4" />
                   Gửi mã OTP 6 số tới hộp thư .edu.vn

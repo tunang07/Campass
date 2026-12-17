@@ -15,6 +15,10 @@ export interface AppointmentTransitionActorDto {
   buyerConfirmedAt?: string | null;
   sellerConfirmedAt?: string | null;
   requiresPin?: boolean;
+  slashedCamcoin?: number;
+  checkedInAtIso?: string | null;
+  proposedRescheduleAtIso?: string | null;
+  noShowDisputeStatus?: string;
 }
 
 export function toAppointmentActorDTO(raw: {
@@ -24,6 +28,10 @@ export function toAppointmentActorDTO(raw: {
   buyerConfirmedAt?: string | null;
   sellerConfirmedAt?: string | null;
   requiresPin?: boolean;
+  slashedCamcoin?: number;
+  checkedInAtIso?: string | null;
+  proposedRescheduleAtIso?: string | null;
+  noShowDisputeStatus?: string;
 }): AppointmentTransitionActorDto {
   return {
     appointmentId: raw.appointmentId,
@@ -41,6 +49,18 @@ export function toAppointmentActorDTO(raw: {
       ? { sellerConfirmedAt: raw.sellerConfirmedAt }
       : {}),
     ...(raw.requiresPin !== undefined ? { requiresPin: raw.requiresPin } : {}),
+    ...(raw.slashedCamcoin !== undefined
+      ? { slashedCamcoin: raw.slashedCamcoin }
+      : {}),
+    ...(raw.checkedInAtIso !== undefined
+      ? { checkedInAtIso: raw.checkedInAtIso }
+      : {}),
+    ...(raw.proposedRescheduleAtIso !== undefined
+      ? { proposedRescheduleAtIso: raw.proposedRescheduleAtIso }
+      : {}),
+    ...(raw.noShowDisputeStatus !== undefined
+      ? { noShowDisputeStatus: raw.noShowDisputeStatus }
+      : {}),
   };
 }
 
@@ -66,6 +86,12 @@ export interface AppointmentDetailSafeAppointmentDto {
   stakedCamcoinEach: number;
   buyerConfirmedPassedAt: Date | null;
   sellerConfirmedPassedAt: Date | null;
+  buyerCheckedInAt?: Date | null;
+  sellerCheckedInAt?: Date | null;
+  rescheduleCount?: number;
+  proposedRescheduleAt?: Date | null;
+  rescheduleProposedBy?: string | null;
+  noShowDisputeStatus?: string;
   completedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -168,6 +194,12 @@ export function toAppointmentDetailActorDTO(
       stakedCamcoinEach: input.appointment.stakedCamcoinEach,
       buyerConfirmedPassedAt: input.appointment.buyerConfirmedPassedAt,
       sellerConfirmedPassedAt: input.appointment.sellerConfirmedPassedAt,
+      buyerCheckedInAt: input.appointment.buyerCheckedInAt ?? null,
+      sellerCheckedInAt: input.appointment.sellerCheckedInAt ?? null,
+      rescheduleCount: input.appointment.rescheduleCount ?? 0,
+      proposedRescheduleAt: input.appointment.proposedRescheduleAt ?? null,
+      rescheduleProposedBy: input.appointment.rescheduleProposedBy ?? null,
+      noShowDisputeStatus: input.appointment.noShowDisputeStatus ?? 'NONE',
       completedAt: input.appointment.completedAt,
       createdAt: input.appointment.createdAt,
       updatedAt: input.appointment.updatedAt,

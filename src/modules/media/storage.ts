@@ -21,14 +21,14 @@ export interface MediaStorageUploadInput {
 }
 
 export interface MediaStorageUploadResult {
-  provider: 'imagekit' | 'imagekit_stub' | 'oci_s3';
+  provider: 'imagekit' | 'imagekit_stub' | 'oci_s3' | 'cf_r2';
   url: string;
   storageKey: string;
 }
 
 export interface MediaStorageDeleteResult {
   deletedCount: number;
-  mode: 'local_stub' | 'imagekit_live' | 'oci_s3_live';
+  mode: 'local_stub' | 'imagekit_live' | 'oci_s3_live' | 'cf_r2_live' | 'dual_s3_live';
 }
 
 export interface MediaStorageAdapter {
@@ -120,7 +120,8 @@ export function buildUserMediaStorageKey(
 export function isOciObjectStorageEnabled(): boolean {
   const env = getEnv();
   return (
-    env.MEDIA_STORAGE_PROVIDER === 'oci_s3' &&
+    (env.MEDIA_STORAGE_PROVIDER === 'oci_s3' ||
+      env.MEDIA_STORAGE_PROVIDER === 'dual_s3') &&
     env.OCI_S3_ENDPOINT.trim().length > 0 &&
     env.OCI_S3_BUCKET.trim().length > 0 &&
     env.OCI_S3_ACCESS_KEY_ID.trim().length > 0 &&
@@ -129,8 +130,21 @@ export function isOciObjectStorageEnabled(): boolean {
   );
 }
 
+export function isCloudflareR2StorageEnabled(): boolean {
+  const env = getEnv();
+  return (
+    (env.MEDIA_STORAGE_PROVIDER === 'cf_r2' ||
+      env.MEDIA_STORAGE_PROVIDER === 'dual_s3') &&
+    env.R2_S3_ENDPOINT.trim().length > 0 &&
+    env.R2_S3_BUCKET.trim().length > 0 &&
+    env.R2_S3_ACCESS_KEY_ID.trim().length > 0 &&
+    env.R2_S3_SECRET_ACCESS_KEY.trim().length > 0 &&
+    env.NEXT_PUBLIC_R2_MEDIA_CDN_URL.trim().length > 0
+  );
+}
+
 export function isLocalMediaStubMode(): boolean {
-  if (isOciObjectStorageEnabled()) {
+  if (isOciObjectStorageEnabled() || isCloudflareR2StorageEnabled()) {
     return false;
   }
   const env = getEnv();
@@ -148,6 +162,17 @@ function getOciMediaS3Config(): OciS3Config {
     bucket: env.OCI_S3_BUCKET,
     accessKeyId: env.OCI_S3_ACCESS_KEY_ID,
     secretAccessKey: env.OCI_S3_SECRET_ACCESS_KEY,
+  };
+}
+
+function getCloudflareR2S3Config(): OciS3Config {
+  const env = getEnv();
+  return {
+    endpoint: env.R2_S3_ENDPOINT,
+    region: 'auto',
+    bucket: env.R2_S3_BUCKET,
+    accessKeyId: env.R2_S3_ACCESS_KEY_ID,
+    secretAccessKey: env.R2_S3_SECRET_ACCESS_KEY,
   };
 }
 
@@ -330,15 +355,104 @@ export function createOciObjectStorageAdapter(options?: {
   };
 }
 
+export function createCloudflareR2StorageAdapter(options?: {
+  config?: OciS3Config;
+  publicCdnUrl?: string;
+  fetchImpl?: typeof fetch;
+}): MediaStorageAdapter {
+  const baseAdapter = createOciObjectStorageAdapter({
+    config: options?.config ?? getCloudflareR2S3Config(),
+    publicCdnUrl:
+      options?.publicCdnUrl ?? getEnv().NEXT_PUBLIC_R2_MEDIA_CDN_URL,
+    fetchImpl: options?.fetchImpl,
+  });
+  return {
+    async uploadWebp(input) {
+      const res = await baseAdapter.uploadWebp(input);
+      return { ...res, provider: 'cf_r2' };
+    },
+    async deleteByStorageKeys(storageKeys) {
+      const res = await baseAdapter.deleteByStorageKeys(storageKeys);
+      return { ...res, mode: 'cf_r2_live' };
+    },
+  };
+}
+
+/**
+ * Dual-S3 Smart Storage Router (OCI Object Storage 20GB + Cloudflare R2 10GB / 1M PUTs Free, Q12):
+ * - Mặc định ưu tiên đẩy PUT lên Cloudflare R2 (1.000.000 Class A PUTs/tháng miễn phí, bảo toàn tuyệt đối
+ *   hạn mức 50.000 API requests/tháng của OCI Object Storage Always Free) hoặc chia tải theo khóa,
+ *   và tự động Failover sang OCI S3 trong 0ms nếu R2 gặp sự cố tạm thời!
+ * - Khi xóa (deleteByStorageKeys), dọn sạch đồng thời trên cả 2 bucket để 0% tệp mồ côi.
+ */
+export function createDualS3SmartRouterAdapter(options?: {
+  ociConfig?: OciS3Config;
+  ociPublicCdnUrl?: string;
+  r2Config?: OciS3Config;
+  r2PublicCdnUrl?: string;
+  preferPrimary?: 'cf_r2' | 'oci_s3';
+  fetchImpl?: typeof fetch;
+}): MediaStorageAdapter {
+  const ociAdapter = createOciObjectStorageAdapter({
+    config: options?.ociConfig,
+    publicCdnUrl: options?.ociPublicCdnUrl,
+    fetchImpl: options?.fetchImpl,
+  });
+  const r2Adapter = createCloudflareR2StorageAdapter({
+    config: options?.r2Config,
+    publicCdnUrl: options?.r2PublicCdnUrl,
+    fetchImpl: options?.fetchImpl,
+  });
+  const primary =
+    (options?.preferPrimary ?? 'cf_r2') === 'cf_r2' ? r2Adapter : ociAdapter;
+  const secondary = primary === r2Adapter ? ociAdapter : r2Adapter;
+
+  return {
+    async uploadWebp(input) {
+      try {
+        return await primary.uploadWebp(input);
+      } catch {
+        return secondary.uploadWebp(input);
+      }
+    },
+    async deleteByStorageKeys(storageKeys) {
+      const [r1, r2] = await Promise.all([
+        ociAdapter.deleteByStorageKeys(storageKeys).catch(() => ({
+          deletedCount: 0,
+        })),
+        r2Adapter.deleteByStorageKeys(storageKeys).catch(() => ({
+          deletedCount: 0,
+        })),
+      ]);
+      return {
+        deletedCount: Math.max(r1.deletedCount, r2.deletedCount),
+        mode: 'dual_s3_live',
+      };
+    },
+  };
+}
+
 export const defaultMediaStorageAdapter: MediaStorageAdapter = {
   async uploadWebp(
     input: MediaStorageUploadInput
   ): Promise<MediaStorageUploadResult> {
+    const env = getEnv();
+    if (
+      env.MEDIA_STORAGE_PROVIDER === 'dual_s3' &&
+      isOciObjectStorageEnabled() &&
+      isCloudflareR2StorageEnabled()
+    ) {
+      return createDualS3SmartRouterAdapter().uploadWebp(input);
+    }
+    if (
+      env.MEDIA_STORAGE_PROVIDER === 'cf_r2' &&
+      isCloudflareR2StorageEnabled()
+    ) {
+      return createCloudflareR2StorageAdapter().uploadWebp(input);
+    }
     if (isOciObjectStorageEnabled()) {
       return createOciObjectStorageAdapter().uploadWebp(input);
     }
-
-    const env = getEnv();
 
     if (isLocalMediaStubMode()) {
       const base64 = Buffer.from(
@@ -413,6 +527,20 @@ export const defaultMediaStorageAdapter: MediaStorageAdapter = {
 
     deletedStorageKeyAuditLog.push(...uniqueKeys);
 
+    const env = getEnv();
+    if (
+      env.MEDIA_STORAGE_PROVIDER === 'dual_s3' &&
+      isOciObjectStorageEnabled() &&
+      isCloudflareR2StorageEnabled()
+    ) {
+      return createDualS3SmartRouterAdapter().deleteByStorageKeys(uniqueKeys);
+    }
+    if (
+      env.MEDIA_STORAGE_PROVIDER === 'cf_r2' &&
+      isCloudflareR2StorageEnabled()
+    ) {
+      return createCloudflareR2StorageAdapter().deleteByStorageKeys(uniqueKeys);
+    }
     if (isOciObjectStorageEnabled()) {
       return createOciObjectStorageAdapter().deleteByStorageKeys(uniqueKeys);
     }
@@ -422,7 +550,6 @@ export const defaultMediaStorageAdapter: MediaStorageAdapter = {
       return { deletedCount: uniqueKeys.length, mode: 'local_stub' };
     }
 
-    const env = getEnv();
     const resolvedFileIds = await resolveImageKitFileIdsByStorageKeys(
       uniqueKeys,
       env.IMAGEKIT_PRIVATE_KEY

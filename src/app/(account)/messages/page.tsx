@@ -104,6 +104,7 @@ export default async function MessagesPage({
 
   let counterpartyFullName = 'Thành viên CamPass';
   let counterpartyHandle = '';
+  let counterpartyIsEduVerified = false;
   let initialMessages: ChatMessageDto[] = [];
   let activeAppointment: ChatActiveAppointmentDto | null = null;
   let activePriceOffer: ChatActivePriceOfferDto | null = loadedActiveOffer;
@@ -115,6 +116,7 @@ export default async function MessagesPage({
     if (selectedCounterparty) {
       counterpartyFullName = selectedCounterparty.fullName;
       counterpartyHandle = formatUsernameHandle(selectedCounterparty.username);
+      counterpartyIsEduVerified = Boolean(selectedCounterparty.isEduVerified);
       if (selectedCounterparty.isMinor1617) {
         involvesMinor1617 = true;
       }
@@ -200,6 +202,7 @@ export default async function MessagesPage({
   } else if (draftListingContext) {
     counterpartyFullName = draftListingContext.sellerFullName;
     counterpartyHandle = formatUsernameHandle(draftListingContext.sellerUsername);
+    counterpartyIsEduVerified = draftListingContext.sellerIsEduVerified;
     if (
       evaluateDynamicAgeTier(draftListingContext.sellerDateOfBirth) ===
       'MINOR_16_17'
@@ -421,6 +424,7 @@ export default async function MessagesPage({
               currentUserId={profile.id}
               counterpartyFullName={counterpartyFullName}
               counterpartyHandle={counterpartyHandle}
+              counterpartyIsEduVerified={counterpartyIsEduVerified}
               viewerIsBuyer={selectedConv.buyerId === profile.id}
               listing={{
                 id: selectedConv.listingId,
@@ -451,6 +455,7 @@ export default async function MessagesPage({
               currentUserId={profile.id}
               counterpartyFullName={counterpartyFullName}
               counterpartyHandle={counterpartyHandle}
+              counterpartyIsEduVerified={counterpartyIsEduVerified}
               viewerIsBuyer
               listing={{
                 id: draftListingContext.listingId,

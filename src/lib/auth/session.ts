@@ -12,11 +12,16 @@ import {
   decodeSignedLocalSession,
   LOCAL_DEMO_COOKIE_NAME,
 } from './local-session';
+import {
+  decodeSignedNativeSession,
+  NATIVE_SESSION_COOKIE_NAME,
+} from './native-session';
 
 export interface AuthenticatedIdentity {
   id: string;
   email: string;
-  source: 'supabase' | 'local_demo';
+  source: 'native_pg' | 'supabase' | 'local_demo';
+  sessionVersion?: number;
 }
 
 export type CurrentUserProfile = typeof users.$inferSelect & {
@@ -27,6 +32,19 @@ export async function getAuthenticatedIdentity(): Promise<AuthenticatedIdentity 
   await connection();
   const env = getEnv();
   const cookieStore = await cookies();
+
+  const rawNativeCookie = cookieStore.get(NATIVE_SESSION_COOKIE_NAME)?.value;
+  if (rawNativeCookie) {
+    const nativeSession = decodeSignedNativeSession(rawNativeCookie);
+    if (nativeSession) {
+      return {
+        id: nativeSession.userId,
+        email: nativeSession.email,
+        source: 'native_pg',
+        sessionVersion: nativeSession.sver,
+      };
+    }
+  }
 
   if (isLocalDemoAuthEnabled(env)) {
     const rawCookie = cookieStore.get(LOCAL_DEMO_COOKIE_NAME)?.value;
@@ -86,6 +104,14 @@ export async function getCurrentUserProfile(): Promise<CurrentUserProfile | null
 
   const profile = rows[0];
   if (!profile) {
+    return null;
+  }
+
+  if (
+    identity.source === 'native_pg' &&
+    identity.sessionVersion !== undefined &&
+    profile.sessionVersion !== identity.sessionVersion
+  ) {
     return null;
   }
 

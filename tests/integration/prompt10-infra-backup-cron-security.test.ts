@@ -153,12 +153,15 @@ describe('Prompt 10 — Oracle PAYG $0 Infrastructure Fortress, CAMPASS_BK_V2 St
       )
     ).rejects.toThrow(/missing authenticated final frame marker/i);
 
-    // 1f. Encrypted snapshot table registry covers 100% (26/26) protected business tables
+    // 1f. Encrypted snapshot table registry covers 100% protected business tables
     const backupTableSet = new Set<string>(TABLES_IN_BACKUP_ORDER);
     const protectedTableSet = new Set<string>(ALL_PROTECTED_BUSINESS_TABLES);
-    expect(TABLES_IN_BACKUP_ORDER.length).toBe(26);
-    expect(backupTableSet.size).toBe(26);
-    expect(protectedTableSet.size).toBe(26);
+    expect(TABLES_IN_BACKUP_ORDER.length).toBeGreaterThanOrEqual(27);
+    expect(TABLES_IN_BACKUP_ORDER.length).toBe(
+      ALL_PROTECTED_BUSINESS_TABLES.length
+    );
+    expect(backupTableSet.size).toBe(TABLES_IN_BACKUP_ORDER.length);
+    expect(protectedTableSet.size).toBe(ALL_PROTECTED_BUSINESS_TABLES.length);
 
     for (const tbl of ALL_PROTECTED_BUSINESS_TABLES) {
       expect(backupTableSet.has(tbl)).toBe(true);

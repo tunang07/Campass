@@ -26,9 +26,13 @@ describe('Phase 10 Integration Suite — Real PostgreSQL 16 Engine (15 Tables, R
     await pglite.close();
   });
 
-  it('1. verifies all 26 public 3NF tables exist with Row Level Security (RLS) enabled 100%', async () => {
-    const expected26Tables = [
+  it('1. verifies all 30 public 3NF tables exist with Row Level Security (RLS) enabled 100%', async () => {
+    const expected30Tables = [
       'users',
+      'auth_accounts',
+      'cities',
+      'city_districts',
+      'city_safe_spots',
       'hanoi_landmarks',
       'categories',
       'listings',
@@ -64,9 +68,9 @@ describe('Phase 10 Integration Suite — Real PostgreSQL 16 Engine (15 Tables, R
     `);
 
     const map = new Map(res.rows.map((r) => [r.tablename, r.rowsecurity]));
-    expect(map.size).toBe(26);
+    expect(map.size).toBe(30);
 
-    for (const tbl of expected26Tables) {
+    for (const tbl of expected30Tables) {
       expect(map.get(tbl), `Table ${tbl} must exist and enable RLS`).toBe(true);
     }
   });

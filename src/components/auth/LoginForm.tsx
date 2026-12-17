@@ -4,7 +4,11 @@ import React, { useEffect, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { AlertTriangle, Mail } from 'lucide-react';
-import { signInLocalDemoAccountAction } from '@/actions/auth.actions';
+import {
+  registerNativeAccountAction,
+  signInLocalDemoAccountAction,
+  signInNativeAccountAction,
+} from '@/actions/auth.actions';
 import {
   LoginBrandingColumn,
   LoginLocalDemoCard,
@@ -74,71 +78,46 @@ export function LoginForm({
     }
   }, []);
 
-  const handleSupabaseEmailAuth = (e: React.FormEvent) => {
+  const handleNativeOrEmailAuth = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!supabaseConfigured) {
-      if (allowLocalDemo) {
-        startTransition(async () => {
-          const res = await signInLocalDemoAccountAction({
-            customEmail: email,
-            turnstileToken: turnstileToken || undefined,
-          });
-          if (!res.ok) {
-            resetTurnstile();
-            toast.error(res.message);
-            return;
-          }
-          if (res.data.redirectTo === '/onboarding') {
-            router.push('/onboarding');
-          } else {
-            toast.success('Đăng nhập thành công');
-            router.push(nextPath);
-          }
-          router.refresh();
-        });
-        return;
-      }
-      toast.error('Dự án chưa kết nối Supabase thật.');
-      return;
-    }
-
     startTransition(async () => {
-      const supabase = createSupabaseBrowserClient();
-      const captchaToken = turnstileToken.trim() || undefined;
       if (isSignUp) {
-        const { error } = await supabase.auth.signUp({
+        const res = await registerNativeAccountAction({
           email,
           password,
-          options: {
-            emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(nextPath)}`,
-            ...(captchaToken ? { captchaToken } : {}),
-          },
+          turnstileToken: turnstileToken || undefined,
         });
-        if (error) {
+        if (!res.ok) {
           resetTurnstile();
-          toast.error(error.message);
+          toast.error(res.message);
           return;
         }
         toast.success(
-          'Đăng ký thành công! Đang chuyển sang thiết lập nhanh 2 bước...'
+          'Tạo tài khoản thành công! Đang chuyển sang thiết lập hồ sơ 2 bước...'
         );
         router.push('/onboarding');
         router.refresh();
+        return;
+      }
+
+      const res = await signInNativeAccountAction({
+        email,
+        password,
+        turnstileToken: turnstileToken || undefined,
+      });
+      if (!res.ok) {
+        resetTurnstile();
+        toast.error(res.message);
+        return;
+      }
+
+      if (res.data.redirectTo === '/onboarding') {
+        router.push('/onboarding');
       } else {
-        const { error } = await supabase.auth.signInWithPassword({
-          email,
-          password,
-          ...(captchaToken ? { options: { captchaToken } } : {}),
-        });
-        if (error) {
-          resetTurnstile();
-          toast.error(error.message);
-          return;
-        }
         toast.success('Đăng nhập thành công');
         router.push(nextPath);
-        router.refresh();
       }
+      router.refresh();
     });
   };
 
@@ -231,7 +210,7 @@ export function LoginForm({
             <div className="flex-1 border-t border-slate-200" />
           </div>
 
-          <form onSubmit={handleSupabaseEmailAuth} className="space-y-3.5">
+          <form onSubmit={handleNativeOrEmailAuth} className="space-y-3.5">
             <div className="space-y-1.5">
               <Label htmlFor="login-email">Địa chỉ email</Label>
               <Input
@@ -245,21 +224,19 @@ export function LoginForm({
               />
             </div>
 
-            {supabaseConfigured ? (
-              <div className="space-y-1.5">
-                <Label htmlFor="login-password">Mật khẩu</Label>
-                <Input
-                  id="login-password"
-                  type="password"
-                  required
-                  minLength={6}
-                  autoComplete={isSignUp ? 'new-password' : 'current-password'}
-                  placeholder="••••••••"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                />
-              </div>
-            ) : null}
+            <div className="space-y-1.5">
+              <Label htmlFor="login-password">Mật khẩu (tối thiểu 8 ký tự)</Label>
+              <Input
+                id="login-password"
+                type="password"
+                required
+                minLength={8}
+                autoComplete={isSignUp ? 'new-password' : 'current-password'}
+                placeholder="••••••••"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+            </div>
 
             <TurnstileWidget
               onTokenChange={setTurnstileToken}
@@ -273,22 +250,18 @@ export function LoginForm({
               disabled={isPending}
             >
               <Mail className="h-4 w-4" />
-              {supabaseConfigured && isSignUp
-                ? 'Tạo tài khoản mới'
-                : 'Tiếp tục bằng email'}
+              {isSignUp ? 'Tạo tài khoản mới' : 'Đăng nhập bằng Email'}
             </Button>
 
-            {supabaseConfigured ? (
-              <button
-                type="button"
-                onClick={() => setIsSignUp((v) => !v)}
-                className="w-full py-1 text-center text-xs font-semibold text-[#047857] hover:underline cursor-pointer"
-              >
-                {isSignUp
-                  ? 'Đã có tài khoản? Chuyển sang Đăng nhập'
-                  : 'Chưa có tài khoản? Đăng ký mới'}
-              </button>
-            ) : null}
+            <button
+              type="button"
+              onClick={() => setIsSignUp((v) => !v)}
+              className="w-full py-1 text-center text-xs font-semibold text-[#047857] hover:underline cursor-pointer"
+            >
+              {isSignUp
+                ? 'Đã có tài khoản? Chuyển sang Đăng nhập'
+                : 'Chưa có tài khoản? Đăng ký mới (không bắt buộc .edu.vn)'}
+            </button>
           </form>
         </div>
       </div>

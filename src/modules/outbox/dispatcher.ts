@@ -16,6 +16,7 @@ import {
   wantedRequests,
 } from '@/db/schema';
 import { HANOI_DISTRICTS } from '@/lib/constants/hanoi';
+import { invalidateListingCaches } from '@/lib/cache';
 import {
   buildAppointmentReminderEmailHtml,
   buildNewChatInquiryEmailHtml,
@@ -97,6 +98,9 @@ const appointmentNotifyPayloadSchema = z.object({
     'CANCELLED_EARLY',
     'NO_SHOW',
     'NO_SHOW_FLAGGED',
+    'RESCHEDULE_PROPOSED',
+    'RESCHEDULE_ACCEPTED',
+    'NO_SHOW_APPEALED',
   ]),
   absentUserId: z.string().uuid().optional(),
   reporterUserId: z.string().uuid().optional(),
@@ -196,7 +200,9 @@ type NormalizedAppointmentNotifyEventType =
   | 'CREATED'
   | 'CONFIRMED_RESERVED'
   | 'CANCELLED_EARLY'
-  | 'NO_SHOW';
+  | 'NO_SHOW'
+  | 'RESCHEDULE_PROPOSED'
+  | 'RESCHEDULE_ACCEPTED';
 
 function buildAppointmentNotifySubject(
   eventType: NormalizedAppointmentNotifyEventType,
@@ -209,6 +215,10 @@ function buildAppointmentNotifySubject(
       return `[CamPass] Thông báo hủy lịch hẹn #${appointmentCode}`;
     case 'NO_SHOW':
       return `[CamPass] Ghi nhận không đến điểm hẹn #${appointmentCode}`;
+    case 'RESCHEDULE_PROPOSED':
+      return `[CamPass] Đề xuất dời giờ lịch hẹn #${appointmentCode}`;
+    case 'RESCHEDULE_ACCEPTED':
+      return `[CamPass] Đã thống nhất giờ hẹn mới #${appointmentCode}`;
     case 'CREATED':
     default:
       return `[CamPass] Yêu cầu hẹn xem đồ mới #${appointmentCode}`;
@@ -430,7 +440,10 @@ export function createDefaultOutboxHandlers(deps?: {
       const payload = appointmentNotifyPayloadSchema.parse(event.payload);
       const { appointmentId } = payload;
       const normalizedEventType: NormalizedAppointmentNotifyEventType =
-        payload.eventType === 'NO_SHOW_FLAGGED' ? 'NO_SHOW' : payload.eventType;
+        payload.eventType === 'NO_SHOW_FLAGGED' ||
+        payload.eventType === 'NO_SHOW_APPEALED'
+          ? 'NO_SHOW'
+          : payload.eventType;
 
       const apptRows = await database
         .select({
@@ -460,7 +473,9 @@ export function createDefaultOutboxHandlers(deps?: {
 
       // Chống gửi thông báo lỗi thời nếu trạng thái lịch hẹn đã thay đổi
       if (
-        (normalizedEventType === 'CONFIRMED_RESERVED' &&
+        ((normalizedEventType === 'CONFIRMED_RESERVED' ||
+          normalizedEventType === 'RESCHEDULE_PROPOSED' ||
+          normalizedEventType === 'RESCHEDULE_ACCEPTED') &&
           appt.status !== 'CONFIRMED_RESERVED') ||
         (normalizedEventType === 'CREATED' &&
           appt.status !== 'PENDING_ACCEPT') ||
@@ -770,7 +785,7 @@ export function createDefaultOutboxHandlers(deps?: {
         event.payload
       );
 
-      await database
+      const publishedRows = await database
         .update(reviews)
         .set({
           publishedAt: sql`NOW()`,
@@ -780,7 +795,24 @@ export function createDefaultOutboxHandlers(deps?: {
             eq(reviews.appointmentId, appointmentId),
             isNull(reviews.publishedAt)
           )
+        )
+        .returning({ revieweeId: reviews.revieweeId });
+
+      if (publishedRows.length > 0) {
+        const revieweeIds = Array.from(
+          new Set(publishedRows.map((r) => r.revieweeId))
         );
+        const profileRows = await database
+          .select({ username: users.username })
+          .from(users)
+          .where(inArray(users.id, revieweeIds));
+        invalidateListingCaches(undefined, {
+          home: false,
+          listings: false,
+          bookSwap: false,
+          extraProfileUsernames: profileRows.map((p) => p.username),
+        });
+      }
     },
 
     [OUTBOX_TOPICS.WANTED_PITCH_RECEIVED]: async ({
@@ -949,6 +981,12 @@ export function createDefaultOutboxHandlers(deps?: {
         listingId: payload.listingId,
         now: referenceNow,
       });
+      const slugRows = await database
+        .select({ slug: listings.slug })
+        .from(listings)
+        .where(eq(listings.id, payload.listingId))
+        .limit(1);
+      invalidateListingCaches(slugRows[0]?.slug);
     },
   };
 }

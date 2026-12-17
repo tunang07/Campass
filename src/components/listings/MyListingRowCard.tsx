@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Heart,
   PackageOpen,
+  Pencil,
   Trash2,
   Zap,
 } from 'lucide-react';
@@ -136,6 +137,15 @@ export function MyListingRowCard({
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {item.status === 'ACTIVE' || item.status === 'PAUSED_EXPIRED' ? (
+            <Button asChild variant="outline" size="sm">
+              <Link href={`/sell/${item.id}/edit`}>
+                <Pencil className="h-3.5 w-3.5" />
+                Sửa tin
+              </Link>
+            </Button>
+          ) : null}
+
           {item.status === 'ACTIVE' ? (
             isBoosted ? (
               <Button

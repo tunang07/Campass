@@ -9,6 +9,7 @@ import {
   FeaturedBundlesCarousel,
   type BundleShelfCardDto,
 } from '@/components/home/FeaturedBundlesCarousel';
+import { MetroCampusRadar } from '@/components/home/MetroCampusRadar';
 
 export type HomeQuickFilter = 'all' | 'free' | 'under100k' | 'edu';
 
@@ -57,7 +58,12 @@ export function HomepageExperience({
   })();
 
   return (
-    <div className="mx-auto max-w-7xl space-y-8 px-3.5 py-5 sm:px-6">
+    <div className="mx-auto max-w-7xl space-y-6 px-3.5 py-5 sm:px-6">
+      <MetroCampusRadar
+        activeClusterSlug={activeCluster.slug}
+        activeFilter={activeFilter}
+      />
+
       {/* Lưới sản phẩm chính hiển thị ngay Above-the-Fold — bộ lọc nhanh nằm gọn cùng hàng tiêu đề */}
       <section
         aria-label="Tin mới đăng"

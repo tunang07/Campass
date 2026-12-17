@@ -78,6 +78,19 @@
 		max_size 12MB
 	}
 
+	# Route WebSocket event bus (/ws) to dedicated campass-ws sidecar (< 30ms LISTEN/NOTIFY)
+	@realtime_ws path /ws /ws/*
+	handle @realtime_ws {
+		reverse_proxy realtime:3001 {
+			health_uri /healthz
+			health_interval 20s
+			health_timeout 5s
+			header_up Host {host}
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
 	reverse_proxy web:3000 {
 		health_uri /api/health
 		health_interval 15s

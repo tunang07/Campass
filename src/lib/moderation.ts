@@ -74,9 +74,16 @@ const HARD_BLOCK_RULES: Array<{ id: string; pattern: RegExp; reason: string }> =
   {
     id: 'PROHIBITED_PIRACY_AND_ID_CARDS',
     pattern:
-      /\b(sach scan lau|file scan lau|pdf scan lau|ban cccd|mua ban cccd|lam the sinh vien gia|bang dai hoc gia|de thi mat)\b/,
+      /\b(sach scan lau|file scan lau|pdf scan lau|ban cccd|mua ban cccd|lam the sinh vien gia|bang dai hoc gia|chung chi ielts gia|chung chi toeic gia|giay kham suc khoe gia|de thi mat)\b/,
     reason:
-      'Vi phạm bản quyền & định danh: Cấm đăng sách scan lậu, giấy tờ tùy thân CCCD hoặc thẻ giả.',
+      'Vi phạm bản quyền & định danh: Cấm đăng sách scan lậu, giấy tờ tùy thân CCCD, văn bằng/chứng chỉ hoặc thẻ giả.',
+  },
+  {
+    id: 'PROHIBITED_GAMBLING_AND_MULE_ACCOUNTS',
+    pattern:
+      /\b(ca do bong da|tai xiu online|game bai doi thuong|no hu doi thuong|ban tai khoan ngan hang|thue tai khoan ngan hang|cho thue the atm)\b/,
+    reason:
+      'Vi phạm pháp luật: Nghiêm cấm quảng bá cờ bạc trực tuyến hoặc mua bán/cho thuê tài khoản ngân hàng.',
   },
 ];
 

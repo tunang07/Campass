@@ -205,9 +205,44 @@ export function ChatVirtualMessageList({
                         msg.optimistic && 'opacity-70'
                       )}
                     >
-                      <p className="whitespace-pre-wrap break-words leading-relaxed">
-                        {msg.content}
-                      </p>
+                      {msg.metadata?.attachments &&
+                      msg.metadata.attachments.length > 0 ? (
+                        <div
+                          className={cn(
+                            'mb-2 grid gap-1.5',
+                            msg.metadata.attachments.length > 1
+                              ? 'grid-cols-2'
+                              : 'grid-cols-1'
+                          )}
+                        >
+                          {msg.metadata.attachments.map((att) => (
+                            <a
+                              key={att.assetId}
+                              href={att.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="block overflow-hidden rounded-xl border border-black/10 bg-slate-100"
+                            >
+                              <img
+                                src={att.url}
+                                alt="Ảnh hiện trạng món đồ"
+                                loading="lazy"
+                                className="max-h-52 w-full object-cover"
+                              />
+                            </a>
+                          ))}
+                        </div>
+                      ) : null}
+                      {msg.content &&
+                      !(
+                        msg.metadata?.attachments &&
+                        msg.metadata.attachments.length > 0 &&
+                        msg.content === '[Ảnh hiện trạng thực tế]'
+                      ) ? (
+                        <p className="whitespace-pre-wrap break-words leading-relaxed">
+                          {msg.content}
+                        </p>
+                      ) : null}
                       <p
                         className={cn(
                           'mt-1 text-[10px] tabular-nums',

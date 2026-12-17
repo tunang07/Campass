@@ -11,7 +11,11 @@ import type { SafeSpotChoice } from '@/components/appointments/MeetupProposalShe
 import { Skeleton } from '@/components/ui/skeleton';
 import { evaluateDynamicAgeTier } from '@/lib/age-guard';
 import { formatVnDateTime } from '@/lib/datetime-vn';
-import { buildListingProductJsonLd, serializeSafeJsonLd } from '@/lib/seo/json-ld';
+import {
+  buildBreadcrumbJsonLd,
+  buildListingProductJsonLd,
+  serializeSafeJsonLd,
+} from '@/lib/seo/json-ld';
 import { getOptionalUser, type AuthenticatedDalUser } from '@/lib/dal/auth';
 import {
   getCachedListingDetailBySlug,
@@ -94,6 +98,9 @@ export async function generateMetadata({
   return {
     title: `${cleanTitle} — ${priceText} (${districtText})`,
     description: `${item.description.slice(0, 140)} • Điểm hẹn: ${item.landmarkName}.`,
+    alternates: {
+      canonical: `/items/${encodeURIComponent(item.slug)}`,
+    },
     openGraph: {
       title: `${cleanTitle} • ${priceText}`,
       description: `Hẹn xem trực tiếp tại ${formatLandmarkCardShortName(item.landmarkShortName)} (${districtText}) — ${formatUsernameHandle(item.sellerUsername)}`,
@@ -333,6 +340,8 @@ async function PrivateOwnerListingFallback({
       ? rawItem.flashDropStartsAt.toISOString()
       : null,
     isNegotiable: rawItem.isNegotiable,
+    listingLane: 'COMMUNITY_PASS',
+    passGeneration: 1,
     condition: rawItem.condition,
     status: 'ACTIVE',
     hanoiDistrict: rawItem.hanoiDistrict,
@@ -577,30 +586,53 @@ async function ListingDetailContent({
     sellerName: item.sellerFullName,
     landmarkName: item.landmarkName,
   });
+  const breadcrumbJsonLd = buildBreadcrumbJsonLd([
+    { name: 'Trang chủ CamPass', path: '/' },
+    { name: shortCategoryName, path: `/search?category=${encodeURIComponent(item.categorySlug)}` },
+    { name: stripGiveawayTitlePrefix(item.title), path: `/items/${encodeURIComponent(item.slug)}` },
+  ]);
 
   return (
     <div className="mx-auto max-w-6xl space-y-8 px-3.5 py-4 pb-24 sm:px-6 lg:py-6 lg:pb-12">
       <script type="application/ld+json">{serializeSafeJsonLd(jsonLd)}</script>
-      {/* Breadcrumb */}
-      <nav
-        aria-label="Breadcrumb"
-        className="flex flex-wrap items-center gap-2 text-xs text-zinc-500"
-      >
-        <Link
-          href="/"
-          className="inline-flex items-center gap-1 font-medium text-zinc-600 hover:text-zinc-900"
+      <script type="application/ld+json">
+        {serializeSafeJsonLd(breadcrumbJsonLd)}
+      </script>
+      {/* Breadcrumb + Anonymous Pass-Chain / Lane Provenance */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <nav
+          aria-label="Breadcrumb"
+          className="flex flex-wrap items-center gap-2 text-xs text-zinc-500"
         >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          Trang chủ
-        </Link>
-        <span>/</span>
-        <Link
-          href={`/search?category=${item.categorySlug}`}
-          className="hover:text-slate-900 hover:underline"
-        >
-          {shortCategoryName}
-        </Link>
-      </nav>
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1 font-medium text-zinc-600 hover:text-zinc-900"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Trang chủ
+          </Link>
+          <span>/</span>
+          <Link
+            href={`/search?category=${item.categorySlug}`}
+            className="hover:text-slate-900 hover:underline"
+          >
+            {shortCategoryName}
+          </Link>
+        </nav>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {item.passGeneration >= 2 ? (
+            <span className="inline-flex items-center rounded-full border border-emerald-200 bg-[#ECFDF5] px-2.5 py-0.5 text-[11px] font-semibold text-[#047857]">
+              ♻️ Đời chủ thứ {item.passGeneration} trên CamPass
+            </span>
+          ) : null}
+          {item.listingLane === 'NEW_DORM_ESSENTIALS' ? (
+            <span className="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-semibold text-sky-800">
+              🆕 Tiện Ích Trọ Mới
+            </span>
+          ) : null}
+        </div>
+      </div>
 
       {/* Split Layout: Cột trái 7/12 (Cached Public Shell) | Cột phải 5/12 (Suspense Viewer State) */}
       <div className="grid items-start gap-6 lg:grid-cols-12">

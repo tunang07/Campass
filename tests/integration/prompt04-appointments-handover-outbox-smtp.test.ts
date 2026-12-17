@@ -39,6 +39,7 @@ import {
   transitionAppointmentState,
 } from '@/modules/appointments';
 import { dispatchUpcomingAppointmentReminders } from '@/modules/appointments';
+import { submitPriceOfferForBuyer } from '@/modules/catalog';
 
 describe('Prompt 04 Integration — Unified T-2h Handover, FLAG_NO_SHOW Forfeiture, 0đ Zombie Recovery, Telegram-First Outbox & Singleton Pooled OCI SMTP', () => {
   let pglite: PGlite;
@@ -289,6 +290,16 @@ describe('Prompt 04 Integration — Unified T-2h Handover, FLAG_NO_SHOW Forfeitu
     expect(sellerLocked?.camcoinBalance).toBe(85);
     expect(sellerLocked?.camcoinStaked).toBe(15);
 
+    // Seller Check-in tại điểm hẹn lúc T - 5p rồi báo cáo Buyer bùng hẹn sau T + 30p (>= 20p ân hạn)
+    const sellerCheckIn = await transitionAppointmentState({
+      actorUserId: sellerId,
+      appointmentId: created.data.appointmentId,
+      transition: 'CHECK_IN_AT_SPOT',
+      database: testDb,
+      now: new Date(tMeetup.getTime() - 5 * 60 * 1000),
+    });
+    expect(sellerCheckIn.ok).toBe(true);
+
     // Seller báo cáo Buyer bùng hẹn sau giờ hẹn
     const flagged = await transitionAppointmentState({
       actorUserId: sellerId,
@@ -509,8 +520,9 @@ describe('Prompt 04 Integration — Unified T-2h Handover, FLAG_NO_SHOW Forfeitu
       .select({ mannerTempCelsius: schema.users.mannerTempCelsius })
       .from(schema.users)
       .where(eq(schema.users.id, secondStudentId));
+    // Chặng 2: Hủy < 1 tiếng (T - 45p) phạt -1.5°C (36.5 -> 35.0)
     expect(Number(secondStudentAfterCancel?.mannerTempCelsius)).toBeCloseTo(
-      35.7,
+      35.0,
       1
     );
   });
@@ -835,6 +847,236 @@ describe('Prompt 04 Integration — Unified T-2h Handover, FLAG_NO_SHOW Forfeitu
         }
       }
       resetEnvCacheForTesting();
+    }
+  });
+
+  it('Test 6 (Stage 2): eliminates [T-3h, T-2h) dead zone with 30% CamCoin slash, enforces 100% slash <1h, supports 1-tap mutual reschedule, blocks couch-sniper FLAG_NO_SHOW, and rejects offers when isNegotiable=false', async () => {
+    const t0 = new Date('2026-12-19T01:00:00.000Z'); // 08:00 VN
+    const tMeetup = new Date('2026-12-19T06:00:00.000Z'); // 13:00 VN
+    const sellerId = DEMO_USERS.minhHust.id;
+    const buyerId = DEMO_USERS.linhFpt.id;
+
+    // 6a. Tin đặt isNegotiable = false -> Backend chặn cứng submitPriceOfferForBuyer
+    const [fixedListing] = await testDb
+      .insert(schema.listings)
+      .values({
+        sellerId,
+        categoryId: 1,
+        title: 'Bàn học gỗ sồi giá cố định không mặc cả',
+        searchText: 'ban hoc go soi gia co dinh khong mac ca',
+        slug: 'ban-hoc-gia-co-dinh-stage2',
+        description: 'Bàn còn mới 98%, giá đăng để bán nhanh không thương lượng.',
+        priceVnd: 300_000,
+        isGiveaway: false,
+        isNegotiable: false,
+        condition: 'LIKE_NEW',
+        hanoiDistrict: 'HAI_BA_TRUNG',
+        landmarkId: 1,
+        images: [],
+        status: 'ACTIVE',
+        createdAt: t0,
+        updatedAt: t0,
+      })
+      .returning();
+    expect(fixedListing).toBeDefined();
+
+    const blockedOffer = await submitPriceOfferForBuyer({
+      buyerId,
+      input: {
+        listingId: fixedListing!.id,
+        discountPercent: 10,
+        idempotencyKey: 'stage2-non-negotiable-offer-block',
+      },
+      database: testDb,
+      now: t0,
+    });
+    expect(blockedOffer.ok).toBe(false);
+    if (!blockedOffer.ok) {
+      expect(blockedOffer.code).toBe('VALIDATION_ERROR');
+    }
+
+    // 6b. Hủy ở đúng T - 2h30m (vùng chết cũ): KHÔNG bị kẹt CONFLICT, cắt 30% cọc (5/15 CamCoin) đền đối phương & phạt -0.4°C
+    await testDb
+      .update(schema.users)
+      .set({ camcoinBalance: 100, camcoinStaked: 0, mannerTempCelsius: '36.5' })
+      .where(eq(schema.users.id, sellerId));
+    await testDb
+      .update(schema.users)
+      .set({ camcoinBalance: 100, camcoinStaked: 0, mannerTempCelsius: '36.5' })
+      .where(eq(schema.users.id, buyerId));
+
+    const apptMid = await createAppointmentInDatabase(
+      {
+        buyerId,
+        listingId: fixedListing!.id,
+        meetupLandmarkId: 1,
+        meetupScheduledAt: tMeetup,
+        stakeCamCoin: true,
+        idempotencyKey: 'stage2-appt-mid-zone-2h30m',
+      },
+      testDb,
+      t0
+    );
+    expect(apptMid.ok).toBe(true);
+    if (!apptMid.ok) return;
+
+    await transitionAppointmentState({
+      actorUserId: sellerId,
+      appointmentId: apptMid.data.appointmentId,
+      transition: 'ACCEPT_RESERVE',
+      enableCamCoinStakeOnAccept: true,
+      database: testDb,
+      now: t0,
+    });
+
+    const tMinus2h30m = new Date(tMeetup.getTime() - 150 * 60 * 1000);
+    const midCancelled = await transitionAppointmentState({
+      actorUserId: buyerId,
+      appointmentId: apptMid.data.appointmentId,
+      transition: 'CANCEL_EARLY',
+      database: testDb,
+      now: tMinus2h30m,
+    });
+    expect(midCancelled.ok).toBe(true);
+    if (midCancelled.ok) {
+      expect(midCancelled.data.slashedCamcoin).toBe(5);
+    }
+
+    const [buyerMidAfter] = await testDb
+      .select()
+      .from(schema.users)
+      .where(eq(schema.users.id, buyerId));
+    const [sellerMidAfter] = await testDb
+      .select()
+      .from(schema.users)
+      .where(eq(schema.users.id, sellerId));
+    // Zero-sum conservation: 95 + 105 = 200 (0 lạm phát CamCoin!)
+    expect(buyerMidAfter?.camcoinBalance).toBe(95);
+    expect(buyerMidAfter?.camcoinStaked).toBe(0);
+    expect(Number(buyerMidAfter?.mannerTempCelsius)).toBeCloseTo(36.1, 1);
+    expect(sellerMidAfter?.camcoinBalance).toBe(105);
+    expect(sellerMidAfter?.camcoinStaked).toBe(0);
+
+    // 6c. Dời giờ đồng thuận 1 lần (0 phạt) + Chặn ngồi nhà bấm FLAG_NO_SHOW khi đối phương đã Check-in hoặc trước T+20p
+    const apptResched = await createAppointmentInDatabase(
+      {
+        buyerId,
+        listingId: fixedListing!.id,
+        meetupLandmarkId: 1,
+        meetupScheduledAt: tMeetup,
+        stakeCamCoin: true,
+        idempotencyKey: 'stage2-appt-reschedule-checkin',
+      },
+      testDb,
+      t0
+    );
+    expect(apptResched.ok).toBe(true);
+    if (!apptResched.ok) return;
+
+    await transitionAppointmentState({
+      actorUserId: sellerId,
+      appointmentId: apptResched.data.appointmentId,
+      transition: 'ACCEPT_RESERVE',
+      enableCamCoinStakeOnAccept: true,
+      database: testDb,
+      now: t0,
+    });
+
+    const newMeetup = new Date(tMeetup.getTime() + 2 * 60 * 60 * 1000); // 15:00 VN
+    const proposed = await transitionAppointmentState({
+      actorUserId: buyerId,
+      appointmentId: apptResched.data.appointmentId,
+      transition: 'PROPOSE_RESCHEDULE',
+      proposedScheduledAt: newMeetup,
+      database: testDb,
+      now: tMinus2h30m,
+    });
+    expect(proposed.ok).toBe(true);
+
+    // Chính người đề xuất tự bấm ACCEPT_RESCHEDULE -> FORBIDDEN
+    const selfAccept = await transitionAppointmentState({
+      actorUserId: buyerId,
+      appointmentId: apptResched.data.appointmentId,
+      transition: 'ACCEPT_RESCHEDULE',
+      database: testDb,
+      now: tMinus2h30m,
+    });
+    expect(selfAccept.ok).toBe(false);
+
+    // Đối phương đồng ý -> cập nhật giờ mới thành công, khóa dời lần 2
+    const acceptedResched = await transitionAppointmentState({
+      actorUserId: sellerId,
+      appointmentId: apptResched.data.appointmentId,
+      transition: 'ACCEPT_RESCHEDULE',
+      database: testDb,
+      now: tMinus2h30m,
+    });
+    expect(acceptedResched.ok).toBe(true);
+
+    const secondResched = await transitionAppointmentState({
+      actorUserId: sellerId,
+      appointmentId: apptResched.data.appointmentId,
+      transition: 'PROPOSE_RESCHEDULE',
+      proposedScheduledAt: new Date(newMeetup.getTime() + 3600 * 1000),
+      database: testDb,
+      now: tMinus2h30m,
+    });
+    expect(secondResched.ok).toBe(false);
+
+    // Buyer đến cổng trường bấm Check-in lúc T_new - 10p; Seller ngồi ở nhà lúc T_new + 25p đòi bấm FLAG_NO_SHOW hại Buyer -> BỊ CHẶN CỨNG!
+    const buyerCheckedIn = await transitionAppointmentState({
+      actorUserId: buyerId,
+      appointmentId: apptResched.data.appointmentId,
+      transition: 'CHECK_IN_AT_SPOT',
+      database: testDb,
+      now: new Date(newMeetup.getTime() - 10 * 60 * 1000),
+    });
+    expect(buyerCheckedIn.ok).toBe(true);
+
+    // Bấm FLAG_NO_SHOW ở T_new + 10p (chưa đủ 20p ân hạn kẹt xe) -> BỊ CHẶN
+    const tooEarlyNoShow = await transitionAppointmentState({
+      actorUserId: buyerId,
+      appointmentId: apptResched.data.appointmentId,
+      transition: 'FLAG_NO_SHOW',
+      database: testDb,
+      now: new Date(newMeetup.getTime() + 10 * 60 * 1000),
+    });
+    expect(tooEarlyNoShow.ok).toBe(false);
+
+    // Seller chưa Check-in đòi bấm FLAG_NO_SHOW hại Buyer đã Check-in lúc T_new + 25p -> BỊ CHẶN CONFLICT
+    const couchSniperNoShow = await transitionAppointmentState({
+      actorUserId: sellerId,
+      appointmentId: apptResched.data.appointmentId,
+      transition: 'FLAG_NO_SHOW',
+      database: testDb,
+      now: new Date(newMeetup.getTime() + 25 * 60 * 1000),
+    });
+    expect(couchSniperNoShow.ok).toBe(false);
+    if (!couchSniperNoShow.ok) {
+      expect(couchSniperNoShow.code).toBe('CONFLICT');
+    }
+
+    // Buyer (đã Check-in) báo Seller bùng hẹn lúc T_new + 25p -> THÀNH CÔNG + Seller gửi phản biện trong 24h
+    const validBuyerNoShow = await transitionAppointmentState({
+      actorUserId: buyerId,
+      appointmentId: apptResched.data.appointmentId,
+      transition: 'FLAG_NO_SHOW',
+      database: testDb,
+      now: new Date(newMeetup.getTime() + 25 * 60 * 1000),
+    });
+    expect(validBuyerNoShow.ok).toBe(true);
+
+    const appealRes = await transitionAppointmentState({
+      actorUserId: sellerId,
+      appointmentId: apptResched.data.appointmentId,
+      transition: 'APPEAL_NO_SHOW',
+      noShowAppealNote: 'Xe buýt bị thủng lốp trên đường Giải Phóng, mình có nhắn báo trong chat.',
+      database: testDb,
+      now: new Date(newMeetup.getTime() + 2 * 60 * 60 * 1000),
+    });
+    expect(appealRes.ok).toBe(true);
+    if (appealRes.ok) {
+      expect(appealRes.data.noShowDisputeStatus).toBe('APPEALED');
     }
   });
 });

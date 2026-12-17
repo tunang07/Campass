@@ -8,7 +8,6 @@ import {
   gte,
   inArray,
   ne,
-  notInArray,
   or,
   sql,
 } from 'drizzle-orm';
@@ -27,8 +26,12 @@ export const EDU_VERIFIED_MANNER_TEMP_BONUS = 1.5;
 export const WEEKLY_POSITIVE_DEAL_TEMP_CAP = 2.0;
 export const NO_SHOW_MANNER_TEMP_PENALTY = -2.5;
 export const LATE_CANCEL_MANNER_TEMP_PENALTY = -0.8;
+export const LATE_CANCEL_1H_TO_3H_MANNER_TEMP_PENALTY = -0.4;
+export const LATE_CANCEL_UNDER_1H_MANNER_TEMP_PENALTY = -1.5;
 export const GIVEAWAY_MIN_MANNER_TEMP_CELSIUS = 34.0;
 export const SYBIL_RING_MAX_COMPONENT_SIZE = 5;
+export const SYBIL_CLUSTER_MAX_SIZE = 8;
+export const SYBIL_CONDUCTANCE_THRESHOLD = 0.25;
 export const SYBIL_RING_MAX_HOPS = 3;
 export const SYBIL_RING_EDGE_LIMIT = 100;
 export const SYBIL_RING_WINDOW_DAYS = 30;
@@ -116,16 +119,38 @@ function addUndirectedEdge(
   setB.add(a);
 }
 
+function addWeightedUndirectedEdge(
+  weights: Map<string, Map<string, number>>,
+  a: string,
+  b: string,
+  deltaWeight = 1
+): void {
+  if (a === b || deltaWeight <= 0) return;
+  let mapA = weights.get(a);
+  if (!mapA) {
+    mapA = new Map<string, number>();
+    weights.set(a, mapA);
+  }
+  mapA.set(b, (mapA.get(b) ?? 0) + deltaWeight);
+
+  let mapB = weights.get(b);
+  if (!mapB) {
+    mapB = new Map<string, number>();
+    weights.set(b, mapB);
+  }
+  mapB.set(a, (mapB.get(a) ?? 0) + deltaWeight);
+}
+
 /**
- * Kiểm tra xem có đường đi độ dài >= 2 giữa u và v mà KHÔNG dùng cạnh trực tiếp (u, v) hay không.
- * Nếu tồn tại, cạnh (u, v) sẽ tạo thành chu trình khép kín độ dài >= 3.
+ * Tìm đường đi ngắn nhất độ dài >= 2 giữa u và v mà KHÔNG dùng cạnh trực tiếp (u, v).
+ * Nếu tồn tại, tập đỉnh trên đường đi hợp với {u, v} tạo thành chu trình hạt giống S_0 (>= 3 đỉnh).
  */
-function hasAlternatePathBetween(
+function findShortestAlternateCyclePath(
   adj: Map<string, Set<string>>,
   u: string,
   v: string
-): boolean {
-  const visited = new Set<string>([u]);
+): string[] | null {
+  const parent = new Map<string, string | null>([[u, null]]);
   const queue: Array<{ node: string; dist: number }> = [{ node: u, dist: 0 }];
 
   while (queue.length > 0) {
@@ -134,7 +159,6 @@ function hasAlternatePathBetween(
     if (!neighbors) continue;
 
     for (const next of neighbors) {
-      // Bỏ qua cạnh trực tiếp {u, v} để chắc chắn tìm đường đi độ dài >= 2
       if (
         (current.node === u && next === v) ||
         (current.node === v && next === u)
@@ -142,42 +166,57 @@ function hasAlternatePathBetween(
         continue;
       }
       if (next === v && current.dist + 1 >= 2) {
-        return true;
+        const path: string[] = [v];
+        let cur: string | null = current.node;
+        while (cur !== null) {
+          path.push(cur);
+          cur = parent.get(cur) ?? null;
+        }
+        return path.reverse();
       }
-      if (!visited.has(next)) {
-        visited.add(next);
+      if (!parent.has(next)) {
+        parent.set(next, current.node);
         queue.push({ node: next, dist: current.dist + 1 });
       }
     }
   }
-  return false;
+  return null;
 }
 
-function getConnectedComponent(
-  adj: Map<string, Set<string>>,
-  start: string
-): Set<string> {
-  const visited = new Set<string>([start]);
-  const queue = [start];
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    const neighbors = adj.get(current);
-    if (!neighbors) continue;
-    for (const next of neighbors) {
-      if (!visited.has(next)) {
-        visited.add(next);
-        queue.push(next);
+function computeLocalClusterConductance(params: {
+  cluster: ReadonlySet<string>;
+  weights: Map<string, Map<string, number>>;
+  totalDegreeByUser: Map<string, number>;
+}): number {
+  let volumeS = 0;
+  let internalDoubleEdges = 0;
+
+  for (const node of params.cluster) {
+    volumeS += params.totalDegreeByUser.get(node) ?? 0;
+    const neighborWeights = params.weights.get(node);
+    if (!neighborWeights) continue;
+    for (const [nbr, w] of neighborWeights) {
+      if (params.cluster.has(nbr)) {
+        internalDoubleEdges += w;
       }
     }
   }
-  return visited;
+
+  if (volumeS <= 0) {
+    return 1;
+  }
+  const cutEdges = Math.max(0, volumeS - internalDoubleEdges);
+  return cutEdges / volumeS;
 }
 
 /**
- * Lớp chống Sybil Ring (Đồ thị vòng tròn A -> B -> C -> A trong 30 ngày gần nhất):
- * - Dựng đồ thị các cặp giao dịch hoàn tất quanh u và v tối đa 3 bước nhảy (LIMIT 100).
- * - Nếu tồn tại chu trình khép kín độ dài >= 3 nối u và v VÀ thành phần liên thông đó
- *   chỉ gồm <= 5 tài khoản khép kín không có giao dịch với người ngoài -> trả true.
+ * Lớp chống Sybil Ring thế hệ 2 — Local Subgraph Conductance Φ(S) < 0.25 (Q8):
+ * - Khắc phục triệt để lỗ hổng "Lollipop Sybil Attack" (nhóm 3..8 acc clone cày chéo điểm uy tín
+ *   nhưng cố tình mua 1 món đồ lẻ từ sinh viên thật để nối vào đồ thị liên thông lớn > 5 người).
+ * - Tính Φ(S) = |∂S| / vol(S) dựa trên bậc giao dịch thực tế trong 30 ngày:
+ *   + Vòng Sybil cô lập (|∂S| = 0): Φ(S) = 0.00 < 0.25 -> Chặn 100%.
+ *   + Cụm Lollipop (4 clone 5 giao dịch nội bộ + 1 giao dịch vỏ bọc ra ngoài): Φ(S) = 1/11 = 0.091 < 0.25 -> Chặn 100%.
+ *   + Tam giác sinh viên thật hoạt động bình thường (mỗi bạn có >= 2 giao dịch ngoài nhóm): Φ(S) = 6/12 = 0.50 >= 0.25 -> Không chặn oan!
  */
 export async function detectSybilRingInDb(
   database: TrustQueryableDb,
@@ -187,13 +226,19 @@ export async function detectSybilRingInDb(
     excludeAppointmentId?: string;
     now?: Date;
   }
-): Promise<{ isSybilRing: boolean; componentSize: number }> {
+): Promise<{
+  isSybilRing: boolean;
+  componentSize: number;
+  conductance?: number;
+}> {
   const now = params.now ?? new Date();
   const since30d = new Date(
     now.getTime() - SYBIL_RING_WINDOW_DAYS * 24 * 60 * 60 * 1000
   );
 
   const adj = new Map<string, Set<string>>();
+  const weights = new Map<string, Map<string, number>>();
+  const seenAppointmentIds = new Set<string>();
   const visitedNodes = new Set<string>([params.userU, params.userV]);
   let frontier = new Set<string>([params.userU, params.userV]);
   let fetchedEdgeCount = 0;
@@ -222,6 +267,7 @@ export async function detectSybilRingInDb(
 
     const edgeRows = await database
       .select({
+        id: meetupAppointments.id,
         buyerId: meetupAppointments.buyerId,
         sellerId: meetupAppointments.sellerId,
       })
@@ -234,7 +280,10 @@ export async function detectSybilRingInDb(
 
     const nextFrontier = new Set<string>();
     for (const edge of edgeRows) {
+      if (seenAppointmentIds.has(edge.id)) continue;
+      seenAppointmentIds.add(edge.id);
       addUndirectedEdge(adj, edge.buyerId, edge.sellerId);
+      addWeightedUndirectedEdge(weights, edge.buyerId, edge.sellerId, 1);
       if (!visitedNodes.has(edge.buyerId)) {
         visitedNodes.add(edge.buyerId);
         nextFrontier.add(edge.buyerId);
@@ -247,51 +296,142 @@ export async function detectSybilRingInDb(
     frontier = nextFrontier;
   }
 
-  // 1. Kiểm tra tồn tại đường đi độ dài >= 2 giữa u và v không đi qua cạnh trực tiếp (u, v)
-  const closesCycleOfLen3Plus = hasAlternatePathBetween(
+  // 1. Tìm chu trình hạt giống độ dài >= 3 đi qua (u, v)
+  const seedCyclePath = findShortestAlternateCyclePath(
     adj,
     params.userU,
     params.userV
   );
-  if (!closesCycleOfLen3Plus) {
+  if (
+    !seedCyclePath ||
+    seedCyclePath.length < 3 ||
+    seedCyclePath.length > SYBIL_CLUSTER_MAX_SIZE
+  ) {
     return { isSybilRing: false, componentSize: visitedNodes.size };
   }
 
-  // 2. Xác định thành phần liên thông khi gộp cạnh (u, v)
+  // 2. Cộng thêm cạnh giao dịch hiện tại (u, v) vào trọng số đồ thị cục bộ
   addUndirectedEdge(adj, params.userU, params.userV);
-  const component = getConnectedComponent(adj, params.userU);
-  if (component.size < 3 || component.size > SYBIL_RING_MAX_COMPONENT_SIZE) {
-    return { isSybilRing: false, componentSize: component.size };
+  addWeightedUndirectedEdge(weights, params.userU, params.userV, 1);
+
+  // 3. Truy vấn chính xác tổng bậc giao dịch 30 ngày thực tế từ DB cho mọi đỉnh trong lân cận đã duyệt
+  const candidateIds = Array.from(visitedNodes);
+  const degreeWhere = [
+    eq(meetupAppointments.status, 'COMPLETED_PASSED'),
+    sql`COALESCE(${meetupAppointments.completedAt}, ${meetupAppointments.updatedAt}) >= ${since30d.toISOString()}::timestamptz`,
+    or(
+      inArray(meetupAppointments.buyerId, candidateIds),
+      inArray(meetupAppointments.sellerId, candidateIds)
+    ),
+  ];
+  if (params.excludeAppointmentId) {
+    degreeWhere.push(ne(meetupAppointments.id, params.excludeAppointmentId));
   }
 
-  // 3. Xác nhận thành phần liên thông <= 5 tài khoản này KHÔNG có giao dịch nào với người ngoài trong 30 ngày
-  const componentIds = Array.from(component);
-  const outsiderCheck = await database
-    .select({ id: meetupAppointments.id })
+  const allIncidentDeals = await database
+    .select({
+      buyerId: meetupAppointments.buyerId,
+      sellerId: meetupAppointments.sellerId,
+    })
     .from(meetupAppointments)
-    .where(
-      and(
-        eq(meetupAppointments.status, 'COMPLETED_PASSED'),
-        sql`COALESCE(${meetupAppointments.completedAt}, ${meetupAppointments.updatedAt}) >= ${since30d.toISOString()}::timestamptz`,
-        or(
-          and(
-            inArray(meetupAppointments.buyerId, componentIds),
-            notInArray(meetupAppointments.sellerId, componentIds)
-          ),
-          and(
-            inArray(meetupAppointments.sellerId, componentIds),
-            notInArray(meetupAppointments.buyerId, componentIds)
-          )
-        )
-      )
-    )
-    .limit(1);
+    .where(and(...degreeWhere));
 
-  if (outsiderCheck.length > 0) {
-    return { isSybilRing: false, componentSize: component.size };
+  const totalDegreeByUser = new Map<string, number>();
+  for (const deal of allIncidentDeals) {
+    if (visitedNodes.has(deal.buyerId)) {
+      totalDegreeByUser.set(
+        deal.buyerId,
+        (totalDegreeByUser.get(deal.buyerId) ?? 0) + 1
+      );
+    }
+    if (visitedNodes.has(deal.sellerId)) {
+      totalDegreeByUser.set(
+        deal.sellerId,
+        (totalDegreeByUser.get(deal.sellerId) ?? 0) + 1
+      );
+    }
+  }
+  // Cộng 1 bậc cho cạnh giao dịch hiện tại (u, v)
+  totalDegreeByUser.set(
+    params.userU,
+    (totalDegreeByUser.get(params.userU) ?? 0) + 1
+  );
+  totalDegreeByUser.set(
+    params.userV,
+    (totalDegreeByUser.get(params.userV) ?? 0) + 1
+  );
+
+  // 4. Tìm cụm cục bộ S (3 <= |S| <= 8) chứa chu trình hạt giống có Độ dẫn Φ(S) thấp nhất
+  const cluster = new Set<string>(seedCyclePath);
+  let bestPhi = computeLocalClusterConductance({
+    cluster,
+    weights,
+    totalDegreeByUser,
+  });
+  let bestSize = cluster.size;
+
+  while (cluster.size < SYBIL_CLUSTER_MAX_SIZE) {
+    const neighborCandidates = new Set<string>();
+    for (const member of cluster) {
+      const nbrs = adj.get(member);
+      if (!nbrs) continue;
+      for (const nbr of nbrs) {
+        if (!cluster.has(nbr)) {
+          neighborCandidates.add(nbr);
+        }
+      }
+    }
+    if (neighborCandidates.size === 0) break;
+
+    let bestCandidate: string | null = null;
+    let candidateMinPhi = bestPhi;
+    for (const cand of neighborCandidates) {
+      // Chỉ kết nạp đỉnh thực sự thuộc lõi biconnected của cụm Sybil:
+      // phải nối với >= 2 thành viên khác nhau trong S VÀ >= 50% giao dịch của đỉnh đó nằm trong S
+      // (ngăn tuyệt đối việc nuốt nhầm các sinh viên thật ở nhánh ngoài đồ thị).
+      const candWeights = weights.get(cand);
+      if (!candWeights) continue;
+      let distinctPeersInCluster = 0;
+      let weightIntoCluster = 0;
+      for (const [peer, w] of candWeights) {
+        if (cluster.has(peer)) {
+          distinctPeersInCluster += 1;
+          weightIntoCluster += w;
+        }
+      }
+      const candTotalDeg = totalDegreeByUser.get(cand) ?? 0;
+      if (
+        distinctPeersInCluster < 2 ||
+        candTotalDeg <= 0 ||
+        weightIntoCluster * 2 < candTotalDeg
+      ) {
+        continue;
+      }
+
+      cluster.add(cand);
+      const phi = computeLocalClusterConductance({
+        cluster,
+        weights,
+        totalDegreeByUser,
+      });
+      cluster.delete(cand);
+      if (phi < candidateMinPhi) {
+        candidateMinPhi = phi;
+        bestCandidate = cand;
+      }
+    }
+
+    if (!bestCandidate) break;
+    cluster.add(bestCandidate);
+    bestPhi = candidateMinPhi;
+    bestSize = cluster.size;
   }
 
-  return { isSybilRing: true, componentSize: component.size };
+  return {
+    isSybilRing: bestPhi < SYBIL_CONDUCTANCE_THRESHOLD,
+    componentSize: bestSize,
+    conductance: Number(bestPhi.toFixed(4)),
+  };
 }
 
 export interface MannerTempEventOutcome {
@@ -585,7 +725,9 @@ export async function applyNoShowMannerTempPenaltyInTx(
 }
 
 /**
- * Phạt phi đối xứng khi hủy sát giờ (< 2 giờ trước giờ hẹn): -0.8°C.
+ * Phạt phi đối xứng khi hủy sát giờ:
+ * - Mặc định `-0.8°C` (tương thích ngược các bài test đơn vị gọi trực tiếp).
+ * - Truyền `deltaCelsius = -0.4` cho vùng `[T-3h, T-1h)` và `-1.5` cho vùng `< T-1h`.
  */
 export async function applyLateCancelMannerTempPenaltyInTx(
   tx: TrustQueryableDb,
@@ -593,6 +735,8 @@ export async function applyLateCancelMannerTempPenaltyInTx(
     actorUserId: string;
     counterpartyId?: string | null;
     appointmentId?: string | null;
+    deltaCelsius?: number;
+    reason?: string;
     now?: Date;
   }
 ): Promise<MannerTempEventOutcome> {
@@ -601,8 +745,8 @@ export async function applyLateCancelMannerTempPenaltyInTx(
     counterpartyId: params.counterpartyId ?? null,
     appointmentId: params.appointmentId ?? null,
     eventType: TRUST_EVENT_TYPES.LATE_CANCEL,
-    deltaCelsius: LATE_CANCEL_MANNER_TEMP_PENALTY,
-    reason: 'LATE_CANCEL_UNDER_2H',
+    deltaCelsius: params.deltaCelsius ?? LATE_CANCEL_MANNER_TEMP_PENALTY,
+    reason: params.reason ?? 'LATE_CANCEL_UNDER_2H',
     now: params.now ?? new Date(),
   });
 }

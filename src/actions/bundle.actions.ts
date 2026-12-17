@@ -3,11 +3,13 @@
 import { revalidatePath } from 'next/cache';
 import { db } from '@/db';
 import { updateStorefrontCacheTags } from '@/lib/cache';
+import { consumeRateLimit } from '@/lib/rate-limit';
 import {
   createAuthenticatedAction,
   executeAuthenticatedAction,
 } from '@/lib/security/action-gateway';
 import {
+  evaluateBehavioralDailyAiQuota,
   SNAP_TO_BUNDLE_DAILY_RATE_LIMIT,
   snapRoomPhotoToBundleItemsForUser,
   snapToBundleInputSchema,
@@ -220,6 +222,21 @@ const analyzeRoomPhotoForBundleGateway = createAuthenticatedAction(
     user,
     input,
   }): Promise<ActionResult<AnalyzeRoomPhotoForBundleResult>> => {
+    const aiQuota = evaluateBehavioralDailyAiQuota(user);
+    const quotaRl = await consumeRateLimit({
+      key: `ai:daily_behavioral:${user.id}`,
+      limit: aiQuota.dailyLimit,
+      windowSeconds: 86_400,
+    });
+    if (!quotaRl.allowed) {
+      return actionOk({
+        degraded: true,
+        reason: 'UPSTREAM_RATE_LIMITED',
+        message: `Bạn đã dùng hết ${aiQuota.dailyLimit} lượt AI miễn phí trong ngày (${aiQuota.tier === 'NEW' ? 'xác thực .edu.vn hoặc hoàn tất 2 giao dịch để nâng lên 5 lượt/ngày' : '5 lượt/ngày'}). Bạn điền nhanh thủ công nhé!`,
+        items: [],
+      });
+    }
+
     const scanRes = await snapRoomPhotoToBundleItemsForUser({
       actorUserId: user.id,
       input,

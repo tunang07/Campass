@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { db } from '@/db';
 import { updateStorefrontCacheTags } from '@/lib/cache';
 import { LOCAL_DEMO_COOKIE_NAME } from '@/lib/auth/local-session';
+import { NATIVE_SESSION_COOKIE_NAME } from '@/lib/auth/native-session';
 import { getEnv } from '@/lib/env';
 import {
   createAuthenticatedAction,
@@ -17,16 +18,23 @@ import { createSupabaseServerClient } from '@/lib/supabase/server';
 import {
   completeOnboardingForIdentity,
   eraseAccountPiiInDatabase,
+  exportUserPersonalDataJsonForUser,
   LastActiveAdminDeletionError,
+  nativeAuthCredentialsSchema,
   onboardingSchema,
+  registerNativeAccountInDatabase,
   requestEduVerificationOtpForUser,
+  revokeAllUserSessionsInDatabase,
   signInLocalDemoAccount,
   signInLocalDemoSchema,
+  signInNativeAccountInDatabase,
   signOutCurrentSession,
   updateProfileSchema,
   updateUserProfileForUser,
   verifyEduVerificationOtpForUser,
+  type NativeAuthCredentialsInput,
   type OnboardingInput,
+  type PdplPersonalDataExportDto,
   type SignInLocalDemoInput,
   type UpdateProfileInput,
 } from '@/modules/identity';
@@ -39,8 +47,10 @@ import {
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
 export type {
+  NativeAuthCredentialsInput,
   OnboardingInput,
   PayoutBankSummaryDto,
+  PdplPersonalDataExportDto,
   SignInLocalDemoInput,
   UpdateMyPayoutBankInput,
   UpdateProfileInput,
@@ -157,6 +167,7 @@ export async function permanentlyDeleteAccountAction(
       }
 
       const cookieStore = await cookies();
+      cookieStore.delete(NATIVE_SESSION_COOKIE_NAME);
       cookieStore.delete(LOCAL_DEMO_COOKIE_NAME);
 
       const env = getEnv();
@@ -294,5 +305,107 @@ export async function signOutAction(): Promise<
       revalidatePath('/');
       return res;
     }
+  );
+}
+
+export async function registerNativeAccountAction(
+  rawInput: NativeAuthCredentialsInput
+): Promise<
+  ActionResult<{
+    redirectTo: '/onboarding';
+  }>
+> {
+  return executePublicRateLimitedAction(
+    {
+      actionName: 'auth.register_native',
+      ipRateLimit: {
+        limit: 12,
+        windowSeconds: 900,
+        message:
+          'Mạng khu vực vừa đăng ký quá nhiều tài khoản liên tiếp. Vui lòng thử lại sau ít phút.',
+      },
+      requireTurnstile: true,
+      extractTurnstileToken: (parsed) => parsed.turnstileToken,
+    },
+    nativeAuthCredentialsSchema,
+    rawInput,
+    async ({ input }) => {
+      const res = await registerNativeAccountInDatabase(input, db);
+      if (!res.ok) {
+        return res;
+      }
+      return actionOk({ redirectTo: res.data.redirectTo });
+    }
+  );
+}
+
+export async function signInNativeAccountAction(
+  rawInput: NativeAuthCredentialsInput
+): Promise<
+  ActionResult<{
+    redirectTo: '/' | '/onboarding';
+  }>
+> {
+  return executePublicRateLimitedAction(
+    {
+      actionName: 'auth.signin_native',
+      ipRateLimit: {
+        limit: 25,
+        windowSeconds: 300,
+        message:
+          'Quá nhiều lượt thử đăng nhập liên tiếp. Vui lòng chờ 5 phút rồi thử lại.',
+      },
+      requireTurnstile: true,
+      extractTurnstileToken: (parsed) => parsed.turnstileToken,
+    },
+    nativeAuthCredentialsSchema,
+    rawInput,
+    async ({ input }) => {
+      const res = await signInNativeAccountInDatabase(input, db);
+      if (!res.ok) {
+        return res;
+      }
+      return actionOk({ redirectTo: res.data.redirectTo });
+    }
+  );
+}
+
+export async function signOutAllDevicesAction(): Promise<
+  ActionResult<{ nextSessionVersion: number }>
+> {
+  return executeAuthenticatedAction(
+    {
+      actionName: 'auth.signout_all_devices',
+      rateLimit: { limit: 10, windowSeconds: 300 },
+    },
+    emptyInputSchema,
+    undefined,
+    async ({ user }) => {
+      const res = await revokeAllUserSessionsInDatabase(user.id, db);
+      if (res.ok) {
+        revalidatePath('/');
+      }
+      return res;
+    }
+  );
+}
+
+export async function exportMyPersonalDataJsonAction(): Promise<
+  ActionResult<PdplPersonalDataExportDto>
+> {
+  return executeAuthenticatedAction(
+    {
+      actionName: 'auth.export_personal_data',
+      rateLimit: {
+        limit: 5,
+        windowSeconds: 3600,
+        message:
+          'Bạn đã trích xuất dữ liệu tối đa 5 lần/giờ. Vui lòng thử lại sau.',
+      },
+      ipRateLimit: { limit: 30, windowSeconds: 3600 },
+    },
+    emptyInputSchema,
+    undefined,
+    async ({ user }) => exportUserPersonalDataJsonForUser(user.id, db)
   );
 }

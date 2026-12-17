@@ -11,12 +11,16 @@ import {
   createWantedRequestSchema,
   pitchListingToWantedForSeller,
   pitchListingToWantedSchema,
+  respondWantedPitchForBuyer,
+  respondWantedPitchSchema,
   type ClosedWantedRequestDto,
   type CloseWantedRequestInput,
   type CreatedWantedPitchDto,
   type CreatedWantedRequestDto,
   type CreateWantedRequestInput,
   type PitchListingToWantedInput,
+  type RespondedWantedPitchDto,
+  type RespondWantedPitchInput,
 } from '@/modules/wanted';
 import type { ActionResult } from '@/types/actions';
 
@@ -27,6 +31,8 @@ export type {
   CreatedWantedRequestDto,
   CreateWantedRequestInput,
   PitchListingToWantedInput,
+  RespondedWantedPitchDto,
+  RespondWantedPitchInput,
 };
 
 const createWantedRequestGateway = createAuthenticatedAction(
@@ -119,4 +125,30 @@ export async function closeWantedRequestAction(
   rawInput: CloseWantedRequestInput
 ): Promise<ActionResult<ClosedWantedRequestDto>> {
   return closeWantedRequestGateway(rawInput);
+}
+
+const respondWantedPitchGateway = createAuthenticatedAction(
+  {
+    actionName: 'wanted.respond_pitch',
+    rateLimit: { limit: 40, windowSeconds: 3600 },
+    ipRateLimit: { limit: 160, windowSeconds: 3600 },
+  },
+  respondWantedPitchSchema,
+  async ({ user, input }) => {
+    const res = await respondWantedPitchForBuyer(user.id, input, db);
+    if (res.ok) {
+      updateStorefrontCacheTags({
+        wantedRequests: true,
+        bookSwap: true,
+      });
+      revalidatePath('/wanted');
+    }
+    return res;
+  }
+);
+
+export async function respondWantedPitchAction(
+  rawInput: RespondWantedPitchInput
+): Promise<ActionResult<RespondedWantedPitchDto>> {
+  return respondWantedPitchGateway(rawInput);
 }

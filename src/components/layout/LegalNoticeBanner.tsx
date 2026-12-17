@@ -34,12 +34,14 @@ export function LegalNoticeBanner({
         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
         <div className="space-y-1">
           <p className="font-bold text-slate-900">
-            Nguyên tắc An toàn Cộng đồng CamPass Hà Nội
+            Nguyên tắc Nền tảng Kết nối Cộng đồng CamPass (0% Phí Trung gian • 0% Giữ Tiền Hộ)
           </p>
           <p className="leading-relaxed text-slate-700">
-            CamPass là bảng tin sinh viên gặp trao đổi trực tiếp, không thu phí trung gian. Tuyệt
-            đối <strong>không chuyển khoản đặt cọc trước</strong>. Luôn hẹn tại điểm công cộng an
-            toàn (cổng trường có bảo vệ, sảnh KTX, nhà sách hoặc ga Metro 2A/3).
+            CamPass vận hành dưới mô hình bảng tin kết nối cộng đồng phi thương mại (Community Beta):
+            không thu hộ tiền, không can thiệp thanh toán và không bảo hành vật lý sau bàn giao.
+            Tuyệt đối <strong>không chuyển khoản đặt cọc trước</strong> — hai bên tự kiểm tra trực
+            tiếp tình trạng đồ và tự chịu trách nhiệm thỏa thuận tại điểm hẹn công cộng an toàn (cổng
+            trường có bảo vệ, sảnh KTX hoặc ga Metro 2A/3).
           </p>
         </div>
       </div>

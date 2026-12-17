@@ -22,22 +22,29 @@ import {
   estimateMarketPriceBand,
   estimateMarketPriceInputSchema,
   listingUuidSchema,
+  repassCompletedItemForBuyer,
+  repassCompletedItemSchema,
   reportListingSchema,
   respondPriceOfferForSeller,
   respondPriceOfferSchema,
   submitListingReportForUser,
   submitPriceOfferForBuyer,
   submitPriceOfferSchema,
+  updateListingForUser,
+  updateListingSchema,
   type ClaimFlashGiveawayResult,
   type ClaimGiveawayFlashInput,
   type CreateListingInput,
+  type EditableListingDto,
   type EstimateMarketPriceInput,
   type MarketPriceBand,
+  type RepassCompletedItemInput,
   type ReportListingInput,
   type RespondPriceOfferInput,
   type RespondPriceOfferResult,
   type SubmitPriceOfferInput,
   type SubmitPriceOfferResult,
+  type UpdateListingInput,
 } from '@/modules/catalog';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
@@ -45,13 +52,16 @@ export type {
   ClaimFlashGiveawayResult,
   ClaimGiveawayFlashInput,
   CreateListingInput,
+  EditableListingDto,
   EstimateMarketPriceInput,
   MarketPriceBand,
+  RepassCompletedItemInput,
   ReportListingInput,
   RespondPriceOfferInput,
   RespondPriceOfferResult,
   SubmitPriceOfferInput,
   SubmitPriceOfferResult,
+  UpdateListingInput,
 };
 
 const createListingActionSchema =
@@ -111,6 +121,60 @@ export async function createListingAction(
         revalidatePath('/');
         revalidatePath('/search');
         revalidatePath('/book-swap');
+        revalidatePath('/dashboard');
+        revalidatePath('/dashboard/listings');
+        revalidatePath(`/u/${user.username.toLowerCase()}`);
+      }
+      return res;
+    }
+  );
+}
+
+export async function updateMyListingAction(
+  rawInput: UpdateListingInput
+): Promise<
+  ActionResult<{
+    listingId: string;
+    slug: string;
+    status: 'ACTIVE' | 'PENDING_REVIEW';
+    priceDroppedPercent: number;
+  }>
+> {
+  return executeAuthenticatedAction(
+    {
+      actionName: 'catalog.update_listing',
+      rateLimit: {
+        limit: 30,
+        windowSeconds: 3600,
+        message:
+          'Bạn đã chỉnh sửa tin đăng quá nhiều lần trong 1 giờ. Vui lòng thử lại sau.',
+      },
+      ipRateLimit: { limit: 180, windowSeconds: 3600 },
+    },
+    updateListingSchema,
+    rawInput,
+    async ({ user, input }) => {
+      const targetBefore = await resolveListingCacheTarget(input.listingId, db);
+      const res = await updateListingForUser(
+        { id: user.id, dateOfBirth: user.dateOfBirth },
+        input,
+        db
+      );
+      if (res.ok) {
+        const targetAfter = await resolveListingCacheTarget(res.data.listingId, db);
+        updateStorefrontCacheTags({
+          home: true,
+          listings: true,
+          bookSwap: true,
+          listingSlug: res.data.slug,
+          bundleSlug: targetAfter.bundleSlug ?? targetBefore.bundleSlug,
+          extraBundleSlugs: [targetBefore.bundleSlug],
+          profileUsername: user.username,
+        });
+        revalidatePath('/');
+        revalidatePath('/search');
+        revalidatePath('/book-swap');
+        revalidatePath(`/items/${res.data.slug}`);
         revalidatePath('/dashboard');
         revalidatePath('/dashboard/listings');
         revalidatePath(`/u/${user.username.toLowerCase()}`);
@@ -327,4 +391,41 @@ export async function claimGiveawayFlashAction(
   rawInput: ClaimGiveawayFlashInput
 ): Promise<ActionResult<ClaimFlashGiveawayResult>> {
   return claimGiveawayFlashGateway(rawInput);
+}
+
+export async function repassCompletedItemAction(
+  rawInput: RepassCompletedItemInput
+): Promise<
+  ActionResult<{
+    listingId: string;
+    slug: string;
+    passGeneration: number;
+  }>
+> {
+  return executeAuthenticatedAction(
+    {
+      actionName: 'catalog.repass_completed_item',
+      rateLimit: { limit: 10, windowSeconds: 3600 },
+      ipRateLimit: { limit: 80, windowSeconds: 3600 },
+    },
+    repassCompletedItemSchema,
+    rawInput,
+    async ({ user, input }) => {
+      const res = await repassCompletedItemForBuyer(user.id, input, db);
+      if (res.ok) {
+        updateStorefrontCacheTags({
+          home: true,
+          listings: true,
+          bookSwap: true,
+          listingSlug: res.data.slug,
+          profileUsername: user.username,
+        });
+        revalidatePath('/');
+        revalidatePath('/search');
+        revalidatePath(`/items/${res.data.slug}`);
+        revalidatePath('/dashboard/listings');
+      }
+      return res;
+    }
+  );
 }

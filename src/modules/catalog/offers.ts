@@ -234,6 +234,7 @@ export async function submitPriceOfferForBuyer(params: {
           priceVnd: listings.priceVnd,
           autoAcceptFloorPriceVnd: listings.autoAcceptFloorPriceVnd,
           isGiveaway: listings.isGiveaway,
+          isNegotiable: listings.isNegotiable,
           status: listings.status,
           deletedAt: listings.deletedAt,
         })
@@ -261,6 +262,14 @@ export async function submitPriceOfferForBuyer(params: {
         return actionErr(
           'CONFLICT',
           'Tin đăng này hiện không ở trạng thái mở bán nên không thể trả giá.'
+        );
+      }
+
+      if (!listing.isNegotiable) {
+        outcome = 'validation_error';
+        return actionErr(
+          'VALIDATION_ERROR',
+          'Người bán đã đặt giá cố định (không nhận thương lượng) cho món đồ này.'
         );
       }
 

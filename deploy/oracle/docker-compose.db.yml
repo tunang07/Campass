@@ -1,0 +1,90 @@
+# ==============================================================================
+# CamPass v6.0 — Dedicated DB ARM VM Stack (Model B: FAULT-DOMAIN-2, 2 OCPU / 12 GB RAM)
+# Runs strictly inside Private Subnet (`10.0.2.0/24`) with ZERO public IP ($0.00/month):
+#   - PostgreSQL 16 (10 GB container limit, `postgresql.dedicated-db.conf`, 5-min WAL PITR)
+#   - PgBouncer Transaction Pooler (`:6543`, 1,000 client connections -> 45 PG backends)
+# ==============================================================================
+
+name: campass-dedicated-db
+
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: campass-dedicated-postgres
+    restart: unless-stopped
+    shm_size: 3gb
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-campass}
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-campass_pg_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?Set POSTGRES_SUPERUSER_PASSWORD in /etc/campass/.env.db}
+      POSTGRES_SUPERUSER: ${POSTGRES_SUPERUSER:-campass_pg_admin}
+      CAMPASS_MIGRATOR_PASSWORD: ${CAMPASS_MIGRATOR_PASSWORD:?Set CAMPASS_MIGRATOR_PASSWORD in /etc/campass/.env.db}
+      CAMPASS_RUNTIME_PASSWORD: ${CAMPASS_RUNTIME_PASSWORD:?Set CAMPASS_RUNTIME_PASSWORD in /etc/campass/.env.db}
+      TZ: Asia/Ho_Chi_Minh
+      PGTZ: Asia/Ho_Chi_Minh
+    command:
+      - postgres
+      - -c
+      - config_file=/etc/postgresql/postgresql.conf
+    volumes:
+      - /mnt/campass-pgdata/pg16:/var/lib/postgresql/data
+      - ./postgres/postgresql.dedicated-db.conf:/etc/postgresql/postgresql.conf:ro
+      - ./postgres/ensure-least-privilege-roles.sh:/docker-entrypoint-initdb.d/01-ensure-least-privilege-roles.sh:ro
+      - ./postgres/wal-archive-to-r2.sh:/usr/local/bin/wal-archive-to-r2.sh:ro
+    ports:
+      - "${PRIVATE_DB_VCN_IP:-127.0.0.1}:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-campass_pg_admin} -d ${POSTGRES_DB:-campass}"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          memory: 10G
+    networks:
+      - campass_db_private
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.23.1-p2
+    container_name: campass-pgbouncer
+    restart: unless-stopped
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${POSTGRES_DB:-campass}
+      DB_USER: campass_runtime
+      DB_PASSWORD: ${CAMPASS_RUNTIME_PASSWORD:?Set CAMPASS_RUNTIME_PASSWORD in /etc/campass/.env.db}
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: 1000
+      DEFAULT_POOL_SIZE: 45
+      RESERVE_POOL_SIZE: 10
+      AUTH_TYPE: scram-sha-256
+      SERVER_RESET_QUERY: DISCARD ALL
+    volumes:
+      - ./pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini.example:ro
+    ports:
+      - "${PRIVATE_DB_VCN_IP:-127.0.0.1}:6543:5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+    networks:
+      - campass_db_private
+
+networks:
+  campass_db_private:
+    driver: bridge
+    internal: false

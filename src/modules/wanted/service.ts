@@ -203,6 +203,23 @@ export interface ClosedWantedRequestDto {
   status: 'FULFILLED' | 'CLOSED';
 }
 
+export const respondWantedPitchSchema = z.object({
+  pitchId: z.string().uuid('Mã lời chào món không hợp lệ.'),
+  decision: z.enum(['ACCEPT', 'DECLINE']),
+  markRequestFulfilled: z.boolean().optional().default(false),
+});
+
+export type RespondWantedPitchInput = z.input<typeof respondWantedPitchSchema>;
+
+export interface RespondedWantedPitchDto {
+  pitchId: string;
+  wantedRequestId: string;
+  status: 'ACCEPTED' | 'DECLINED';
+  listingId: string;
+  listingSlug: string;
+  requestStatus: WantedRequestStatus;
+}
+
 export interface ListOpenWantedRequestsFilter {
   district?: HanoiDistrict;
   universityCode?: string;
@@ -751,6 +768,108 @@ export async function closeWantedRequestForBuyer(
   return actionOk({
     id: existing.id,
     status: parsed.data.nextStatus,
+  });
+}
+
+/**
+ * Phản hồi lời chào món (`wanted_pitches`: `SENT -> ACCEPTED | DECLINED`) cho chủ tin cần tìm:
+ * - Khóa `wanted_pitches` & `wanted_requests` chống IDOR và race condition.
+ * - Khi `ACCEPT` kèm `markRequestFulfilled = true`, đóng luôn `wanted_requests -> FULFILLED`.
+ */
+export async function respondWantedPitchForBuyer(
+  actorUserId: string,
+  rawInput: RespondWantedPitchInput,
+  database: AppDatabase = db,
+  now: Date = new Date()
+): Promise<ActionResult<RespondedWantedPitchDto>> {
+  const parsed = respondWantedPitchSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return actionErr(
+      'VALIDATION_ERROR',
+      parsed.error.issues[0]?.message ?? 'Yêu cầu phản hồi lời chào không hợp lệ.'
+    );
+  }
+
+  const input = parsed.data;
+
+  return database.transaction(async (tx) => {
+    const pitchRows = await tx
+      .select()
+      .from(wantedPitches)
+      .where(eq(wantedPitches.id, input.pitchId))
+      .limit(1)
+      .for('update');
+
+    const pitch = pitchRows[0];
+    if (!pitch) {
+      return actionErr('VALIDATION_ERROR', 'Lời chào món không tồn tại.');
+    }
+
+    const reqRows = await tx
+      .select()
+      .from(wantedRequests)
+      .where(eq(wantedRequests.id, pitch.wantedRequestId))
+      .limit(1)
+      .for('update');
+
+    const req = reqRows[0];
+    if (!req) {
+      return actionErr('VALIDATION_ERROR', 'Tin cần tìm gốc không tồn tại.');
+    }
+
+    if (req.buyerId !== actorUserId) {
+      return actionErr(
+        'FORBIDDEN',
+        'Chỉ chủ tin cần tìm mới có quyền phản hồi lời chào món này.'
+      );
+    }
+
+    const listingRows = await tx
+      .select({ id: listings.id, slug: listings.slug })
+      .from(listings)
+      .where(eq(listings.id, pitch.listingId))
+      .limit(1);
+    const targetListing = listingRows[0];
+    if (!targetListing) {
+      return actionErr('VALIDATION_ERROR', 'Món đồ được chào đã bị gỡ.');
+    }
+
+    const nextPitchStatus: 'ACCEPTED' | 'DECLINED' =
+      input.decision === 'ACCEPT' ? 'ACCEPTED' : 'DECLINED';
+
+    if (pitch.status !== 'SENT' && pitch.status !== nextPitchStatus) {
+      return actionErr(
+        'CONFLICT',
+        'Lời chào món này đã được bạn phản hồi trước đó.'
+      );
+    }
+
+    await tx
+      .update(wantedPitches)
+      .set({ status: nextPitchStatus })
+      .where(eq(wantedPitches.id, pitch.id));
+
+    let nextRequestStatus: WantedRequestStatus = req.status;
+    if (
+      nextPitchStatus === 'ACCEPTED' &&
+      input.markRequestFulfilled &&
+      req.status === 'OPEN'
+    ) {
+      nextRequestStatus = 'FULFILLED';
+      await tx
+        .update(wantedRequests)
+        .set({ status: 'FULFILLED', updatedAt: now })
+        .where(eq(wantedRequests.id, req.id));
+    }
+
+    return actionOk({
+      pitchId: pitch.id,
+      wantedRequestId: req.id,
+      status: nextPitchStatus,
+      listingId: targetListing.id,
+      listingSlug: targetListing.slug,
+      requestStatus: nextRequestStatus,
+    });
   });
 }
 

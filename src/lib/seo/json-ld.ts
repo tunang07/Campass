@@ -209,3 +209,22 @@ export function buildBundleJsonLd(
     '@graph': [productNode, itemListNode],
   };
 }
+
+export function buildBreadcrumbJsonLd(
+  items: ReadonlyArray<{ name: string; path: string }>,
+  originUrl?: string
+): Record<string, unknown> {
+  const origin = resolveCanonicalOrigin(originUrl);
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: items.map((item, idx) => ({
+      '@type': 'ListItem',
+      position: idx + 1,
+      name: item.name,
+      item: item.path.startsWith('http')
+        ? item.path
+        : `${origin}${item.path.startsWith('/') ? '' : '/'}${item.path}`,
+    })),
+  };
+}

@@ -2,12 +2,13 @@ import 'server-only';
 
 import crypto from 'node:crypto';
 import { metric } from '@/lib/telemetry';
-import { and, eq, isNull, ne } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type AppDatabase } from '@/db';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { notificationChannels, users } from '@/db/schema';
 import { getEnv, type ServerEnv } from '@/lib/env';
+import { moderateListingAsStaff } from '@/modules/moderation';
 
 export const TELEGRAM_LINK_TOKEN_TTL_SECONDS = 10 * 60;
 export const TELEGRAM_LINK_TOKEN_BYTE_LENGTH = 36;
@@ -40,9 +41,42 @@ export interface UserNotificationStatusDto {
   emailThrottledEnabled: boolean;
 }
 
+export interface TelegramInlineKeyboardButton {
+  text: string;
+  callback_data: string;
+}
+
+export interface TelegramInlineKeyboardMarkup {
+  inline_keyboard: TelegramInlineKeyboardButton[][];
+}
+
+export function buildTelegramModerationInlineKeyboard(
+  listingId: string
+): TelegramInlineKeyboardMarkup {
+  return {
+    inline_keyboard: [
+      [
+        {
+          text: '✅ Khôi phục',
+          callback_data: `mod:APPROVE_RESTORE:${listingId}`,
+        },
+        {
+          text: '🙈 Tạm ẩn',
+          callback_data: `mod:HIDE_LISTING:${listingId}`,
+        },
+        {
+          text: '🗑️ Gỡ vi phạm',
+          callback_data: `mod:REMOVE_VIOLATION:${listingId}`,
+        },
+      ],
+    ],
+  };
+}
+
 export interface SendTelegramMessageInput {
   chatId: string;
   text: string;
+  replyMarkup?: TelegramInlineKeyboardMarkup;
   botToken?: string;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
@@ -67,6 +101,23 @@ export const telegramWebhookUpdateSchema = z.object({
       text: z.string().max(4096).optional(),
     })
     .optional(),
+  callback_query: z
+    .object({
+      id: z.string().min(1).max(128),
+      from: z.object({
+        id: z.union([z.number().int(), z.string().regex(/^-?\d+$/)]),
+      }),
+      message: z
+        .object({
+          message_id: z.number().int().optional(),
+          chat: z.object({
+            id: z.union([z.number().int(), z.string().regex(/^-?\d+$/)]),
+          }),
+        })
+        .optional(),
+      data: z.string().max(256).optional(),
+    })
+    .optional(),
 });
 
 export type TelegramWebhookUpdate = z.infer<typeof telegramWebhookUpdateSchema>;
@@ -77,6 +128,13 @@ export type TelegramWebhookProcessResult =
   | { handled: true; action: 'INVALID_TOKEN'; reason: string }
   | { handled: true; action: 'USER_NOT_AVAILABLE' }
   | { handled: true; action: 'START_WITHOUT_TOKEN' }
+  | {
+      handled: true;
+      action: 'MODERATION_APPLIED';
+      listingId: string;
+      decision: 'APPROVE_RESTORE' | 'HIDE_LISTING' | 'REMOVE_VIOLATION';
+    }
+  | { handled: true; action: 'MODERATION_FORBIDDEN' }
   | { handled: false; action: 'IGNORED' };
 
 function resolveTelegramLinkHmacKey(secretKeyOverride?: Buffer): Buffer {
@@ -306,6 +364,7 @@ export async function sendTelegramBotMessage(
           chat_id: input.chatId,
           text: input.text,
           disable_web_page_preview: true,
+          ...(input.replyMarkup ? { reply_markup: input.replyMarkup } : {}),
         }),
         signal: requestSignal,
       }
@@ -421,7 +480,7 @@ export async function processTelegramWebhookUpdate(
   }
 ): Promise<TelegramWebhookProcessResult> {
   const parsed = telegramWebhookUpdateSchema.safeParse(rawBody);
-  if (!parsed.success || !parsed.data.message?.text) {
+  if (!parsed.success) {
     return { handled: false, action: 'IGNORED' };
   }
 
@@ -430,6 +489,91 @@ export async function processTelegramWebhookUpdate(
     await ensureDatabaseReady();
   }
   const now = deps?.now ?? new Date();
+
+  if (parsed.data.callback_query?.data) {
+    const cb = parsed.data.callback_query;
+    const modMatch =
+      /^mod:(APPROVE_RESTORE|HIDE_LISTING|REMOVE_VIOLATION):([0-9a-f-]{36})$/i.exec(
+        cb.data!.trim()
+      );
+    if (modMatch) {
+      const decision = modMatch[1]!.toUpperCase() as
+        | 'APPROVE_RESTORE'
+        | 'HIDE_LISTING'
+        | 'REMOVE_VIOLATION';
+      const listingId = modMatch[2]!.toLowerCase();
+      const senderChatId = String(cb.from.id);
+      const replyChatId = cb.message ? String(cb.message.chat.id) : senderChatId;
+
+      const staffRows = await database
+        .select({
+          id: users.id,
+          email: users.email,
+          fullName: users.fullName,
+          role: users.role,
+          sessionVersion: users.sessionVersion,
+        })
+        .from(notificationChannels)
+        .innerJoin(users, eq(notificationChannels.userId, users.id))
+        .where(
+          and(
+            eq(notificationChannels.channelType, 'TELEGRAM'),
+            eq(notificationChannels.destination, senderChatId),
+            eq(notificationChannels.isActive, true),
+            inArray(users.role, ['ADMIN', 'MODERATOR']),
+            eq(users.isBanned, false),
+            isNull(users.deletedAt)
+          )
+        )
+        .limit(1);
+
+      const staff = staffRows[0];
+      if (!staff) {
+        await sendTelegramBotMessage({
+          chatId: replyChatId,
+          text: '⛔ Tài khoản Telegram này chưa gắn với quyền ADMIN / MODERATOR trên CamPass.',
+          fetchImpl: deps?.fetchImpl,
+        }).catch(() => undefined);
+        return { handled: true, action: 'MODERATION_FORBIDDEN' };
+      }
+
+      const modRes = await moderateListingAsStaff(
+        {
+          listingId,
+          decision,
+          reason: `Kiểm duyệt 1-chạm qua Telegram Bot bởi ${staff.fullName}`,
+        },
+        {
+          database,
+          overrideIdentity: {
+            id: staff.id,
+            email: staff.email,
+            source: 'native_pg',
+            sessionVersion: staff.sessionVersion,
+          },
+        }
+      );
+
+      await sendTelegramBotMessage({
+        chatId: replyChatId,
+        text: modRes.ok
+          ? `✅ Đã xử lý kiểm duyệt (${decision}) cho tin ${modRes.data.slug} -> ${modRes.data.newStatus}.`
+          : `⚠️ Không thể áp dụng kiểm duyệt: ${modRes.message}`,
+        fetchImpl: deps?.fetchImpl,
+      }).catch(() => undefined);
+
+      return {
+        handled: true,
+        action: 'MODERATION_APPLIED',
+        listingId,
+        decision,
+      };
+    }
+  }
+
+  if (!parsed.data.message?.text) {
+    return { handled: false, action: 'IGNORED' };
+  }
   const chatId = String(parsed.data.message.chat.id);
   const text = parsed.data.message.text.trim();
 

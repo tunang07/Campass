@@ -77,5 +77,35 @@ export function sanitizeRealtimeMetadata(
     out.offeredPriceVnd = obj.offeredPriceVnd;
   if (typeof obj.stakeCamCoinRequested === 'boolean')
     out.stakeCamCoinRequested = obj.stakeCamCoinRequested;
+  if (Array.isArray(obj.attachments)) {
+    const clean = obj.attachments
+      .slice(0, 3)
+      .filter(
+        (it): it is {
+          assetId: string;
+          url: string;
+          storageKey: string;
+          width?: number | null;
+          height?: number | null;
+        } =>
+          Boolean(
+            it &&
+              typeof it === 'object' &&
+              typeof (it as Record<string, unknown>).assetId === 'string' &&
+              typeof (it as Record<string, unknown>).url === 'string' &&
+              typeof (it as Record<string, unknown>).storageKey === 'string'
+          )
+      )
+      .map((it) => ({
+        assetId: it.assetId,
+        url: it.url,
+        storageKey: it.storageKey,
+        width: typeof it.width === 'number' ? it.width : null,
+        height: typeof it.height === 'number' ? it.height : null,
+      }));
+    if (clean.length > 0) {
+      out.attachments = clean;
+    }
+  }
   return Object.keys(out).length > 0 ? out : null;
 }

@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { db, type AppDatabase } from '@/db';
 import { listings, meetupAppointments, users } from '@/db/schema';
 import { invalidateListingCaches } from '@/lib/cache';
+import { emitRealtimePgNotify } from '@/lib/realtime/pg-notify';
 import {
   buildAppointmentHandoverPinAad,
   decryptSensitiveText,
@@ -397,6 +398,8 @@ export async function completeAppointmentWithHandshakeForSeller(params: {
     const database = params.database ?? db;
     const now = params.now ?? new Date();
 
+    let committedListingSlug: string | null = null;
+
     const result = await database.transaction(async (tx) => {
       const apptRows = await tx
         .select()
@@ -561,10 +564,10 @@ export async function completeAppointmentWithHandshakeForSeller(params: {
           .where(eq(users.id, partyId));
       }
 
-      const effectivePriceVnd = Math.max(
-        appt.agreedReferencePriceVnd,
-        listing.priceVnd
-      );
+      const effectivePriceVnd =
+        appt.agreedReferencePriceVnd > 0
+          ? Math.min(appt.agreedReferencePriceVnd, listing.priceVnd)
+          : listing.priceVnd;
 
       // Cập nhật nhiệt độ uy tín 36.5°C cho cả 2 bên trong cùng Transaction
       await applyDealCompletedMannerTempInTx(tx, {
@@ -583,7 +586,15 @@ export async function completeAppointmentWithHandshakeForSeller(params: {
         now,
       });
 
-      invalidateListingCaches(listing.slug);
+      await emitRealtimePgNotify(tx, {
+        type: 'HANDSHAKE_COMPLETED',
+        targetUserIds: [appt.buyerId, appt.sellerId],
+        appointmentId: appt.id,
+        listingId: listing.id,
+        listingSlug: listing.slug,
+      });
+
+      committedListingSlug = listing.slug;
       recordTelemetryEvent('appointment.completed', {
         isGiveaway: listing.isGiveaway,
         method: verifiedMethod,
@@ -601,6 +612,10 @@ export async function completeAppointmentWithHandshakeForSeller(params: {
         })
       );
     });
+
+    if (result.ok && committedListingSlug) {
+      invalidateListingCaches(committedListingSlug);
+    }
 
     return result;
   } finally {

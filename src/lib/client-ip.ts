@@ -174,3 +174,114 @@ export function resolveClientIp(headers: HeaderReadable): ClientIpResolution {
 export function extractClientIp(headers: HeaderReadable): string {
   return resolveClientIp(headers).ip;
 }
+
+function expandIpv6ToHextets(ipv6: string): number[] | null {
+  let working = ipv6.trim().toLowerCase();
+  const zoneIdx = working.indexOf('%');
+  if (zoneIdx !== -1) {
+    working = working.slice(0, zoneIdx);
+  }
+
+  // Hỗ trợ dạng nhúng IPv4 ở cuối (vd ::ffff:203.0.113.10)
+  const embeddedIpv4Match = /^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(
+    working
+  );
+  if (embeddedIpv4Match) {
+    const prefix = embeddedIpv4Match[1]!;
+    const octets = [
+      Number(embeddedIpv4Match[2]),
+      Number(embeddedIpv4Match[3]),
+      Number(embeddedIpv4Match[4]),
+      Number(embeddedIpv4Match[5]),
+    ];
+    if (octets.some((o) => !Number.isInteger(o) || o < 0 || o > 255)) {
+      return null;
+    }
+    const hi = ((octets[0]! << 8) | octets[1]!).toString(16);
+    const lo = ((octets[2]! << 8) | octets[3]!).toString(16);
+    working = `${prefix}${hi}:${lo}`;
+  }
+
+  const doubleColonParts = working.split('::');
+  if (doubleColonParts.length > 2) {
+    return null;
+  }
+
+  const parseSide = (side: string): number[] | null => {
+    if (side.length === 0) return [];
+    const tokens = side.split(':');
+    const out: number[] = [];
+    for (const tok of tokens) {
+      if (!/^[0-9a-f]{1,4}$/.test(tok)) {
+        return null;
+      }
+      out.push(Number.parseInt(tok, 16));
+    }
+    return out;
+  };
+
+  if (doubleColonParts.length === 1) {
+    const full = parseSide(doubleColonParts[0]!);
+    return full && full.length === 8 ? full : null;
+  }
+
+  const left = parseSide(doubleColonParts[0]!);
+  const right = parseSide(doubleColonParts[1]!);
+  if (!left || !right || left.length + right.length >= 8) {
+    return null;
+  }
+
+  const zeroCount = 8 - left.length - right.length;
+  return [...left, ...new Array<number>(zeroCount).fill(0), ...right];
+}
+
+/**
+ * Chuẩn hóa địa chỉ IP về bucket chống lách Rate-Limit:
+ * - `'unknown'` -> `'unknown'`
+ * - IPv4 (`203.0.113.10`) hoặc IPv4-mapped IPv6 (`::ffff:203.0.113.10`) -> `'203.0.113.10'`
+ * - IPv6 loopback (`::1`) -> `'::1'`
+ * - Mọi địa chỉ IPv6 toàn cục (4G/FTTH Việt Nam cấp cả prefix `/64`) -> gom về `<h0>:<h1>:<h2>:<h3>::/64`
+ *   để chặn kỹ thuật xoay 2^64 địa chỉ đuôi trên cùng 1 thuê bao.
+ */
+export function toRateLimitIpBucket(rawIp: string | null | undefined): string {
+  if (!rawIp || rawIp === 'unknown') {
+    return 'unknown';
+  }
+  const normalized = normalizeAndValidateIp(rawIp);
+  if (!normalized) {
+    return 'unknown';
+  }
+
+  const version = isIP(normalized);
+  if (version === 4) {
+    return normalized;
+  }
+  if (version !== 6) {
+    return 'unknown';
+  }
+
+  const hextets = expandIpv6ToHextets(normalized);
+  if (!hextets) {
+    return normalized;
+  }
+
+  const isLoopback =
+    hextets.slice(0, 7).every((h) => h === 0) && hextets[7] === 1;
+  if (isLoopback) {
+    return '::1';
+  }
+
+  const isIpv4Mapped =
+    hextets.slice(0, 5).every((h) => h === 0) && hextets[5] === 0xffff;
+  if (isIpv4Mapped) {
+    const hi = hextets[6]!;
+    const lo = hextets[7]!;
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+
+  const prefix64 = hextets
+    .slice(0, 4)
+    .map((h) => h.toString(16))
+    .join(':');
+  return `${prefix64}::/64`;
+}

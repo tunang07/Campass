@@ -1,5 +1,6 @@
 import 'server-only';
 
+import crypto from 'node:crypto';
 import { and, asc, desc, eq, gt, inArray, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, extractQueryRows, type AppDatabase } from '@/db';
@@ -25,8 +26,22 @@ import {
   getActivePriceOfferForListingBuyer,
   type ActivePriceOfferSummaryDto,
 } from '@/modules/catalog';
+import {
+  normalizeMediaReference,
+  verifyAndAttachMediaAssetsInTx,
+  type MediaAssetReference,
+} from '@/modules/media';
 import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/lib/outbox';
+import { emitRealtimePgNotify } from '@/lib/realtime/pg-notify';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
+
+export interface PublicChatMessageAttachment {
+  assetId: string;
+  url: string;
+  storageKey: string;
+  width: number | null;
+  height: number | null;
+}
 
 export interface PublicChatMessageMetadata {
   appointmentId?: string;
@@ -37,11 +52,25 @@ export interface PublicChatMessageMetadata {
   agreedReferencePriceVnd?: number;
   offeredPriceVnd?: number;
   stakeCamCoinRequested?: boolean;
+  attachments?: PublicChatMessageAttachment[];
+}
+
+function isSafeChatAttachmentUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 2048) return false;
+  if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Lọc metadata công khai cho tin nhắn chat:
- * Tuyệt đối chỉ cho phép các khóa công khai của lịch hẹn / đề xuất giá, KHÔNG BAO GIỜ rò rỉ SĐT hay PII.
+ * Tuyệt đối chỉ cho phép các khóa công khai của lịch hẹn / đề xuất giá / ảnh WebP đã tách EXIF,
+ * KHÔNG BAO GIỜ rò rỉ SĐT hay PII.
  */
 export function sanitizePublicMessageMetadata(
   raw: Record<string, unknown> | null | undefined
@@ -66,6 +95,30 @@ export function sanitizePublicMessageMetadata(
     out.offeredPriceVnd = raw.offeredPriceVnd;
   if (typeof raw.stakeCamCoinRequested === 'boolean')
     out.stakeCamCoinRequested = raw.stakeCamCoinRequested;
+  if (Array.isArray(raw.attachments)) {
+    const cleanAttachments: PublicChatMessageAttachment[] = [];
+    for (const item of raw.attachments.slice(0, 3)) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      if (
+        typeof obj.assetId === 'string' &&
+        typeof obj.url === 'string' &&
+        isSafeChatAttachmentUrl(obj.url) &&
+        typeof obj.storageKey === 'string'
+      ) {
+        cleanAttachments.push({
+          assetId: obj.assetId,
+          url: obj.url.trim(),
+          storageKey: obj.storageKey,
+          width: typeof obj.width === 'number' ? obj.width : null,
+          height: typeof obj.height === 'number' ? obj.height : null,
+        });
+      }
+    }
+    if (cleanAttachments.length > 0) {
+      out.attachments = cleanAttachments;
+    }
+  }
 
   return Object.keys(out).length > 0 ? out : null;
 }
@@ -200,6 +253,7 @@ export interface DraftListingChatContextDto {
   sellerFullName: string;
   sellerUsername: string;
   sellerDateOfBirth: string;
+  sellerIsEduVerified: boolean;
 }
 
 export type ResolveListingChatTargetResult =
@@ -247,6 +301,7 @@ export async function resolveConversationOrDraftListingForBuyer(
         sellerFullName: users.fullName,
         sellerUsername: users.username,
         sellerDateOfBirth: users.dateOfBirth,
+        sellerIsEduVerified: users.isEduVerified,
         sellerBanned: users.isBanned,
         sellerDeletedAt: users.deletedAt,
       })
@@ -343,6 +398,7 @@ export async function resolveConversationOrDraftListingForBuyer(
       sellerFullName: found.sellerFullName,
       sellerUsername: found.sellerUsername,
       sellerDateOfBirth: found.sellerDateOfBirth,
+      sellerIsEduVerified: found.sellerIsEduVerified,
     },
   });
 }
@@ -464,19 +520,42 @@ export async function getOrCreateConversationForBuyer(
   return actionOk({ conversationId: upserted[0]!.id });
 }
 
-export const sendMessageSchema = z.object({
-  conversationId: z.string().uuid('Mã hội thoại không hợp lệ'),
-  content: z
-    .string()
-    .trim()
-    .min(1, 'Tin nhắn không được để trống')
-    .max(1000, 'Tin nhắn tối đa 1000 ký tự'),
-  messageType: z
-    .enum(['TEXT', 'PRICE_OFFER', 'MEETUP_PROPOSAL'])
-    .default('TEXT'),
-  offeredPriceVnd: z.number().int().min(0).max(50_000_000).optional(),
-  idempotencyKey: optionalIdempotencyKeySchema,
+export const chatAttachmentInputSchema = z.object({
+  assetId: z.string().uuid().optional(),
+  fileId: z.string().trim().min(1).max(255).optional(),
+  storageKey: z.string().trim().min(1).max(255).optional(),
+  url: z.string().trim().max(2048).optional(),
+  width: z.number().int().positive().max(10000).nullable().optional(),
+  height: z.number().int().positive().max(10000).nullable().optional(),
 });
+
+export const sendMessageSchema = z
+  .object({
+    conversationId: z.string().uuid('Mã hội thoại không hợp lệ'),
+    content: z
+      .string()
+      .trim()
+      .max(1000, 'Tin nhắn tối đa 1000 ký tự')
+      .optional()
+      .default(''),
+    messageType: z
+      .enum(['TEXT', 'IMAGE', 'PRICE_OFFER', 'MEETUP_PROPOSAL'])
+      .default('TEXT'),
+    offeredPriceVnd: z.number().int().min(0).max(50_000_000).optional(),
+    attachments: z
+      .array(chatAttachmentInputSchema)
+      .max(3, 'Mỗi tin nhắn đính kèm tối đa 3 ảnh')
+      .optional()
+      .default([]),
+    idempotencyKey: optionalIdempotencyKeySchema,
+  })
+  .refine(
+    (val) => val.content.length > 0 || val.attachments.length > 0,
+    {
+      message: 'Tin nhắn hoặc ảnh đính kèm không được để trống',
+      path: ['content'],
+    }
+  );
 
 export type SendChatMessageInput = z.input<typeof sendMessageSchema>;
 
@@ -577,15 +656,23 @@ export async function sendChatMessageForUser(
     )
     .limit(1);
 
-  const safety = inspectChatMessageSafety(parsed.data.content, {
-    enforcePinLeakGuard: activeAppts.length > 0,
-  });
+  const hasAttachments = parsed.data.attachments.length > 0;
+  const effectiveContent =
+    parsed.data.content.length > 0
+      ? parsed.data.content
+      : '[Ảnh hiện trạng thực tế]';
 
-  if (!safety.safe) {
-    return actionErr('VALIDATION_ERROR', safety.reason);
+  if (parsed.data.content.length > 0) {
+    const safety = inspectChatMessageSafety(parsed.data.content, {
+      enforcePinLeakGuard: activeAppts.length > 0,
+    });
+
+    if (!safety.safe) {
+      return actionErr('VALIDATION_ERROR', safety.reason);
+    }
   }
 
-  const preview = parsed.data.content.trim().slice(0, 140);
+  const preview = effectiveContent.trim().slice(0, 140);
   const senderIsBuyer = senderId === conv.buyerId;
   const recipientId = senderIsBuyer ? conv.sellerId : conv.buyerId;
 
@@ -598,17 +685,70 @@ export async function sendChatMessageForUser(
       now,
     },
     async (tx) => {
+      const msgId = crypto.randomUUID();
+      let verifiedAttachments: PublicChatMessageAttachment[] = [];
+
+      if (hasAttachments) {
+        const refs: MediaAssetReference[] = [];
+        for (const att of parsed.data.attachments) {
+          const norm = normalizeMediaReference(att);
+          if (!norm) {
+            return actionErr(
+              'FORBIDDEN',
+              'Ảnh đính kèm trong chat thiếu mã định danh hợp lệ.'
+            );
+          }
+          refs.push(norm);
+        }
+
+        const attachRes = await verifyAndAttachMediaAssetsInTx(tx, {
+          actorUserId: senderId,
+          entityType: 'CHAT_MESSAGE',
+          entityId: msgId,
+          refs,
+        });
+        if (!attachRes.ok) {
+          return attachRes;
+        }
+
+        verifiedAttachments = attachRes.data.assets.map((asset, idx) => {
+          const reqAtt = parsed.data.attachments[idx];
+          const resolvedUrl =
+            asset.publicUrl && isSafeChatAttachmentUrl(asset.publicUrl)
+              ? asset.publicUrl
+              : reqAtt?.url && isSafeChatAttachmentUrl(reqAtt.url)
+                ? reqAtt.url
+                : `https://ik.imagekit.io/campass/${asset.storageKey}`;
+          return {
+            assetId: asset.id,
+            url: resolvedUrl,
+            storageKey: asset.storageKey,
+            width: asset.width ?? reqAtt?.width ?? null,
+            height: asset.height ?? reqAtt?.height ?? null,
+          };
+        });
+      }
+
+      const effectiveMessageType =
+        verifiedAttachments.length > 0 ? 'IMAGE' : parsed.data.messageType;
+
+      const rawMetadata: Record<string, unknown> = {};
+      if (parsed.data.offeredPriceVnd !== undefined) {
+        rawMetadata.offeredPriceVnd = parsed.data.offeredPriceVnd;
+      }
+      if (verifiedAttachments.length > 0) {
+        rawMetadata.attachments = verifiedAttachments;
+      }
+
       const inserted = await tx
         .insert(messages)
         .values({
+          id: msgId,
           conversationId: conv.id,
           senderId,
-          messageType: parsed.data.messageType,
-          content: parsed.data.content,
-          metadata:
-            parsed.data.offeredPriceVnd !== undefined
-              ? { offeredPriceVnd: parsed.data.offeredPriceVnd }
-              : null,
+          messageType: effectiveMessageType,
+          content: effectiveContent,
+          metadata: Object.keys(rawMetadata).length > 0 ? rawMetadata : null,
           createdAt: now,
         })
         .returning();
@@ -641,11 +781,28 @@ export async function sendChatMessageForUser(
         },
       });
 
+      const sanitizedMeta = sanitizePublicMessageMetadata(createdMsg.metadata);
+      await emitRealtimePgNotify(tx, {
+        type: 'CHAT_MESSAGE_CREATED',
+        targetUserIds: [conv.buyerId, conv.sellerId],
+        conversationId: conv.id,
+        message: {
+          id: createdMsg.id,
+          senderId: createdMsg.senderId,
+          messageType: createdMsg.messageType,
+          content: createdMsg.content,
+          metadata: sanitizedMeta
+            ? (sanitizedMeta as unknown as Record<string, unknown>)
+            : null,
+          createdAt: createdMsg.createdAt.toISOString(),
+        },
+      });
+
       return actionOk({
         id: createdMsg.id,
         content: createdMsg.content,
         messageType: createdMsg.messageType,
-        metadata: sanitizePublicMessageMetadata(createdMsg.metadata),
+        metadata: sanitizedMeta,
         createdAt: createdMsg.createdAt.toISOString(),
       });
     }
@@ -1528,6 +1685,7 @@ export async function loadMessagesWorkspaceForUser(
           username: users.username,
           dateOfBirth: users.dateOfBirth,
           phoneEncrypted: users.phoneEncrypted,
+          isEduVerified: users.isEduVerified,
         })
         .from(users)
         .where(eq(users.id, counterpartyId))
@@ -1589,6 +1747,7 @@ export async function loadMessagesWorkspaceForUser(
         ? {
             fullName: cp.fullName,
             username: cp.username,
+            isEduVerified: cp.isEduVerified,
             isMinor1617: evaluateDynamicAgeTier(cp.dateOfBirth) === 'MINOR_16_17',
             hasPhone: Boolean(
               cp.phoneEncrypted && cp.phoneEncrypted.trim().length > 0

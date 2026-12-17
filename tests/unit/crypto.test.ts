@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  buildAppointmentHandoverPinAad,
+  buildUserBankAccountAad,
+  buildUserPhoneAad,
+  decryptAppointmentPin,
   decryptSensitiveText,
+  decryptUserBankAccount,
+  decryptUserPhone,
   encryptSensitiveText,
   hmacSha256Hex,
   maskVietnamPhone,
@@ -10,6 +16,7 @@ import {
   verifyEncryptedPin,
   verifyHmacSha256,
 } from '@/lib/crypto';
+import { toRateLimitIpBucket } from '@/lib/client-ip';
 import { resetEnvCacheForTesting } from '@/lib/env';
 
 const KEY_V1 = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -133,5 +140,57 @@ describe('src/lib/crypto.ts — AES-256-GCM v1/v2, HMAC-SHA256 & timingSafeEqual
     expect(normalizeVietnamPhone('035-123-4567')).toBe('0351234567');
     expect(maskVietnamPhone('0987654321')).toBe('098***4321');
     expect(() => normalizeVietnamPhone('0123456789')).toThrow();
+  });
+
+  it('decrypts domain-bound AAD payloads via decryptUserPhone / decryptUserBankAccount / decryptAppointmentPin and blocks cross-user swap', () => {
+    const userA = '11111111-1111-4111-8111-111111111111';
+    const userB = '22222222-2222-4222-8222-222222222222';
+    const apptId = '33333333-3333-4333-8333-333333333333';
+
+    const phoneCipher = encryptSensitiveText('0987654321', {
+      keys: { v1Hex: KEY_V1 },
+      aad: buildUserPhoneAad(userA),
+    });
+    expect(decryptUserPhone(userA, phoneCipher, { keys: { v1Hex: KEY_V1 } })).toBe(
+      '0987654321'
+    );
+    expect(() =>
+      decryptUserPhone(userB, phoneCipher, {
+        keys: { v1Hex: KEY_V1 },
+        allowLegacyUnboundV1: false,
+      })
+    ).toThrow();
+
+    const bankCipher = encryptSensitiveText('19036888999012', {
+      keys: { v1Hex: KEY_V1 },
+      aad: buildUserBankAccountAad(userA),
+    });
+    expect(
+      decryptUserBankAccount(userA, bankCipher, { keys: { v1Hex: KEY_V1 } })
+    ).toBe('19036888999012');
+
+    const pinCipher = encryptSensitiveText('846205', {
+      keys: { v1Hex: KEY_V1 },
+      aad: buildAppointmentHandoverPinAad(apptId),
+    });
+    expect(
+      decryptAppointmentPin(apptId, pinCipher, { keys: { v1Hex: KEY_V1 } })
+    ).toBe('846205');
+  });
+
+  it('buckets IPv6 addresses to /64 network prefix and unwraps IPv4-mapped IPv6 to prevent 2^64 suffix rotation bypass', () => {
+    expect(
+      toRateLimitIpBucket('2405:4802:001d:004a:1111:2222:3333:4444')
+    ).toBe('2405:4802:1d:4a::/64');
+    expect(toRateLimitIpBucket('2405:4802:1d:4a:aaaa:bbbb:cccc:dddd')).toBe(
+      '2405:4802:1d:4a::/64'
+    );
+    expect(toRateLimitIpBucket('2405:4802:1d:0::9999')).toBe(
+      '2405:4802:1d:0::/64'
+    );
+    expect(toRateLimitIpBucket('::ffff:203.0.113.10')).toBe('203.0.113.10');
+    expect(toRateLimitIpBucket('203.0.113.10')).toBe('203.0.113.10');
+    expect(toRateLimitIpBucket('::1')).toBe('::1');
+    expect(toRateLimitIpBucket('unknown')).toBe('unknown');
   });
 });

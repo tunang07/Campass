@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { resolveClientIp } from '@/lib/client-ip';
+import { resolveClientIp, toRateLimitIpBucket } from '@/lib/client-ip';
 import { getOptionalUser } from '@/lib/dal/auth';
 import { recordListingViewIfEligible } from '@/modules/catalog';
 
@@ -42,6 +42,7 @@ export async function POST(
 
   const { listingId } = await context.params;
   const { ip } = resolveClientIp(request.headers);
+  const ipBucket = toRateLimitIpBucket(ip);
 
   let viewerUserId: string | null = null;
   try {
@@ -54,7 +55,7 @@ export async function POST(
   await recordListingViewIfEligible({
     listingId,
     viewerUserId,
-    clientIp: ip,
+    clientIp: ipBucket,
   });
 
   return new NextResponse(null, { status: 204, headers: NO_STORE_HEADERS });

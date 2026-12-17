@@ -13,7 +13,10 @@ import {
   users,
 } from '@/db/schema';
 import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/lib/outbox';
-import { parseMannerTempCelsius } from '@/modules/trust/manner-temp';
+import {
+  detectSybilRingInDb,
+  parseMannerTempCelsius,
+} from '@/modules/trust/manner-temp';
 import { searchListings } from '@/modules/search';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
@@ -123,13 +126,28 @@ export async function submitAppointmentReviewForUser(
       })
       .returning({ id: reviews.id });
 
-    await tx
-      .update(users)
-      .set({
-        trustScore: sql`GREATEST(0, ${users.trustScore} + ${trustDelta})`,
-        updatedAt: now,
-      })
-      .where(eq(users.id, revieweeId));
+    let effectiveTrustDelta = trustDelta;
+    if (trustDelta > 0) {
+      const sybilCheck = await detectSybilRingInDb(tx, {
+        userU: reviewerId,
+        userV: revieweeId,
+        excludeAppointmentId: appt.id,
+        now,
+      });
+      if (sybilCheck.isSybilRing) {
+        effectiveTrustDelta = 0;
+      }
+    }
+
+    if (effectiveTrustDelta !== 0) {
+      await tx
+        .update(users)
+        .set({
+          trustScore: sql`GREATEST(0, ${users.trustScore} + ${effectiveTrustDelta})`,
+          updatedAt: now,
+        })
+        .where(eq(users.id, revieweeId));
+    }
 
     const counterpartyReviews = await tx
       .select({ id: reviews.id })

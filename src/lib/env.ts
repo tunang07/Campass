@@ -52,9 +52,9 @@ const serverEnvSchema = z
     NEXT_PUBLIC_SUPABASE_ANON_KEY: z.string().min(10),
     SUPABASE_SERVICE_ROLE_KEY: z.string().optional().default(''),
 
-    // 3. Media Storage (ImageKit CDN hoặc Oracle Cloud Object Storage S3 + Cloudflare CDN)
+    // 3. Media Storage (ImageKit CDN, Oracle Cloud Object Storage S3 20GB, Cloudflare R2 10GB, hoặc Dual-S3 Router)
     MEDIA_STORAGE_PROVIDER: z
-      .enum(['imagekit', 'oci_s3'])
+      .enum(['imagekit', 'oci_s3', 'cf_r2', 'dual_s3'])
       .optional()
       .default('imagekit'),
     NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT: z
@@ -70,6 +70,11 @@ const serverEnvSchema = z
     OCI_S3_ACCESS_KEY_ID: z.string().optional().default(''),
     OCI_S3_SECRET_ACCESS_KEY: z.string().optional().default(''),
     NEXT_PUBLIC_OCI_MEDIA_CDN_URL: optionalUrlSchema('NEXT_PUBLIC_OCI_MEDIA_CDN_URL'),
+    R2_S3_ENDPOINT: optionalUrlSchema('R2_S3_ENDPOINT'),
+    R2_S3_BUCKET: z.string().optional().default(''),
+    R2_S3_ACCESS_KEY_ID: z.string().optional().default(''),
+    R2_S3_SECRET_ACCESS_KEY: z.string().optional().default(''),
+    NEXT_PUBLIC_R2_MEDIA_CDN_URL: optionalUrlSchema('NEXT_PUBLIC_R2_MEDIA_CDN_URL'),
 
     // 4. Transactional Email (Brevo / Resend / Oracle Cloud Email Delivery SMTP 3.000/tháng)
     EMAIL_MODE: z
@@ -120,6 +125,9 @@ const serverEnvSchema = z
     TELEGRAM_BOT_TOKEN: z.string().optional().default(''),
     TELEGRAM_WEBHOOK_SECRET: z.string().optional().default(''),
     NEXT_PUBLIC_TELEGRAM_BOT_USERNAME: z.string().optional().default(''),
+
+    // 10. Valkey 8 Distributed Cache / Rate Limit / Circuit Breaker (Optional on Oracle ARM)
+    VALKEY_URL: z.string().optional().default(''),
   })
   .superRefine((data, ctx) => {
     if (data.EMAIL_MODE === 'brevo_live' && data.BREVO_API_KEY.trim().length === 0) {
@@ -159,15 +167,39 @@ const serverEnvSchema = z
         });
       }
     }
-    if (data.MEDIA_STORAGE_PROVIDER === 'oci_s3') {
+    if (
+      data.MEDIA_STORAGE_PROVIDER === 'oci_s3' ||
+      data.MEDIA_STORAGE_PROVIDER === 'dual_s3'
+    ) {
       const requiredOciFields: Array<[keyof typeof data, string]> = [
-        ['OCI_S3_ENDPOINT', 'OCI_S3_ENDPOINT bắt buộc khi MEDIA_STORAGE_PROVIDER=oci_s3'],
-        ['OCI_S3_BUCKET', 'OCI_S3_BUCKET bắt buộc khi MEDIA_STORAGE_PROVIDER=oci_s3'],
-        ['OCI_S3_ACCESS_KEY_ID', 'OCI_S3_ACCESS_KEY_ID bắt buộc khi MEDIA_STORAGE_PROVIDER=oci_s3'],
-        ['OCI_S3_SECRET_ACCESS_KEY', 'OCI_S3_SECRET_ACCESS_KEY bắt buộc khi MEDIA_STORAGE_PROVIDER=oci_s3'],
-        ['NEXT_PUBLIC_OCI_MEDIA_CDN_URL', 'NEXT_PUBLIC_OCI_MEDIA_CDN_URL bắt buộc khi MEDIA_STORAGE_PROVIDER=oci_s3'],
+        ['OCI_S3_ENDPOINT', 'OCI_S3_ENDPOINT bắt buộc khi MEDIA_STORAGE_PROVIDER dùng oci_s3'],
+        ['OCI_S3_BUCKET', 'OCI_S3_BUCKET bắt buộc khi MEDIA_STORAGE_PROVIDER dùng oci_s3'],
+        ['OCI_S3_ACCESS_KEY_ID', 'OCI_S3_ACCESS_KEY_ID bắt buộc khi MEDIA_STORAGE_PROVIDER dùng oci_s3'],
+        ['OCI_S3_SECRET_ACCESS_KEY', 'OCI_S3_SECRET_ACCESS_KEY bắt buộc khi MEDIA_STORAGE_PROVIDER dùng oci_s3'],
+        ['NEXT_PUBLIC_OCI_MEDIA_CDN_URL', 'NEXT_PUBLIC_OCI_MEDIA_CDN_URL bắt buộc khi MEDIA_STORAGE_PROVIDER dùng oci_s3'],
       ];
       for (const [key, message] of requiredOciFields) {
+        if (String(data[key] ?? '').trim().length === 0) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [key],
+            message,
+          });
+        }
+      }
+    }
+    if (
+      data.MEDIA_STORAGE_PROVIDER === 'cf_r2' ||
+      data.MEDIA_STORAGE_PROVIDER === 'dual_s3'
+    ) {
+      const requiredR2Fields: Array<[keyof typeof data, string]> = [
+        ['R2_S3_ENDPOINT', 'R2_S3_ENDPOINT bắt buộc khi MEDIA_STORAGE_PROVIDER dùng cf_r2'],
+        ['R2_S3_BUCKET', 'R2_S3_BUCKET bắt buộc khi MEDIA_STORAGE_PROVIDER dùng cf_r2'],
+        ['R2_S3_ACCESS_KEY_ID', 'R2_S3_ACCESS_KEY_ID bắt buộc khi MEDIA_STORAGE_PROVIDER dùng cf_r2'],
+        ['R2_S3_SECRET_ACCESS_KEY', 'R2_S3_SECRET_ACCESS_KEY bắt buộc khi MEDIA_STORAGE_PROVIDER dùng cf_r2'],
+        ['NEXT_PUBLIC_R2_MEDIA_CDN_URL', 'NEXT_PUBLIC_R2_MEDIA_CDN_URL bắt buộc khi MEDIA_STORAGE_PROVIDER dùng cf_r2'],
+      ];
+      for (const [key, message] of requiredR2Fields) {
         if (String(data[key] ?? '').trim().length === 0) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
@@ -230,6 +262,11 @@ function buildRawEnv(
     OCI_S3_ACCESS_KEY_ID: source.OCI_S3_ACCESS_KEY_ID,
     OCI_S3_SECRET_ACCESS_KEY: source.OCI_S3_SECRET_ACCESS_KEY,
     NEXT_PUBLIC_OCI_MEDIA_CDN_URL: source.NEXT_PUBLIC_OCI_MEDIA_CDN_URL,
+    R2_S3_ENDPOINT: source.R2_S3_ENDPOINT,
+    R2_S3_BUCKET: source.R2_S3_BUCKET,
+    R2_S3_ACCESS_KEY_ID: source.R2_S3_ACCESS_KEY_ID,
+    R2_S3_SECRET_ACCESS_KEY: source.R2_S3_SECRET_ACCESS_KEY,
+    NEXT_PUBLIC_R2_MEDIA_CDN_URL: source.NEXT_PUBLIC_R2_MEDIA_CDN_URL,
     EMAIL_MODE: source.EMAIL_MODE ?? (isNonProd ? 'console' : undefined),
     ENABLE_EDU_OTP_UI: source.ENABLE_EDU_OTP_UI,
     BREVO_API_KEY: source.BREVO_API_KEY,
@@ -255,6 +292,7 @@ function buildRawEnv(
     TELEGRAM_BOT_TOKEN: source.TELEGRAM_BOT_TOKEN,
     TELEGRAM_WEBHOOK_SECRET: source.TELEGRAM_WEBHOOK_SECRET,
     NEXT_PUBLIC_TELEGRAM_BOT_USERNAME: source.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME,
+    VALKEY_URL: source.VALKEY_URL,
   };
 }
 

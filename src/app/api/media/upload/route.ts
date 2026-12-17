@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { metric } from '@/lib/telemetry';
-import { extractClientIp } from '@/lib/client-ip';
+import { extractClientIp, toRateLimitIpBucket } from '@/lib/client-ip';
 import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
 import { getEnv } from '@/lib/env';
 import { consumeRateLimit } from '@/lib/rate-limit';
@@ -205,10 +205,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       );
     }
 
+    const ipBucket = toRateLimitIpBucket(clientIp);
     const ipRateLimitKey =
-      clientIp === 'unknown'
+      ipBucket === 'unknown'
         ? 'upload:ip:unknown_fallback'
-        : `media_upload_ip:${clientIp}`;
+        : `media_upload_ip:${ipBucket}`;
     const ipRl = await consumeRateLimit({
       key: ipRateLimitKey,
       limit: 120,

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { resolveClientIp } from '@/lib/client-ip';
+import { resolveClientIp, toRateLimitIpBucket } from '@/lib/client-ip';
 import { getCampusClusterBySlug } from '@/lib/constants/clusters';
 import { getCachedQuickSearchSuggestions } from '@/lib/dal/cached-storefront';
 import { captureServerException, metric } from '@/lib/telemetry';
@@ -56,10 +56,11 @@ function consumeQuickSearchRamRateLimit(
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
   const { ip } = resolveClientIp(request.headers);
+  const ipBucket = toRateLimitIpBucket(ip);
   const rateLimitKey =
-    ip === 'unknown'
+    ipBucket === 'unknown'
       ? 'search:quick:ip:unknown_fallback'
-      : `search:quick:ip:${ip}`;
+      : `search:quick:ip:${ipBucket}`;
 
   const rl = consumeQuickSearchRamRateLimit(rateLimitKey, Date.now());
   if (!rl.allowed) {

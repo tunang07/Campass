@@ -34,6 +34,7 @@ import {
   invalidateListingCaches,
   updateStorefrontCacheTags,
 } from '@/lib/cache';
+import { emitRealtimePgNotify } from '@/lib/realtime/pg-notify';
 import {
   HANOI_DISTRICTS,
   HANOI_DISTRICT_LABELS,
@@ -47,6 +48,16 @@ import { moderateListingContent } from '@/lib/moderation';
 import { buildNormalizedListingSearchText } from '@/lib/search/normalize-vi';
 import { recordTelemetryEvent } from '@/lib/telemetry';
 import { slugifyVietnamese } from '@/lib/utils';
+import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/lib/outbox';
+import {
+  imageItemSchema,
+  isAllowedListingImageUrl,
+} from '@/modules/catalog';
+import {
+  normalizeMediaReference,
+  verifyAndAttachMediaAssetsInTx,
+  type MediaAssetReference,
+} from '@/modules/media';
 import { searchListings, type ListingCardDto } from '@/modules/search';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
@@ -377,6 +388,7 @@ export const quickBundleDraftItemSchema = z.object({
     .default('GOOD'),
   categorySlug: z.string().trim().optional(),
   shortDescription: z.string().trim().max(240).optional().default(''),
+  images: z.array(imageItemSchema).max(3).optional().default([]),
 });
 
 export const createQuickBundleWithItemsSchema = z.object({
@@ -394,6 +406,7 @@ export const createQuickBundleWithItemsSchema = z.object({
   landmarkId: z.number().int().positive(),
   moveOutDeadlineIso: z.string().min(10),
   bundleDiscountNote: z.string().trim().max(140).optional().default(''),
+  roomScanCoverImage: imageItemSchema.optional(),
   items: z
     .array(quickBundleDraftItemSchema)
     .min(2, 'Combo Chuyển Trọ cần ít nhất 2 món đồ')
@@ -482,6 +495,7 @@ export async function createQuickBundleWithItemsForUser(
   }
 
   const preparedItems: Array<{
+    id: string;
     title: string;
     slug: string;
     description: string;
@@ -491,6 +505,7 @@ export async function createQuickBundleWithItemsForUser(
     isGiveaway: boolean;
     condition: 'LIKE_NEW' | 'GOOD' | 'FAIR' | 'WELL_USED';
     status: 'ACTIVE' | 'PENDING_REVIEW';
+    requestedImages: Array<z.output<typeof imageItemSchema>>;
   }> = [];
 
   for (let idx = 0; idx < input.items.length; idx += 1) {
@@ -546,6 +561,7 @@ export async function createQuickBundleWithItemsForUser(
     );
 
     preparedItems.push({
+      id: crypto.randomUUID(),
       title: draft.title,
       slug: itemSlug,
       description: itemDesc,
@@ -562,6 +578,8 @@ export async function createQuickBundleWithItemsForUser(
       isGiveaway: effectiveGiveaway,
       condition: draft.condition,
       status: itemStatus,
+      requestedImages:
+        draft.images && draft.images.length > 0 ? draft.images : [],
     });
   }
 
@@ -609,8 +627,96 @@ export async function createQuickBundleWithItemsForUser(
 
       const bundleRow = insertedBundle[0]!;
 
+      let verifiedRoomCoverImage: ListingImageItem | null = null;
+      if (input.roomScanCoverImage) {
+        const coverNorm = normalizeMediaReference(input.roomScanCoverImage);
+        if (!coverNorm) {
+          return actionErr(
+            'FORBIDDEN',
+            'Ảnh chụp tổng quan phòng thiếu mã định danh hợp lệ.'
+          );
+        }
+        const coverAttachRes = await verifyAndAttachMediaAssetsInTx(tx, {
+          actorUserId: seller.id,
+          entityType: 'BUNDLE',
+          entityId: bundleRow.id,
+          refs: [coverNorm],
+        });
+        if (!coverAttachRes.ok) {
+          return coverAttachRes;
+        }
+        const coverAsset = coverAttachRes.data.assets[0]!;
+        const resolvedCoverUrl =
+          coverAsset.publicUrl && isAllowedListingImageUrl(coverAsset.publicUrl)
+            ? coverAsset.publicUrl
+            : input.roomScanCoverImage.url &&
+                isAllowedListingImageUrl(input.roomScanCoverImage.url)
+              ? input.roomScanCoverImage.url
+              : `https://ik.imagekit.io/campass/${coverAsset.storageKey}`;
+        verifiedRoomCoverImage = {
+          url: resolvedCoverUrl,
+          fileId: coverAsset.id,
+          assetId: coverAsset.id,
+          storageKey: coverAsset.storageKey,
+          width: coverAsset.width ?? input.roomScanCoverImage.width ?? 1200,
+          height: coverAsset.height ?? input.roomScanCoverImage.height ?? 900,
+        };
+      }
+
+      const resolvedImagesByItemId = new Map<string, ListingImageItem[]>();
+      for (const it of preparedItems) {
+        if (it.requestedImages.length === 0) {
+          resolvedImagesByItemId.set(
+            it.id,
+            verifiedRoomCoverImage ? [verifiedRoomCoverImage] : []
+          );
+          continue;
+        }
+        const refs: MediaAssetReference[] = [];
+        for (const reqImg of it.requestedImages) {
+          const norm = normalizeMediaReference(reqImg);
+          if (!norm) {
+            return actionErr(
+              'FORBIDDEN',
+              `Ảnh đính kèm của món "${it.title}" thiếu mã định danh hợp lệ.`
+            );
+          }
+          refs.push(norm);
+        }
+        const attachRes = await verifyAndAttachMediaAssetsInTx(tx, {
+          actorUserId: seller.id,
+          entityType: 'LISTING',
+          entityId: it.id,
+          refs,
+        });
+        if (!attachRes.ok) {
+          return attachRes;
+        }
+        const verifiedImgs: ListingImageItem[] = attachRes.data.assets.map(
+          (asset, idx) => {
+            const requested = it.requestedImages[idx];
+            const resolvedUrl =
+              asset.publicUrl && isAllowedListingImageUrl(asset.publicUrl)
+                ? asset.publicUrl
+                : requested?.url && isAllowedListingImageUrl(requested.url)
+                  ? requested.url
+                  : `https://ik.imagekit.io/campass/${asset.storageKey}`;
+            return {
+              url: resolvedUrl,
+              fileId: asset.id,
+              assetId: asset.id,
+              storageKey: asset.storageKey,
+              width: asset.width ?? requested?.width ?? 1200,
+              height: asset.height ?? requested?.height ?? 900,
+            };
+          }
+        );
+        resolvedImagesByItemId.set(it.id, verifiedImgs);
+      }
+
       await tx.insert(listings).values(
         preparedItems.map((it) => ({
+          id: it.id,
           sellerId: seller.id,
           categoryId: it.categoryId,
           bundleId: bundleRow.id,
@@ -625,10 +731,30 @@ export async function createQuickBundleWithItemsForUser(
           hanoiDistrict: input.hanoiDistrict,
           landmarkId: landmark.id,
           meetupNote: input.bundleDiscountNote || null,
-          images: [],
+          images: resolvedImagesByItemId.get(it.id) ?? [],
           status: it.status,
         }))
       );
+
+      for (const it of preparedItems) {
+        if (it.status === 'ACTIVE') {
+          await enqueueOutboxEvent(tx, {
+            topic: OUTBOX_TOPICS.LISTING_PUBLISHED_MATCH_WISHLIST,
+            aggregateId: it.id,
+            idempotencyKey: `listing-published-wishlist:${it.id}`,
+            payload: {
+              listingId: it.id,
+              slug: it.slug,
+              sellerId: seller.id,
+              title: it.title,
+              searchText: it.searchText,
+              priceVnd: it.priceVnd,
+              isGiveaway: it.isGiveaway,
+              hanoiDistrict: input.hanoiDistrict,
+            },
+          });
+        }
+      }
 
       return actionOk({
         bundleId: bundleRow.id,
@@ -836,6 +962,14 @@ export async function toggleBundleItemPassedForSeller(
         .set({ updatedAt: now })
         .where(eq(listingBundles.id, bundle.id));
 
+      await emitRealtimePgNotify(tx, {
+        type: 'BUNDLE_ITEM_TOGGLED',
+        broadcastRoom: `bundle:${bundle.slug}`,
+        bundleSlug: bundle.slug,
+        listingId: item.id,
+        newStatus: nextStatus,
+      });
+
       return {
         ok: true,
         listingId: item.id,
@@ -850,7 +984,9 @@ export async function toggleBundleItemPassedForSeller(
     return outcome.result;
   }
 
-  invalidateListingCaches(outcome.itemSlug);
+  invalidateListingCaches(outcome.itemSlug, {
+    bundleSlug: outcome.bundleSlug,
+  });
   return actionOk(outcome);
 }
 

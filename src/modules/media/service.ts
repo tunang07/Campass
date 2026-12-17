@@ -16,7 +16,12 @@ import { generateWebpCardVariantIfBeneficial } from '@/modules/media/webp-thumbn
 import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/lib/outbox';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
-export type MediaEntityType = 'LISTING' | 'USER_AVATAR';
+export type MediaEntityType =
+  | 'LISTING'
+  | 'BUNDLE'
+  | 'USER_AVATAR'
+  | 'CHAT_MESSAGE'
+  | 'APPOINTMENT_CHECKIN';
 
 export type MediaDbTransaction = Parameters<
   Parameters<AppDatabase['transaction']>[0]

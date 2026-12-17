@@ -42,6 +42,7 @@ export interface VerifiedSession {
   userId: string;
   email: string;
   source: AuthenticatedIdentity['source'];
+  sessionVersion?: number;
 }
 
 /**
@@ -95,6 +96,7 @@ export const verifySession = cache(async (): Promise<VerifiedSession | null> => 
     userId: identity.id,
     email: identity.email,
     source: identity.source,
+    sessionVersion: identity.sessionVersion,
   };
 });
 
@@ -119,6 +121,14 @@ async function evaluateFreshUserOutcome(
   const row = rows[0];
   if (!row) {
     return { status: 'NOT_FOUND', identity: session };
+  }
+
+  if (
+    session.source === 'native_pg' &&
+    session.sessionVersion !== undefined &&
+    row.sessionVersion !== session.sessionVersion
+  ) {
+    return { status: 'UNAUTHENTICATED' };
   }
 
   if (row.isBanned) {
@@ -165,6 +175,7 @@ async function resolveUserOutcome(
           userId: options.overrideIdentity.id,
           email: options.overrideIdentity.email,
           source: options.overrideIdentity.source,
+          sessionVersion: options.overrideIdentity.sessionVersion,
         }
       : null;
   } else {

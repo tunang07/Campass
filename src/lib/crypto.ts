@@ -73,6 +73,52 @@ export function buildAppointmentHandoverPinAad(appointmentId: string): string {
   return `campass:appointments:${appointmentId}:handover_pin`;
 }
 
+/**
+ * Giải mã SĐT người dùng gắn cứng ngữ cảnh AAD `campass:users:<userId>:phone`
+ * (hỗ trợ tương thích ngược bản mã legacy v1 chưa gắn AAD).
+ */
+export function decryptUserPhone(
+  userId: string,
+  payload: string,
+  options?: Omit<DecryptSensitiveOptions, 'aad'>
+): string {
+  return decryptSensitiveText(payload, {
+    ...options,
+    aad: buildUserPhoneAad(userId),
+    allowLegacyUnboundV1: options?.allowLegacyUnboundV1 ?? true,
+  });
+}
+
+/**
+ * Giải mã STK ngân hàng gắn cứng ngữ cảnh AAD `campass:users:<userId>:bank_account`.
+ */
+export function decryptUserBankAccount(
+  userId: string,
+  payload: string,
+  options?: Omit<DecryptSensitiveOptions, 'aad'>
+): string {
+  return decryptSensitiveText(payload, {
+    ...options,
+    aad: buildUserBankAccountAad(userId),
+    allowLegacyUnboundV1: options?.allowLegacyUnboundV1 ?? true,
+  });
+}
+
+/**
+ * Giải mã Mã PIN bàn giao 6 số gắn cứng ngữ cảnh AAD `campass:appointments:<appointmentId>:handover_pin`.
+ */
+export function decryptAppointmentPin(
+  appointmentId: string,
+  payload: string,
+  options?: Omit<DecryptSensitiveOptions, 'aad'>
+): string {
+  return decryptSensitiveText(payload, {
+    ...options,
+    aad: buildAppointmentHandoverPinAad(appointmentId),
+    allowLegacyUnboundV1: options?.allowLegacyUnboundV1 ?? true,
+  });
+}
+
 export interface EncryptSensitiveOptions {
   preferredVersion?: KeyVersion;
   keys?: { v1Hex: string; v2Hex?: string };

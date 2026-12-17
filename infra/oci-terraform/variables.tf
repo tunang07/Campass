@@ -101,8 +101,8 @@ variable "arm_assign_public_ip" {
 
 variable "enable_dedicated_db_arm_vm" {
   type        = bool
-  default     = false
-  description = "Provision a 2nd ARM A1.Flex (2 OCPU / 12 GB) in the private subnet (FAULT-DOMAIN-2) dedicated to PostgreSQL 16 (keeps total <= 4 OCPU / 24 GB Always Free)."
+  default     = true
+  description = "Provision a 2nd ARM A1.Flex (2 OCPU / 12 GB) in the private subnet (FAULT-DOMAIN-2) dedicated to PostgreSQL 16 (Model B Split-VM: 2x 2C/12G = 4 OCPU / 24 GB & 4x 50 GB = 200 GB Always Free)."
 }
 
 variable "enable_amd_monitor_vm" {

@@ -3,6 +3,7 @@ import 'server-only';
 import { sql } from 'drizzle-orm';
 import { db, extractQueryRows } from '@/db';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
+import { invalidateListingCaches } from '@/lib/cache';
 import { metric, recordTelemetryEvent } from '@/lib/telemetry';
 
 export type MaintenanceCronTask = 'expire_appointments' | 'nightly_cleanup';
@@ -61,6 +62,37 @@ export async function runDatabaseMaintenanceTask(
   const durationMs = Number((performance.now() - startedAt).toFixed(2));
   const rows = extractQueryRows<{ summary: unknown }>(raw);
   const summary = normalizeJsonbSummary(rows[0]?.summary);
+
+  if (task === 'nightly_cleanup') {
+    try {
+      const mediaGcRaw = await db.execute(
+        sql`SELECT public.campass_stage_expired_media_gc() AS media_gc`
+      );
+      const mediaGcRows = extractQueryRows<{ media_gc: unknown }>(mediaGcRaw);
+      Object.assign(summary, normalizeJsonbSummary(mediaGcRows[0]?.media_gc));
+    } catch {
+      // Tương thích ngược cho DB legacy chưa chạy 0018
+    }
+  }
+
+  // Đồng bộ tức thì Next.js 16.5 'use cache' tags khi Cron thu hồi tin quá hạn / đồ tặng 0đ / combo / cần tìm
+  if (task === 'expire_appointments') {
+    const changed =
+      Number(summary.expired_pending_count ?? 0) +
+      Number(summary.expired_unconfirmed_count ?? 0) +
+      Number(summary.restored_giveaway_listings_count ?? 0);
+    if (changed > 0) {
+      invalidateListingCaches();
+    }
+  } else if (task === 'nightly_cleanup') {
+    const closedBundles = Number(summary.closed_listing_bundles ?? 0);
+    const expiredWanted = Number(summary.expired_wanted_requests ?? 0);
+    if (closedBundles > 0 || expiredWanted > 0) {
+      invalidateListingCaches(undefined, {
+        wantedRequests: expiredWanted > 0,
+      });
+    }
+  }
 
   metric('campass.cron.maintenance.runs', 1, {
     task,

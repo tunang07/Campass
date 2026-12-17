@@ -509,6 +509,159 @@ export async function settleNoShowAppointmentStakeInTx(
 }
 
 /**
+ * Quyết toán cắt cọc CamCoin bậc thang (Zero-Sum Slashing — 0 lạm phát CamCoin) khi hủy hẹn đơn phương < 3h:
+ * - `[T-3h, T-1h)`: `slashRatio = 0.3` (cắt 30% cọc của bên hủy chuyển sang bồi thường cho đối phương, hoàn 70% còn lại).
+ * - `< T-1h`: `slashRatio = 1.0` (cắt 100% cọc của bên hủy chuyển sang bồi thường cho đối phương).
+ * - Khóa `users` theo thứ tự UUID tăng dần chống tuyệt đối Deadlock 40P01.
+ */
+export async function settleLateCancelSlashedStakeInTx(
+  rawTx: unknown,
+  params: {
+    appointmentId: string;
+    stakedCamcoinEach: number;
+    cancellerUserId: string;
+    counterpartyUserId: string;
+    slashRatio: number;
+    reasonLabel: string;
+    now?: Date;
+  }
+): Promise<{ slashedCamcoin: number; refundedToCanceller: number }> {
+  const stake = Math.trunc(params.stakedCamcoinEach);
+  if (stake <= 0 || params.slashRatio <= 0) {
+    return { slashedCamcoin: 0, refundedToCanceller: Math.max(0, stake) };
+  }
+
+  const clampedRatio = Math.min(1, Math.max(0, params.slashRatio));
+  const slashedCamcoin =
+    clampedRatio >= 1
+      ? stake
+      : Math.min(stake, Math.max(1, Math.round(stake * clampedRatio)));
+  const refundedToCanceller = stake - slashedCamcoin;
+
+  const tx = rawTx as TxLike;
+  const now = params.now ?? new Date();
+  const orderedIds = Array.from(
+    new Set([params.cancellerUserId, params.counterpartyUserId])
+  ).sort();
+
+  const lockedUsers = new Map<string, typeof users.$inferSelect>();
+  for (const uid of orderedIds) {
+    const rows = await tx
+      .select()
+      .from(users)
+      .where(eq(users.id, uid))
+      .for('update');
+    if (rows[0]) {
+      lockedUsers.set(uid, rows[0]);
+    }
+  }
+
+  for (const uid of orderedIds) {
+    const u = lockedUsers.get(uid);
+    if (!u) continue;
+
+    const isCanceller = uid === params.cancellerUserId;
+    if (isCanceller) {
+      const idemKey = `stake_slash_forfeit:${params.appointmentId}:${uid}`;
+      const already = await tx
+        .select({ id: camcoinLedgerEntries.id })
+        .from(camcoinLedgerEntries)
+        .where(eq(camcoinLedgerEntries.idempotencyKey, idemKey))
+        .limit(1);
+      if (already.length > 0) continue;
+
+      const nextStaked = Math.max(0, u.camcoinStaked - stake);
+      const nextAvailable = u.camcoinBalance + refundedToCanceller;
+
+      await tx
+        .update(users)
+        .set({
+          camcoinBalance: nextAvailable,
+          camcoinStaked: nextStaked,
+          updatedAt: now,
+        })
+        .where(eq(users.id, uid));
+
+      await tx.insert(camcoinLedgerEntries).values({
+        userId: uid,
+        counterpartyUserId: params.counterpartyUserId,
+        appointmentId: params.appointmentId,
+        actionType: 'LATE_CANCEL_SLASH_FORFEIT',
+        deltaAvailable: refundedToCanceller,
+        deltaStaked: -stake,
+        balanceAfter: nextAvailable,
+        idempotencyKey: idemKey,
+        note:
+          refundedToCanceller > 0
+            ? `Khấu trừ ${slashedCamcoin}/${stake} CamCoin cọc do hủy sát giờ (${params.reasonLabel}), hoàn lại +${refundedToCanceller} CamCoin`
+            : `Khấu trừ 100% cọc (${slashedCamcoin} CamCoin) bồi thường đối phương do hủy sát giờ < 1 tiếng (${params.reasonLabel})`,
+        createdAt: now,
+      });
+    } else {
+      const refundIdemKey = `stake_refund:${params.appointmentId}:${uid}`;
+      const compIdemKey = `stake_slash_comp:${params.appointmentId}:${uid}`;
+      const existingRows = await tx
+        .select({ idempotencyKey: camcoinLedgerEntries.idempotencyKey })
+        .from(camcoinLedgerEntries)
+        .where(
+          inArray(camcoinLedgerEntries.idempotencyKey, [
+            refundIdemKey,
+            compIdemKey,
+          ])
+        );
+      if (existingRows.length > 0) continue;
+
+      const nextStaked = Math.max(0, u.camcoinStaked - stake);
+      const balanceAfterRefund = u.camcoinBalance + stake;
+      const finalBalance = balanceAfterRefund + slashedCamcoin;
+
+      await tx
+        .update(users)
+        .set({
+          camcoinBalance: finalBalance,
+          camcoinStaked: nextStaked,
+          updatedAt: now,
+        })
+        .where(eq(users.id, uid));
+
+      await tx.insert(camcoinLedgerEntries).values([
+        {
+          userId: uid,
+          counterpartyUserId: params.cancellerUserId,
+          appointmentId: params.appointmentId,
+          actionType: 'STAKE_REFUND',
+          deltaAvailable: stake,
+          deltaStaked: -stake,
+          balanceAfter: balanceAfterRefund,
+          idempotencyKey: refundIdemKey,
+          note: `Hoàn cọc +${stake} CamCoin (đối phương đơn phương hủy sát giờ)`,
+          createdAt: now,
+        },
+        {
+          userId: uid,
+          counterpartyUserId: params.cancellerUserId,
+          appointmentId: params.appointmentId,
+          actionType: 'LATE_CANCEL_SLASH_COMPENSATION',
+          deltaAvailable: slashedCamcoin,
+          deltaStaked: 0,
+          balanceAfter: finalBalance,
+          idempotencyKey: compIdemKey,
+          note: `Bồi thường +${slashedCamcoin} CamCoin từ cọc của đối phương hủy sát giờ (${params.reasonLabel})`,
+          createdAt: now,
+        },
+      ]);
+    }
+  }
+
+  await tx
+    .update(meetupAppointments)
+    .set({ stakedCamcoinEach: 0, updatedAt: now })
+    .where(eq(meetupAppointments.id, params.appointmentId));
+
+  return { slashedCamcoin, refundedToCanceller };
+}
+
+/**
  * Kiểm tra Luật Anti-Sybil: tối đa 1 lần thưởng CamCoin / 7 ngày giữa cùng một cặp tài khoản.
  */
 export async function hasPairReceivedBonusInLast7DaysInTx(

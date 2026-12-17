@@ -66,6 +66,7 @@ export const listingStatusEnum = pgEnum('listing_status', [
 
 export const messageTypeEnum = pgEnum('message_type', [
   'TEXT',
+  'IMAGE',
   'PRICE_OFFER',
   'MEETUP_PROPOSAL',
   'SYSTEM',
@@ -170,6 +171,12 @@ export const users = pgTable(
     completedPassesCount: integer('completed_passes_count').notNull().default(0),
     camcoinBalance: integer('camcoin_balance').notNull().default(100),
     camcoinStaked: integer('camcoin_staked').notNull().default(0),
+    sessionVersion: integer('session_version').notNull().default(1),
+    emailVerifiedAt: timestamp('email_verified_at', { withTimezone: true }),
+    consentVersion: varchar('consent_version', { length: 24 })
+      .notNull()
+      .default('2026.1'),
+    privacyAcceptedAt: timestamp('privacy_accepted_at', { withTimezone: true }),
     termsAcceptedAt: timestamp('terms_accepted_at', { withTimezone: true }),
     isBanned: boolean('is_banned').notNull().default(false),
     deletedAt: timestamp('deleted_at', { withTimezone: true }),
@@ -201,6 +208,8 @@ export const categories = pgTable('categories', {
   sortOrder: integer('sort_order').notNull().default(0),
 });
 
+export type ListingLane = 'COMMUNITY_PASS' | 'NEW_DORM_ESSENTIALS';
+
 // 4. listings
 export const listings = pgTable(
   'listings',
@@ -226,6 +235,15 @@ export const listings = pgTable(
     isGiveaway: boolean('is_giveaway').notNull().default(false),
     flashDropStartsAt: timestamp('flash_drop_starts_at', { withTimezone: true }),
     isNegotiable: boolean('is_negotiable').notNull().default(true),
+    listingLane: varchar('listing_lane', { length: 32 })
+      .$type<ListingLane>()
+      .notNull()
+      .default('COMMUNITY_PASS'),
+    passGeneration: integer('pass_generation').notNull().default(1),
+    sourcePassedAppointmentId: uuid('source_passed_appointment_id').references(
+      (): AnyPgColumn => meetupAppointments.id,
+      { onDelete: 'set null' }
+    ),
     condition: listingConditionEnum('condition').notNull().default('GOOD'),
     academicMeta: jsonb('academic_meta').$type<AcademicMeta | null>(),
     universityCode: varchar('university_code', { length: 24 }),
@@ -258,6 +276,17 @@ export const listings = pgTable(
       'chk_listings_academic_term',
       sql`${table.academicTerm} IS NULL OR ${table.academicTerm} IN ('KY_1', 'KY_2', 'KY_HE', 'ON_THI')`
     ),
+    check(
+      'chk_listings_lane_valid',
+      sql`${table.listingLane} IN ('COMMUNITY_PASS', 'NEW_DORM_ESSENTIALS')`
+    ),
+    check(
+      'chk_listings_pass_generation_min',
+      sql`${table.passGeneration} >= 1`
+    ),
+    index('idx_listings_lane_status_created')
+      .on(table.listingLane, table.status, table.createdAt.desc())
+      .where(sql`${table.deletedAt} IS NULL`),
     index('idx_listings_search_trgm').using(
       'gin',
       sql`${table.searchText} gin_trgm_ops`
@@ -397,6 +426,16 @@ export const messages = pgTable(
   ]
 );
 
+export interface SpotCheckInProofMeta {
+  method: 'ONE_TAP' | 'PHOTO_ASSET' | 'LANDMARK_GEOFENCE';
+  proofAssetId?: string;
+  verifiedWithinRadius?: boolean;
+  distanceBucketMeters?: number;
+  checkedInAtIso: string;
+}
+
+export type NoShowDisputeStatus = 'NONE' | 'APPEALED' | 'UPHELD' | 'OVERTURNED';
+
 // 7. meetup_appointments
 export const meetupAppointments = pgTable(
   'meetup_appointments',
@@ -444,6 +483,33 @@ export const meetupAppointments = pgTable(
       .$type<PhoneRevealAuditEntry[]>()
       .notNull()
       .default([]),
+    rescheduleCount: integer('reschedule_count').notNull().default(0),
+    proposedRescheduleAt: timestamp('proposed_reschedule_at', {
+      withTimezone: true,
+    }),
+    rescheduleProposedBy: uuid('reschedule_proposed_by').references(
+      () => users.id
+    ),
+    buyerCheckedInAt: timestamp('buyer_checked_in_at', {
+      withTimezone: true,
+    }),
+    sellerCheckedInAt: timestamp('seller_checked_in_at', {
+      withTimezone: true,
+    }),
+    checkInProofBuyerMeta: jsonb('check_in_proof_buyer_meta').$type<
+      SpotCheckInProofMeta | null
+    >(),
+    checkInProofSellerMeta: jsonb('check_in_proof_seller_meta').$type<
+      SpotCheckInProofMeta | null
+    >(),
+    noShowDisputeStatus: varchar('no_show_dispute_status', { length: 24 })
+      .$type<NoShowDisputeStatus>()
+      .notNull()
+      .default('NONE'),
+    noShowDisputeNote: text('no_show_dispute_note'),
+    noShowDisputedAt: timestamp('no_show_disputed_at', {
+      withTimezone: true,
+    }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -460,6 +526,14 @@ export const meetupAppointments = pgTable(
     check(
       'meetup_appointments_phone_reveal_count_check',
       sql`${table.phoneRevealCount} >= 0`
+    ),
+    check(
+      'chk_meetup_reschedule_count_bounds',
+      sql`${table.rescheduleCount} >= 0 AND ${table.rescheduleCount} <= 1`
+    ),
+    check(
+      'chk_meetup_no_show_dispute_status',
+      sql`${table.noShowDisputeStatus} IN ('NONE', 'APPEALED', 'UPHELD', 'OVERTURNED')`
     ),
     uniqueIndex('uniq_active_reserved_listing')
       .on(table.listingId)
@@ -668,6 +742,8 @@ export const camcoinActionTypeEnum = pgEnum('camcoin_action_type', [
   'STAKE_LOCK',
   'STAKE_REFUND',
   'BOOST_LISTING_DEBIT',
+  'LATE_CANCEL_SLASH_FORFEIT',
+  'LATE_CANCEL_SLASH_COMPENSATION',
 ]);
 
 // 15. camcoin_ledger_entries (Append-Only — Khóa bằng Trigger prevent_camcoin_ledger_mutation)
@@ -1174,3 +1250,109 @@ export const phoneRevealAuditLogs = pgTable(
 
 export type PhoneRevealAuditLogRow = typeof phoneRevealAuditLogs.$inferSelect;
 export type NewPhoneRevealAuditLogRow = typeof phoneRevealAuditLogs.$inferInsert;
+
+// ==================== PHASE V6.0 / STAGE 4: SELF-HOSTED POSTGRESQL 16 AUTH ====================
+
+// 27. auth_accounts (Tài khoản tự chủ PostgreSQL 16 — scrypt + session_version, 0% Hard-Bounce)
+export const authAccounts = pgTable(
+  'auth_accounts',
+  {
+    id: uuid('id').primaryKey(),
+    loginEmail: text('login_email').notNull().unique(),
+    passwordHash: text('password_hash').notNull(),
+    googleSub: text('google_sub').unique(),
+    sessionVersion: integer('session_version').notNull().default(1),
+    lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check(
+      'chk_auth_accounts_session_version_positive',
+      sql`${table.sessionVersion} >= 1`
+    ),
+    index('idx_auth_accounts_email_active')
+      .on(table.loginEmail)
+      .where(sql`${table.deletedAt} IS NULL`),
+  ]
+);
+
+export type AuthAccountRow = typeof authAccounts.$inferSelect;
+export type NewAuthAccountRow = typeof authAccounts.$inferInsert;
+
+// ==================== PHASE V6.0 / STAGE 14: DYNAMIC MULTI-CITY GEOGRAPHY ====================
+
+// 28. cities
+export const cities = pgTable('cities', {
+  slug: varchar('slug', { length: 32 }).primaryKey(),
+  name: text('name').notNull(),
+  countryCode: char('country_code', { length: 2 }).notNull().default('VN'),
+  centerLat: doublePrecision('center_lat').notNull(),
+  centerLng: doublePrecision('center_lng').notNull(),
+  isActive: boolean('is_active').notNull().default(false),
+  sortOrder: integer('sort_order').notNull().default(0),
+  createdAt: timestamp('created_at', { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+// 29. city_districts
+export const cityDistricts = pgTable(
+  'city_districts',
+  {
+    code: varchar('code', { length: 48 }).primaryKey(),
+    citySlug: varchar('city_slug', { length: 32 })
+      .notNull()
+      .references(() => cities.slug, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    isCampusHub: boolean('is_campus_hub').notNull().default(false),
+    isActive: boolean('is_active').notNull().default(true),
+    sortOrder: integer('sort_order').notNull().default(0),
+  },
+  (table) => [
+    index('idx_city_districts_city_active').on(
+      table.citySlug,
+      table.isActive,
+      table.sortOrder.asc()
+    ),
+  ]
+);
+
+// 30. city_safe_spots
+export const citySafeSpots = pgTable(
+  'city_safe_spots',
+  {
+    slug: varchar('slug', { length: 80 }).primaryKey(),
+    citySlug: varchar('city_slug', { length: 32 })
+      .notNull()
+      .references(() => cities.slug, { onDelete: 'cascade' }),
+    districtCode: varchar('district_code', { length: 48 })
+      .notNull()
+      .references(() => cityDistricts.code, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    shortName: text('short_name').notNull(),
+    spotType: varchar('spot_type', { length: 32 })
+      .notNull()
+      .default('UNIVERSITY'),
+    transitLine: varchar('transit_line', { length: 32 })
+      .notNull()
+      .default('NONE'),
+    lat: doublePrecision('lat').notNull(),
+    lng: doublePrecision('lng').notNull(),
+    safeSpotHint: text('safe_spot_hint').notNull(),
+    isMinorSafeSpot: boolean('is_minor_safe_spot').notNull().default(true),
+    isActive: boolean('is_active').notNull().default(true),
+  },
+  (table) => [
+    index('idx_city_safe_spots_city_district').on(
+      table.citySlug,
+      table.districtCode,
+      table.isActive
+    ),
+  ]
+);

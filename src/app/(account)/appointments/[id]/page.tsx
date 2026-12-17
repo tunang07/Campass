@@ -227,6 +227,25 @@ export default async function AppointmentDetailPage({
                 ? detail.sellerConfirmedPassedAt.toISOString()
                 : null
             }
+            buyerCheckedInAtIso={
+              appointment.buyerCheckedInAt
+                ? appointment.buyerCheckedInAt.toISOString()
+                : null
+            }
+            sellerCheckedInAtIso={
+              appointment.sellerCheckedInAt
+                ? appointment.sellerCheckedInAt.toISOString()
+                : null
+            }
+            rescheduleCount={appointment.rescheduleCount ?? 0}
+            proposedRescheduleAtIso={
+              appointment.proposedRescheduleAt
+                ? appointment.proposedRescheduleAt.toISOString()
+                : null
+            }
+            rescheduleProposedByViewer={
+              appointment.rescheduleProposedBy === profile.id
+            }
           />
 
           {appointment.status === 'COMPLETED_PASSED' ||

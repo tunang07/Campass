@@ -24,6 +24,7 @@ import {
   users,
   type AcademicMeta,
   type ListingImageItem,
+  type ListingLane,
 } from '@/db/schema';
 import { evaluateDynamicAgeTier } from '@/lib/age-guard';
 import {
@@ -134,6 +135,8 @@ export interface CachedPublicListingDetailDto {
   isGiveaway: boolean;
   flashDropStartsAtIso: string | null;
   isNegotiable: boolean;
+  listingLane: ListingLane;
+  passGeneration: number;
   condition: 'LIKE_NEW' | 'GOOD' | 'FAIR' | 'WELL_USED';
   status: 'ACTIVE' | 'RESERVED' | 'PASSED';
   hanoiDistrict: HanoiDistrict;
@@ -479,6 +482,8 @@ export async function getCachedListingDetailBySlug(
       isGiveaway: listings.isGiveaway,
       flashDropStartsAt: listings.flashDropStartsAt,
       isNegotiable: listings.isNegotiable,
+      listingLane: listings.listingLane,
+      passGeneration: listings.passGeneration,
       condition: listings.condition,
       status: listings.status,
       hanoiDistrict: listings.hanoiDistrict,
@@ -550,6 +555,8 @@ export async function getCachedListingDetailBySlug(
       ? row.flashDropStartsAt.toISOString()
       : null,
     isNegotiable: row.isNegotiable,
+    listingLane: row.listingLane ?? 'COMMUNITY_PASS',
+    passGeneration: Number(row.passGeneration ?? 1),
     condition: row.condition,
     status: row.status,
     hanoiDistrict: row.hanoiDistrict,

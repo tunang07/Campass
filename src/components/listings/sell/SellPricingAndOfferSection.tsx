@@ -27,12 +27,18 @@ const CONDITION_CHIPS: Array<{ value: SellConditionValue; label: string }> = [
 export function SellPricingAndOfferSection({
   isMinor,
   isGiveaway,
+  isNegotiable = true,
+  listingLane = 'COMMUNITY_PASS',
+  flashDropStartsAtLocal = '',
   priceVnd,
   originalPriceVnd,
   autoAcceptFloorPriceVnd,
   condition,
   selectedCategorySlug,
   onToggleGiveaway,
+  onToggleNegotiable,
+  onListingLaneChange,
+  onFlashDropStartsAtChange,
   onPriceChange,
   onOriginalPriceChange,
   onAutoAcceptFloorChange,
@@ -40,12 +46,18 @@ export function SellPricingAndOfferSection({
 }: {
   isMinor: boolean;
   isGiveaway: boolean;
+  isNegotiable?: boolean;
+  listingLane?: 'COMMUNITY_PASS' | 'NEW_DORM_ESSENTIALS';
+  flashDropStartsAtLocal?: string;
   priceVnd: string;
   originalPriceVnd: string;
   autoAcceptFloorPriceVnd: string;
   condition: SellConditionValue;
   selectedCategorySlug?: string;
   onToggleGiveaway: () => void;
+  onToggleNegotiable?: () => void;
+  onListingLaneChange?: (lane: 'COMMUNITY_PASS' | 'NEW_DORM_ESSENTIALS') => void;
+  onFlashDropStartsAtChange?: (val: string) => void;
   onPriceChange: (val: string) => void;
   onOriginalPriceChange: (val: string) => void;
   onAutoAcceptFloorChange: (val: string) => void;
@@ -55,6 +67,43 @@ export function SellPricingAndOfferSection({
 
   return (
     <>
+      {onListingLaneChange && !isGiveaway ? (
+        <div className="space-y-1.5">
+          <Label>Phân làn hiển thị trên bảng tin</Label>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => onListingLaneChange('COMMUNITY_PASS')}
+              className={cn(
+                'rounded-xl border p-3 text-left text-xs transition-colors cursor-pointer',
+                listingLane === 'COMMUNITY_PASS'
+                  ? 'border-[#047857] bg-[#ECFDF5] text-[#065F46]'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              )}
+            >
+              <p className="font-bold">Chợ Pass Cộng Đồng P2P (Mặc định)</p>
+              <p className="mt-0.5 text-[11px] opacity-85">
+                Đồ cá nhân thanh lý, giáo trình, nội thất chuyển trọ
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() => onListingLaneChange('NEW_DORM_ESSENTIALS')}
+              className={cn(
+                'rounded-xl border p-3 text-left text-xs transition-colors cursor-pointer',
+                listingLane === 'NEW_DORM_ESSENTIALS'
+                  ? 'border-[#047857] bg-[#ECFDF5] text-[#065F46]'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              )}
+            >
+              <p className="font-bold">Tiện Ích Trọ Mới 100%</p>
+              <p className="mt-0.5 text-[11px] opacity-85">
+                Đồ mới nguyên hộp (tối đa 3 tin đang mở/tài khoản cá nhân)
+              </p>
+            </button>
+          </div>
+        </div>
+      ) : null}
       <button
         type="button"
         role="switch"
@@ -163,7 +212,19 @@ export function SellPricingAndOfferSection({
             onSelectPrice={(val) => onPriceChange(String(val))}
           />
 
-          {numericPrice >= 20_000 ? (
+          {onToggleNegotiable ? (
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isNegotiable}
+                onChange={onToggleNegotiable}
+                className="h-4 w-4 rounded border-slate-300 accent-[#047857]"
+              />
+              Cho phép người mua gửi đề nghị trả giá văn minh (-5% / -10% / -15%)
+            </label>
+          ) : null}
+
+          {numericPrice >= 20_000 && isNegotiable ? (
             <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
               <Label htmlFor="sell-secret-floor" className="text-xs">
                 Giá sàn tự chốt bí mật (tùy chọn — ẩn hoàn toàn với người mua)
@@ -187,7 +248,39 @@ export function SellPricingAndOfferSection({
                 thống tự chốt hẹn ngay (50% đến &lt; 100% giá niêm yết).
               </p>
             </div>
-          ) : null}
+          ) : onFlashDropStartsAtChange ? (
+        <div className="space-y-1.5 rounded-xl border border-emerald-200 bg-[#ECFDF5]/60 p-3">
+          <Label htmlFor="sell-flash-drop-at" className="text-xs text-emerald-950">
+            Hẹn giờ mở phiên Flash-Drop 0đ (tùy chọn — bỏ trống nếu mở nhận ngay)
+          </Label>
+          <input
+            id="sell-flash-drop-at"
+            type="datetime-local"
+            value={flashDropStartsAtLocal}
+            onChange={(e) => onFlashDropStartsAtChange(e.target.value)}
+            className="w-full rounded-lg border border-emerald-300 bg-white px-3 py-2 text-xs text-slate-900"
+          />
+          <p className="text-[11px] text-emerald-800">
+            Đúng giờ hẹn, đồng hồ đếm ngược sẽ mở khóa nút Giữ suất 15 phút (ưu tiên huy hiệu .edu.vn 15 phút đầu).
+          </p>
+        </div>
+      ) : null}
+        </div>
+      ) : onFlashDropStartsAtChange ? (
+        <div className="space-y-1.5 rounded-xl border border-emerald-200 bg-[#ECFDF5]/60 p-3">
+          <Label htmlFor="sell-flash-drop-at" className="text-xs text-emerald-950">
+            Hẹn giờ mở phiên Flash-Drop 0đ (tùy chọn — bỏ trống nếu mở nhận ngay)
+          </Label>
+          <input
+            id="sell-flash-drop-at"
+            type="datetime-local"
+            value={flashDropStartsAtLocal}
+            onChange={(e) => onFlashDropStartsAtChange(e.target.value)}
+            className="w-full rounded-lg border border-emerald-300 bg-white px-3 py-2 text-xs text-slate-900"
+          />
+          <p className="text-[11px] text-emerald-800">
+            Đúng giờ hẹn, đồng hồ đếm ngược sẽ mở khóa nút Giữ suất 15 phút (ưu tiên huy hiệu .edu.vn 15 phút đầu).
+          </p>
         </div>
       ) : null}
 

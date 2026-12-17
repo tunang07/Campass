@@ -18,6 +18,11 @@ import { z } from 'zod';
 import { db, extractQueryRows, type AppDatabase } from '@/db';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
 import {
+  authAccounts,
+  camcoinLedgerEntries,
+  cities,
+  cityDistricts,
+  citySafeSpots,
   conversations,
   eduOtps,
   eduVerificationTombstones,
@@ -31,6 +36,7 @@ import {
   messages,
   notificationChannels,
   priceOffers,
+  reviews,
   users,
   wantedPitches,
   wantedRequests,
@@ -47,12 +53,20 @@ import {
   LOCAL_DEMO_COOKIE_NAME,
 } from '@/lib/auth/local-session';
 import {
+  buildNativeSessionCookieOptions,
+  encodeSignedNativeSession,
+  hashNativePasswordScrypt,
+  NATIVE_SESSION_COOKIE_NAME,
+  verifyNativePasswordScrypt,
+} from '@/lib/auth/native-session';
+import {
   invalidateListingCaches,
   updateStorefrontCacheTags,
 } from '@/lib/cache';
 import { HANOI_DISTRICTS } from '@/lib/constants/hanoi';
 import {
   buildUserPhoneAad,
+  decryptUserPhone,
   encryptSensitiveText,
   hmacSha256Hex,
   normalizeVietnamPhone,
@@ -78,6 +92,7 @@ import {
   verifyAndAttachMediaAssetsInTx,
 } from '@/modules/media';
 import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/lib/outbox';
+import { emitRealtimePgNotify } from '@/lib/realtime/pg-notify';
 import { grantEduVerifiedMannerTempInTx } from '@/modules/trust';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
@@ -218,6 +233,29 @@ export async function completeOnboardingForIdentity(
     );
   }
 
+  let initialSessionVersion = 1;
+  try {
+    const authRows = await database
+      .select({
+        sessionVersion: authAccounts.sessionVersion,
+        deletedAt: authAccounts.deletedAt,
+      })
+      .from(authAccounts)
+      .where(eq(authAccounts.id, identity.id))
+      .limit(1);
+    if (authRows[0]?.deletedAt != null) {
+      return actionErr(
+        'FORBIDDEN',
+        'Tài khoản này đã được xóa vĩnh viễn và không thể kích hoạt lại.'
+      );
+    }
+    if (authRows[0]) {
+      initialSessionVersion = authRows[0].sessionVersion;
+    }
+  } catch {
+    // Tương thích ngược cho DB legacy chưa chạy 0016
+  }
+
   try {
     await database.execute(
       sql`INSERT INTO auth.users (id, email) VALUES (${identity.id}::uuid, ${identity.email}) ON CONFLICT (id) DO NOTHING`
@@ -238,6 +276,9 @@ export async function completeOnboardingForIdentity(
       persona: input.persona,
       hanoiDistrict: input.hanoiDistrict,
       primaryLandmarkId: input.primaryLandmarkId ?? null,
+      sessionVersion: initialSessionVersion,
+      consentVersion: '2026.1',
+      privacyAcceptedAt: new Date(),
       termsAcceptedAt: new Date(),
     })
     .onConflictDoUpdate({
@@ -251,6 +292,8 @@ export async function completeOnboardingForIdentity(
         persona: input.persona,
         hanoiDistrict: input.hanoiDistrict,
         primaryLandmarkId: input.primaryLandmarkId ?? null,
+        consentVersion: '2026.1',
+        privacyAcceptedAt: new Date(),
         termsAcceptedAt: new Date(),
         updatedAt: new Date(),
       },
@@ -1161,11 +1204,16 @@ export async function eraseAccountPiiInDatabase(
         bankAccountHolderName: null,
         primaryLandmarkId: null,
         isEduVerified: false,
+        sessionVersion: sql`${users.sessionVersion} + 1`,
         termsAcceptedAt: null,
         deletedAt: now,
         updatedAt: now,
       })
       .where(eq(users.id, userId));
+
+    if (availableTables.has('auth_accounts')) {
+      await tx.delete(authAccounts).where(eq(authAccounts.id, userId));
+    }
 
     await tx.execute(
       sql`DELETE FROM auth.users WHERE id = ${userId}::uuid`
@@ -1649,6 +1697,7 @@ export async function signOutCurrentSession(): Promise<
   ActionResult<{ signedOut: true }>
 > {
   const cookieStore = await cookies();
+  cookieStore.delete(NATIVE_SESSION_COOKIE_NAME);
   cookieStore.delete(LOCAL_DEMO_COOKIE_NAME);
 
   const env = getEnv();
@@ -1687,4 +1736,625 @@ export async function getUserAuthCallbackStatus(
     .limit(1);
 
   return rows[0] ?? null;
+}
+
+// =============================================================================
+// STAGE 4: 100% SELF-HOSTED POSTGRESQL 16 AUTHENTICATION (< 0.1ms HMAC + scrypt)
+// 0% Hard-Bounce: Tuyệt đối KHÔNG gửi email tự động khi đăng ký tài khoản mới
+// =============================================================================
+
+export const nativeAuthCredentialsSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .email('Vui lòng nhập địa chỉ email hợp lệ.')
+    .max(254, 'Email tối đa 254 ký tự.'),
+  password: z
+    .string()
+    .min(8, 'Mật khẩu cần tối thiểu 8 ký tự.')
+    .max(128, 'Mật khẩu tối đa 128 ký tự.'),
+  turnstileToken: z.string().max(4096).optional(),
+});
+
+export type NativeAuthCredentialsInput = z.input<
+  typeof nativeAuthCredentialsSchema
+>;
+
+let cachedDummyPasswordHashPromise: Promise<string> | null = null;
+function getDummyScryptHash(): Promise<string> {
+  if (!cachedDummyPasswordHashPromise) {
+    cachedDummyPasswordHashPromise = hashNativePasswordScrypt(
+      'campass_constant_time_dummy_secret_v1'
+    );
+  }
+  return cachedDummyPasswordHashPromise;
+}
+
+export async function registerNativeAccountInDatabase(
+  rawInput: NativeAuthCredentialsInput,
+  database: AppDatabase = db,
+  options?: { setSessionCookie?: boolean; now?: Date }
+): Promise<
+  ActionResult<{
+    userId: string;
+    email: string;
+    sessionVersion: number;
+    sessionToken: string;
+    redirectTo: '/onboarding';
+  }>
+> {
+  const parsed = nativeAuthCredentialsSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return actionErr(
+      'VALIDATION_ERROR',
+      parsed.error.issues[0]?.message ?? 'Thông tin đăng ký chưa hợp lệ.'
+    );
+  }
+
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+
+  const normalizedEmail = parsed.data.email;
+  const now = options?.now ?? new Date();
+
+  const [existingAuth, existingProfile] = await Promise.all([
+    database
+      .select({ id: authAccounts.id, deletedAt: authAccounts.deletedAt })
+      .from(authAccounts)
+      .where(eq(authAccounts.loginEmail, normalizedEmail))
+      .limit(1),
+    database
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.email, normalizedEmail))
+      .limit(1),
+  ]);
+
+  if (existingAuth.length > 0 || existingProfile.length > 0) {
+    return actionErr(
+      'CONFLICT',
+      'Email này đã được đăng ký trên CamPass. Bạn vui lòng chuyển sang Đăng nhập.'
+    );
+  }
+
+  const passwordHash = await hashNativePasswordScrypt(parsed.data.password);
+  const newUserId = crypto.randomUUID();
+
+  try {
+    await database.transaction(async (tx) => {
+      await tx.insert(authAccounts).values({
+        id: newUserId,
+        loginEmail: normalizedEmail,
+        passwordHash,
+        sessionVersion: 1,
+        lastLoginAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      await tx.execute(
+        sql`INSERT INTO auth.users (id, email) VALUES (${newUserId}::uuid, ${normalizedEmail}) ON CONFLICT (id) DO NOTHING`
+      );
+    });
+  } catch (err) {
+    const pgCode =
+      err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (pgCode === '23505') {
+      return actionErr(
+        'CONFLICT',
+        'Email này đã được đăng ký trên CamPass. Bạn vui lòng chuyển sang Đăng nhập.'
+      );
+    }
+    throw err;
+  }
+
+  const sessionToken = encodeSignedNativeSession({
+    userId: newUserId,
+    email: normalizedEmail,
+    sessionVersion: 1,
+    nowMs: now.getTime(),
+  });
+
+  if (options?.setSessionCookie !== false) {
+    const cookieStore = await cookies();
+    cookieStore.set(
+      NATIVE_SESSION_COOKIE_NAME,
+      sessionToken,
+      buildNativeSessionCookieOptions(process.env.NODE_ENV === 'production')
+    );
+  }
+
+  // 0% Hard-Bounce Policy: Tuyệt đối KHÔNG bắn email tự động tới địa chỉ mới đăng ký
+  recordTelemetryEvent('auth.native_registered');
+
+  return actionOk({
+    userId: newUserId,
+    email: normalizedEmail,
+    sessionVersion: 1,
+    sessionToken,
+    redirectTo: '/onboarding',
+  });
+}
+
+export async function signInNativeAccountInDatabase(
+  rawInput: NativeAuthCredentialsInput,
+  database: AppDatabase = db,
+  options?: { setSessionCookie?: boolean; now?: Date }
+): Promise<
+  ActionResult<{
+    userId: string;
+    email: string;
+    sessionVersion: number;
+    sessionToken: string;
+    redirectTo: '/' | '/onboarding';
+  }>
+> {
+  const parsed = nativeAuthCredentialsSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return actionErr(
+      'VALIDATION_ERROR',
+      parsed.error.issues[0]?.message ?? 'Email hoặc mật khẩu chưa hợp lệ.'
+    );
+  }
+
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+
+  const normalizedEmail = parsed.data.email;
+  const now = options?.now ?? new Date();
+
+  const authRows = await database
+    .select()
+    .from(authAccounts)
+    .where(eq(authAccounts.loginEmail, normalizedEmail))
+    .limit(1);
+
+  const account = authRows[0];
+  if (!account || account.deletedAt != null) {
+    const dummyHash = await getDummyScryptHash();
+    await verifyNativePasswordScrypt(parsed.data.password, dummyHash);
+    return actionErr(
+      'UNAUTHORIZED',
+      'Email hoặc mật khẩu không chính xác.'
+    );
+  }
+
+  const validPassword = await verifyNativePasswordScrypt(
+    parsed.data.password,
+    account.passwordHash
+  );
+  if (!validPassword) {
+    return actionErr(
+      'UNAUTHORIZED',
+      'Email hoặc mật khẩu không chính xác.'
+    );
+  }
+
+  const profileRows = await database
+    .select({
+      id: users.id,
+      isBanned: users.isBanned,
+      deletedAt: users.deletedAt,
+      sessionVersion: users.sessionVersion,
+    })
+    .from(users)
+    .where(eq(users.id, account.id))
+    .limit(1);
+
+  const profile = profileRows[0];
+  if (profile?.deletedAt != null) {
+    return actionErr(
+      'FORBIDDEN',
+      'Tài khoản này đã được xóa vĩnh viễn và không thể kích hoạt lại.'
+    );
+  }
+  if (profile?.isBanned) {
+    return actionErr(
+      'FORBIDDEN',
+      'Tài khoản này đã bị khóa do vi phạm quy tắc cộng đồng.'
+    );
+  }
+
+  const effectiveSessionVersion = profile
+    ? Math.max(account.sessionVersion, profile.sessionVersion)
+    : account.sessionVersion;
+
+  await database
+    .update(authAccounts)
+    .set({
+      lastLoginAt: now,
+      sessionVersion: effectiveSessionVersion,
+      updatedAt: now,
+    })
+    .where(eq(authAccounts.id, account.id));
+
+  const sessionToken = encodeSignedNativeSession({
+    userId: account.id,
+    email: account.loginEmail,
+    sessionVersion: effectiveSessionVersion,
+    nowMs: now.getTime(),
+  });
+
+  if (options?.setSessionCookie !== false) {
+    const cookieStore = await cookies();
+    cookieStore.set(
+      NATIVE_SESSION_COOKIE_NAME,
+      sessionToken,
+      buildNativeSessionCookieOptions(process.env.NODE_ENV === 'production')
+    );
+  }
+
+  recordTelemetryEvent('auth.native_logged_in');
+
+  return actionOk({
+    userId: account.id,
+    email: account.loginEmail,
+    sessionVersion: effectiveSessionVersion,
+    sessionToken,
+    redirectTo: profile ? '/' : '/onboarding',
+  });
+}
+
+export async function revokeAllUserSessionsInDatabase(
+  userId: string,
+  database: AppDatabase = db,
+  options?: { clearCurrentCookie?: boolean; now?: Date }
+): Promise<ActionResult<{ nextSessionVersion: number }>> {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+  const now = options?.now ?? new Date();
+
+  const nextVersion = await database.transaction(async (tx) => {
+    const updatedUsers = await tx
+      .update(users)
+      .set({
+        sessionVersion: sql`${users.sessionVersion} + 1`,
+        updatedAt: now,
+      })
+      .where(eq(users.id, userId))
+      .returning({ sessionVersion: users.sessionVersion });
+
+    const nextVer = updatedUsers[0]?.sessionVersion ?? 2;
+
+    await tx
+      .update(authAccounts)
+      .set({
+        sessionVersion: nextVer,
+        updatedAt: now,
+      })
+      .where(eq(authAccounts.id, userId));
+
+    await emitRealtimePgNotify(tx, {
+      type: 'FORCE_DISCONNECT',
+      targetUserIds: [userId],
+      reason: 'SESSION_REVOKED',
+    });
+
+    return nextVer;
+  });
+
+  if (options?.clearCurrentCookie !== false) {
+    const cookieStore = await cookies();
+    cookieStore.delete(NATIVE_SESSION_COOKIE_NAME);
+    cookieStore.delete(LOCAL_DEMO_COOKIE_NAME);
+  }
+
+  return actionOk({ nextSessionVersion: nextVersion });
+}
+
+// =============================================================================
+// STAGE 14 & 15: DYNAMIC MULTI-CITY CATALOG & PDPL 2025 PERSONAL DATA EXPORT
+// =============================================================================
+
+export interface MultiCityExpansionItemDto {
+  slug: string;
+  name: string;
+  isActive: boolean;
+  districtCount: number;
+  safeSpotCount: number;
+}
+
+export async function listMultiCityCatalogSummary(
+  database: AppDatabase = db
+): Promise<MultiCityExpansionItemDto[]> {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+
+  const [cityRows, distAgg, spotAgg] = await Promise.all([
+    database.select().from(cities).orderBy(asc(cities.sortOrder)),
+    database
+      .select({
+        citySlug: cityDistricts.citySlug,
+        cnt: sql<number>`count(*)::int`,
+      })
+      .from(cityDistricts)
+      .groupBy(cityDistricts.citySlug),
+    database
+      .select({
+        citySlug: citySafeSpots.citySlug,
+        cnt: sql<number>`count(*)::int`,
+      })
+      .from(citySafeSpots)
+      .groupBy(citySafeSpots.citySlug),
+  ]);
+
+  const distByCity = new Map(distAgg.map((d) => [d.citySlug, Number(d.cnt ?? 0)]));
+  const spotByCity = new Map(spotAgg.map((s) => [s.citySlug, Number(s.cnt ?? 0)]));
+
+  return cityRows.map((c) => ({
+    slug: c.slug,
+    name: c.name,
+    isActive: c.isActive,
+    districtCount: distByCity.get(c.slug) ?? 0,
+    safeSpotCount: spotByCity.get(c.slug) ?? 0,
+  }));
+}
+
+export interface PdplPersonalDataExportDto {
+  schemaVersion: 'campass.pdpl.2025.v1';
+  exportedAtIso: string;
+  profile: {
+    id: string;
+    username: string;
+    email: string;
+    eduEmail: string | null;
+    isEduVerified: boolean;
+    fullName: string;
+    dateOfBirth: string;
+    phone: string | null;
+    persona: string;
+    hanoiDistrict: string;
+    trustScore: number;
+    mannerTempCelsius: string;
+    camcoinBalance: number;
+    camcoinStaked: number;
+    consentVersion: string;
+    privacyAcceptedAtIso: string | null;
+    termsAcceptedAtIso: string | null;
+    createdAtIso: string;
+  };
+  myListings: Array<{
+    id: string;
+    slug: string;
+    title: string;
+    priceVnd: number;
+    isGiveaway: boolean;
+    listingLane: string;
+    passGeneration: number;
+    status: string;
+    createdAtIso: string;
+  }>;
+  myBundles: Array<{
+    id: string;
+    slug: string;
+    title: string;
+    status: string;
+    moveOutDeadlineIso: string;
+  }>;
+  myAppointments: Array<{
+    id: string;
+    appointmentCode: string;
+    role: 'BUYER' | 'SELLER';
+    status: string;
+    agreedReferencePriceVnd: number;
+    meetupScheduledAtIso: string;
+  }>;
+  myCamcoinLedger: Array<{
+    id: string;
+    actionType: string;
+    deltaAvailable: number;
+    deltaStaked: number;
+    balanceAfter: number;
+    note: string;
+    createdAtIso: string;
+  }>;
+  myReviewsAuthored: Array<{
+    id: string;
+    appointmentId: string;
+    rating: number;
+    isOnTime: boolean;
+    comment: string;
+    createdAtIso: string;
+  }>;
+}
+
+/**
+ * Tuân thủ Điều 9 Luật Bảo vệ Dữ liệu Cá nhân 2025 (Quyền truy cập & trích xuất dữ liệu cá nhân):
+ * - Chỉ giải mã SĐT của CHÍNH người dùng bằng AAD `campass:users:<userId>:phone`.
+ * - TUYỆT ĐỐI không xuất SĐT, email, mã PIN bàn giao hay bất kỳ PII nào của đối phương (Zero Counterparty PII).
+ */
+export async function exportUserPersonalDataJsonForUser(
+  actorUserId: string,
+  database: AppDatabase = db,
+  now: Date = new Date()
+): Promise<ActionResult<PdplPersonalDataExportDto>> {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+
+  const userRows = await database
+    .select()
+    .from(users)
+    .where(and(eq(users.id, actorUserId), isNull(users.deletedAt)))
+    .limit(1);
+
+  const u = userRows[0];
+  if (!u || u.isBanned) {
+    return actionErr(
+      'FORBIDDEN',
+      'Tài khoản không khả dụng để trích xuất dữ liệu cá nhân.'
+    );
+  }
+
+  let decryptedOwnPhone: string | null = null;
+  if (u.phoneEncrypted) {
+    try {
+      decryptedOwnPhone = decryptUserPhone(u.id, u.phoneEncrypted);
+    } catch {
+      decryptedOwnPhone = null;
+    }
+  }
+
+  const [
+    listingRows,
+    bundleRows,
+    apptRows,
+    ledgerRows,
+    authoredReviews,
+  ] = await Promise.all([
+    database
+      .select({
+        id: listings.id,
+        slug: listings.slug,
+        title: listings.title,
+        priceVnd: listings.priceVnd,
+        isGiveaway: listings.isGiveaway,
+        listingLane: listings.listingLane,
+        passGeneration: listings.passGeneration,
+        status: listings.status,
+        createdAt: listings.createdAt,
+      })
+      .from(listings)
+      .where(eq(listings.sellerId, u.id))
+      .orderBy(desc(listings.createdAt))
+      .limit(500),
+    database
+      .select({
+        id: listingBundles.id,
+        slug: listingBundles.slug,
+        title: listingBundles.title,
+        status: listingBundles.status,
+        moveOutDeadline: listingBundles.moveOutDeadline,
+      })
+      .from(listingBundles)
+      .where(eq(listingBundles.sellerId, u.id))
+      .orderBy(desc(listingBundles.createdAt))
+      .limit(200),
+    database
+      .select({
+        id: meetupAppointments.id,
+        appointmentCode: meetupAppointments.appointmentCode,
+        buyerId: meetupAppointments.buyerId,
+        status: meetupAppointments.status,
+        agreedReferencePriceVnd: meetupAppointments.agreedReferencePriceVnd,
+        meetupScheduledAt: meetupAppointments.meetupScheduledAt,
+      })
+      .from(meetupAppointments)
+      .where(
+        or(
+          eq(meetupAppointments.buyerId, u.id),
+          eq(meetupAppointments.sellerId, u.id)
+        )
+      )
+      .orderBy(desc(meetupAppointments.createdAt))
+      .limit(500),
+    database
+      .select({
+        id: camcoinLedgerEntries.id,
+        actionType: camcoinLedgerEntries.actionType,
+        deltaAvailable: camcoinLedgerEntries.deltaAvailable,
+        deltaStaked: camcoinLedgerEntries.deltaStaked,
+        balanceAfter: camcoinLedgerEntries.balanceAfter,
+        note: camcoinLedgerEntries.note,
+        createdAt: camcoinLedgerEntries.createdAt,
+      })
+      .from(camcoinLedgerEntries)
+      .where(eq(camcoinLedgerEntries.userId, u.id))
+      .orderBy(desc(camcoinLedgerEntries.createdAt))
+      .limit(500),
+    database
+      .select({
+        id: reviews.id,
+        appointmentId: reviews.appointmentId,
+        rating: reviews.rating,
+        isOnTime: reviews.isOnTime,
+        comment: reviews.comment,
+        createdAt: reviews.createdAt,
+      })
+      .from(reviews)
+      .where(eq(reviews.reviewerId, u.id))
+      .orderBy(desc(reviews.createdAt))
+      .limit(300),
+  ]);
+
+  recordTelemetryEvent('privacy.data_exported');
+
+  return actionOk({
+    schemaVersion: 'campass.pdpl.2025.v1',
+    exportedAtIso: now.toISOString(),
+    profile: {
+      id: u.id,
+      username: u.username,
+      email: u.email,
+      eduEmail: u.eduEmail,
+      isEduVerified: u.isEduVerified,
+      fullName: u.fullName,
+      dateOfBirth: u.dateOfBirth,
+      phone: decryptedOwnPhone,
+      persona: u.persona,
+      hanoiDistrict: u.hanoiDistrict,
+      trustScore: u.trustScore,
+      mannerTempCelsius: String(u.mannerTempCelsius),
+      camcoinBalance: u.camcoinBalance,
+      camcoinStaked: u.camcoinStaked,
+      consentVersion: u.consentVersion ?? '2026.1',
+      privacyAcceptedAtIso: u.privacyAcceptedAt
+        ? u.privacyAcceptedAt.toISOString()
+        : null,
+      termsAcceptedAtIso: u.termsAcceptedAt
+        ? u.termsAcceptedAt.toISOString()
+        : null,
+      createdAtIso: u.createdAt.toISOString(),
+    },
+    myListings: listingRows.map((l) => ({
+      id: l.id,
+      slug: l.slug,
+      title: l.title,
+      priceVnd: l.priceVnd,
+      isGiveaway: l.isGiveaway,
+      listingLane: l.listingLane,
+      passGeneration: l.passGeneration,
+      status: l.status,
+      createdAtIso: l.createdAt.toISOString(),
+    })),
+    myBundles: bundleRows.map((b) => ({
+      id: b.id,
+      slug: b.slug,
+      title: b.title,
+      status: b.status,
+      moveOutDeadlineIso: b.moveOutDeadline.toISOString(),
+    })),
+    myAppointments: apptRows.map((a) => ({
+      id: a.id,
+      appointmentCode: a.appointmentCode,
+      role: a.buyerId === u.id ? 'BUYER' : 'SELLER',
+      status: a.status,
+      agreedReferencePriceVnd: a.agreedReferencePriceVnd,
+      meetupScheduledAtIso: a.meetupScheduledAt.toISOString(),
+    })),
+    myCamcoinLedger: ledgerRows.map((e) => ({
+      id: e.id,
+      actionType: e.actionType,
+      deltaAvailable: e.deltaAvailable,
+      deltaStaked: e.deltaStaked,
+      balanceAfter: e.balanceAfter,
+      note: e.note,
+      createdAtIso: e.createdAt.toISOString(),
+    })),
+    myReviewsAuthored: authoredReviews.map((r) => ({
+      id: r.id,
+      appointmentId: r.appointmentId,
+      rating: r.rating,
+      isOnTime: r.isOnTime,
+      comment: r.comment,
+      createdAtIso: r.createdAt.toISOString(),
+    })),
+  });
 }

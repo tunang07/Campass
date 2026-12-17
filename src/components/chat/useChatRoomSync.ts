@@ -10,6 +10,7 @@ import {
   startConversationForListingAction,
 } from '@/actions/chat.actions';
 import { respondPriceOfferAction } from '@/actions/listing.actions';
+import type { ListingImageItem } from '@/db/schema';
 import { markConversationAsRead } from '@/lib/chat-read-state';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { formatReferencePriceVnd } from '@/lib/utils';
@@ -79,6 +80,7 @@ export function useChatRoomSync({
   const lastAckedReadMarkerRef = useRef<string | null>(null);
   const readAckInFlightRef = useRef<boolean>(false);
   const retryMessageIdemKeyByTextRef = useRef<Map<string, string>>(new Map());
+  const nativeWsActiveRef = useRef<boolean>(false);
 
   useEffect(() => {
     for (let i = messagesList.length - 1; i >= 0; i -= 1) {
@@ -241,6 +243,148 @@ export function useChatRoomSync({
     }
   }, [initialDraft]);
 
+  // Native Self-Hosted WebSocket Event Bus (`campass-ws`, < 30ms LISTEN/NOTIFY + Delta catch-up)
+  useEffect(() => {
+    if (
+      !conversationId ||
+      supabaseRealtimeEnabled ||
+      typeof window === 'undefined' ||
+      typeof WebSocket === 'undefined'
+    ) {
+      return;
+    }
+
+    const isOracleHttpsOrigin =
+      window.location.protocol === 'https:' &&
+      !window.location.hostname.endsWith('.vercel.app') &&
+      window.location.hostname !== 'localhost';
+    if (!isOracleHttpsOrigin) {
+      return;
+    }
+
+    let disposed = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let attempt = 0;
+
+    const connect = () => {
+      if (disposed) return;
+      try {
+        const wsUrl = `wss://${window.location.host}/ws`;
+        ws = new WebSocket(wsUrl);
+      } catch {
+        nativeWsActiveRef.current = false;
+        return;
+      }
+
+      ws.onopen = () => {
+        if (disposed) return;
+        attempt = 0;
+        nativeWsActiveRef.current = true;
+        setConnectionIssue(false);
+        // Catchup-via-Delta ngay khi kênh WS vừa nối thành công để không sót bất kỳ tin nào
+        void syncMissedMessages();
+      };
+
+      ws.onmessage = (evt) => {
+        if (disposed || typeof evt.data !== 'string') return;
+        try {
+          const parsed = JSON.parse(evt.data) as {
+            type?: string;
+            conversationId?: string;
+            listingId?: string;
+            message?: {
+              id?: string;
+              senderId?: string;
+              messageType?: string;
+              content?: string;
+              metadata?: unknown;
+              createdAt?: string;
+            };
+          };
+
+          if (
+            parsed.type === 'CHAT_MESSAGE_CREATED' &&
+            parsed.conversationId === conversationId &&
+            parsed.message?.id &&
+            parsed.message.senderId &&
+            typeof parsed.message.content === 'string'
+          ) {
+            lastBurstActivityAtRef.current = Date.now();
+            appendUniqueMessages([
+              {
+                id: parsed.message.id,
+                senderId: parsed.message.senderId,
+                messageType: parsed.message.messageType ?? 'TEXT',
+                content: parsed.message.content,
+                metadata: sanitizeRealtimeMetadata(parsed.message.metadata),
+                createdAt:
+                  parsed.message.createdAt ?? new Date().toISOString(),
+              },
+            ]);
+            if (
+              parsed.message.messageType === 'MEETUP_PROPOSAL' ||
+              parsed.message.messageType === 'PRICE_OFFER'
+            ) {
+              void syncMissedMessages();
+              router.refresh();
+            }
+          } else if (
+            (parsed.type === 'CHAT_SYNC_HINT' &&
+              parsed.conversationId === conversationId) ||
+            (parsed.type === 'APPOINTMENT_UPDATED' &&
+              parsed.listingId === listingId) ||
+            (parsed.type === 'HANDSHAKE_COMPLETED' &&
+              parsed.listingId === listingId)
+          ) {
+            void syncMissedMessages();
+            router.refresh();
+          }
+        } catch {
+          // Bỏ qua frame không hợp lệ
+        }
+      };
+
+      ws.onclose = (closeEvt) => {
+        nativeWsActiveRef.current = false;
+        if (disposed || closeEvt.code === 4001) {
+          return;
+        }
+        attempt = Math.min(attempt + 1, 6);
+        const backoffMs = Math.min(30_000, 1500 * 2 ** (attempt - 1));
+        reconnectTimer = window.setTimeout(connect, backoffMs);
+      };
+
+      ws.onerror = () => {
+        nativeWsActiveRef.current = false;
+      };
+    };
+
+    connect();
+
+    return () => {
+      disposed = true;
+      nativeWsActiveRef.current = false;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+      }
+      if (ws) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [
+    conversationId,
+    listingId,
+    supabaseRealtimeEnabled,
+    appendUniqueMessages,
+    syncMissedMessages,
+    router,
+  ]);
+
   useEffect(() => {
     if (!supabaseRealtimeEnabled || !conversationId) return;
 
@@ -329,6 +473,7 @@ export function useChatRoomSync({
       if (
         disposed ||
         supabaseRealtimeEnabled ||
+        nativeWsActiveRef.current ||
         document.visibilityState === 'hidden'
       ) {
         return;
@@ -422,29 +567,66 @@ export function useChatRoomSync({
     }
   };
 
-  const sendTextMessage = async (textToSend: string) => {
+  const sendTextMessage = async (
+    textToSend: string,
+    attachments: ListingImageItem[] = []
+  ) => {
     const text = textToSend.trim();
-    if (!text) return;
+    const hasAttachments = attachments.length > 0;
+    if (!text && !hasAttachments) return;
 
-    if (!conversationId) {
-      await handleStartDraftConversation(text);
-      return;
+    let targetConversationId = conversationId;
+    if (!targetConversationId) {
+      if (!hasAttachments) {
+        await handleStartDraftConversation(text);
+        return;
+      }
+      setIsSending(true);
+      try {
+        const started = await startConversationForListingAction({
+          listingId,
+          initialMessage: text || 'Mình gửi ảnh hỏi thêm thông tin món đồ nhé!',
+        });
+        if (!started.ok) {
+          toast.error(started.message);
+          setIsSending(false);
+          return;
+        }
+        targetConversationId = started.data.conversationId;
+      } catch {
+        toast.error('Không thể khởi tạo cuộc trò chuyện lúc này.');
+        setIsSending(false);
+        return;
+      }
     }
 
     const now = Date.now();
-    if (isSending || now < sendLockUntilRef.current) return;
+    if ((conversationId && isSending) || now < sendLockUntilRef.current) return;
     sendLockUntilRef.current = now + SEND_COOLDOWN_MS;
     lastBurstActivityAtRef.current = now;
     lastUserInteractionAtRef.current = now;
     setIsSending(true);
 
+    const displayContent = text || '[Ảnh hiện trạng thực tế]';
+    const optimisticAttachments = hasAttachments
+      ? attachments.map((att) => ({
+          assetId: att.assetId ?? att.fileId,
+          url: att.url,
+          storageKey: att.storageKey ?? att.fileId,
+          width: att.width ?? null,
+          height: att.height ?? null,
+        }))
+      : undefined;
+
     const tempId = `opt-${now}-${Math.random().toString(36).slice(2, 7)}`;
     const optimisticMsg: ChatMessageDto = {
       id: tempId,
       senderId: currentUserId,
-      messageType: 'TEXT',
-      content: text,
-      metadata: null,
+      messageType: hasAttachments ? 'IMAGE' : 'TEXT',
+      content: displayContent,
+      metadata: optimisticAttachments
+        ? { attachments: optimisticAttachments }
+        : null,
       createdAt: new Date(now).toISOString(),
       optimistic: true,
     };
@@ -452,31 +634,51 @@ export function useChatRoomSync({
     setDraft('');
     setMessagesList((prev) => [...prev, optimisticMsg]);
 
+    const cacheKey = hasAttachments
+      ? `${text}::img:${attachments.map((a) => a.assetId ?? a.fileId).join(',')}`
+      : text;
     const messageIdempotencyKey =
-      retryMessageIdemKeyByTextRef.current.get(text) ??
+      retryMessageIdemKeyByTextRef.current.get(cacheKey) ??
       createMessageIdempotencyKey();
-    retryMessageIdemKeyByTextRef.current.set(text, messageIdempotencyKey);
+    retryMessageIdemKeyByTextRef.current.set(cacheKey, messageIdempotencyKey);
 
     try {
       const res = await sendChatMessageAction({
-        conversationId,
+        conversationId: targetConversationId,
         content: text,
-        messageType: 'TEXT',
+        messageType: hasAttachments ? 'IMAGE' : 'TEXT',
+        attachments: hasAttachments
+          ? attachments.map((att) => ({
+              assetId: att.assetId,
+              fileId: att.fileId,
+              storageKey: att.storageKey,
+              url: att.url,
+              width: att.width,
+              height: att.height,
+            }))
+          : undefined,
         idempotencyKey: messageIdempotencyKey,
       });
 
       if (!res.ok) {
         if (res.code !== 'CONFLICT') {
-          retryMessageIdemKeyByTextRef.current.delete(text);
+          retryMessageIdemKeyByTextRef.current.delete(cacheKey);
         }
         setMessagesList((prev) => prev.filter((m) => m.id !== tempId));
-        setDraft((curr) => (curr.trim().length === 0 ? text : curr));
+        if (text) {
+          setDraft((curr) => (curr.trim().length === 0 ? text : curr));
+        }
         toast.error(res.message);
         return;
       }
 
-      retryMessageIdemKeyByTextRef.current.delete(text);
+      retryMessageIdemKeyByTextRef.current.delete(cacheKey);
       setConnectionIssue(false);
+      if (!conversationId && targetConversationId) {
+        router.replace(`/messages?c=${targetConversationId}`);
+        router.refresh();
+        return;
+      }
       setMessagesList((prev) => {
         const alreadyInserted = prev.some(
           (m) => !m.optimistic && m.id === res.data.id
@@ -497,11 +699,13 @@ export function useChatRoomSync({
             : m
         );
       });
-      markConversationAsRead(conversationId, Date.now());
+      markConversationAsRead(targetConversationId, Date.now());
       lastBurstActivityAtRef.current = Date.now();
     } catch {
       setMessagesList((prev) => prev.filter((m) => m.id !== tempId));
-      setDraft((curr) => (curr.trim().length === 0 ? text : curr));
+      if (text) {
+        setDraft((curr) => (curr.trim().length === 0 ? text : curr));
+      }
       setConnectionIssue(true);
       toast.error('Mất kết nối tạm thời. Vui lòng thử gửi lại.');
     } finally {

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { Loader2, Send, Sparkles } from 'lucide-react';
+import { Send } from 'lucide-react';
 import {
   SellAcademicSection,
   type SellExamTag,
@@ -11,6 +11,7 @@ import {
   SellTitleAndCategoryFields,
 } from '@/components/listings/sell/SellListingDetailsSection';
 import { SellLivePreviewCard } from '@/components/listings/sell/SellLivePreviewCard';
+import { SellPhotoDraftSection } from '@/components/listings/sell/SellPhotoDraftSection';
 import {
   SellPricingAndOfferSection,
   type SellConditionValue,
@@ -22,7 +23,6 @@ import {
 } from '@/components/listings/sell/sell-preview-dto';
 import { usePhotoAiDraft } from '@/components/listings/sell/usePhotoAiDraft';
 import { useSellListingSubmit } from '@/components/listings/sell/useSellListingSubmit';
-import { ImageUploader } from '@/components/upload/ImageUploader';
 import type { AcademicTerm, ListingImageItem } from '@/db/schema';
 import {
   filterCategoriesForAgeTier,
@@ -35,6 +35,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 
 export function SellListingForm({
+  mode = 'create',
+  initialListing,
   sellerAgeTier,
   sellerIsEduVerified = false,
   defaultDistrict,
@@ -44,7 +46,6 @@ export function SellListingForm({
   bundles = [],
 }: SellListingFormProps): React.JSX.Element {
   const isMinor = sellerAgeTier === 'MINOR_16_17';
-
   const allowedCategories = useMemo(
     () => filterCategoriesForAgeTier(categories, sellerAgeTier),
     [categories, sellerAgeTier]
@@ -54,27 +55,57 @@ export function SellListingForm({
     [landmarks, sellerAgeTier]
   );
 
-  const [images, setImages] = useState<ListingImageItem[]>([]);
-  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
-  const [title, setTitle] = useState('');
-  const [categoryId, setCategoryId] = useState<number>(
-    allowedCategories[0]?.id ?? 1
+  const [images, setImages] = useState<ListingImageItem[]>(
+    initialListing?.images ?? []
   );
-  const [isGiveaway, setIsGiveaway] = useState(false);
-  const [priceVnd, setPriceVnd] = useState<string>('50000');
-  const [originalPriceVnd, setOriginalPriceVnd] = useState<string>('');
-  const [autoAcceptFloorPriceVnd, setAutoAcceptFloorPriceVnd] =
-    useState<string>('');
-  const [condition, setCondition] = useState<SellConditionValue>('LIKE_NEW');
-  const [hanoiDistrict, setHanoiDistrict] =
-    useState<HanoiDistrict>(defaultDistrict);
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+  const [title, setTitle] = useState(initialListing?.title ?? '');
+  const [categoryId, setCategoryId] = useState<number>(
+    initialListing?.categoryId ?? allowedCategories[0]?.id ?? 1
+  );
+  const [isGiveaway, setIsGiveaway] = useState(
+    initialListing?.isGiveaway ?? false
+  );
+  const [isNegotiable, setIsNegotiable] = useState(
+    initialListing?.isNegotiable ?? true
+  );
+  const [listingLane, setListingLane] = useState<
+    'COMMUNITY_PASS' | 'NEW_DORM_ESSENTIALS'
+  >(initialListing?.listingLane ?? 'COMMUNITY_PASS');
+  const [flashDropStartsAtLocal, setFlashDropStartsAtLocal] = useState(() =>
+    initialListing?.flashDropStartsAtIso
+      ? initialListing.flashDropStartsAtIso.slice(0, 16)
+      : ''
+  );
+  const [priceVnd, setPriceVnd] = useState<string>(
+    initialListing ? String(initialListing.priceVnd) : '50000'
+  );
+  const [originalPriceVnd, setOriginalPriceVnd] = useState<string>(
+    initialListing?.originalPriceVnd ? String(initialListing.originalPriceVnd) : ''
+  );
+  const [autoAcceptFloorPriceVnd, setAutoAcceptFloorPriceVnd] = useState<string>(
+    initialListing?.autoAcceptFloorPriceVnd
+      ? String(initialListing.autoAcceptFloorPriceVnd)
+      : ''
+  );
+  const [condition, setCondition] = useState<SellConditionValue>(
+    initialListing?.condition ?? 'LIKE_NEW'
+  );
+  const [hanoiDistrict, setHanoiDistrict] = useState<HanoiDistrict>(
+    initialListing?.hanoiDistrict ?? defaultDistrict
+  );
 
   const districtLandmarks = useMemo(
     () => safeLandmarks.filter((lm) => lm.district === hanoiDistrict),
     [safeLandmarks, hanoiDistrict]
   );
-
   const [landmarkId, setLandmarkId] = useState<number | ''>(() => {
+    if (
+      initialListing?.landmarkId &&
+      safeLandmarks.some((lm) => lm.id === initialListing.landmarkId)
+    ) {
+      return initialListing.landmarkId;
+    }
     if (
       defaultLandmarkId !== null &&
       safeLandmarks.some((lm) => lm.id === defaultLandmarkId)
@@ -83,15 +114,19 @@ export function SellListingForm({
     }
     return districtLandmarks[0]?.id ?? safeLandmarks[0]?.id ?? '';
   });
-  const [meetupNote, setMeetupNote] = useState('');
-  const [description, setDescription] = useState('');
-  const [courseCode, setCourseCode] = useState('');
-  const [universityCode, setUniversityCode] = useState<
-    '' | HanoiUniversityCode
-  >('');
-  const [academicTerm, setAcademicTerm] = useState<'' | AcademicTerm>('');
-  const [examTag, setExamTag] = useState<SellExamTag>('');
-  const [bundleId, setBundleId] = useState<string>('');
+  const [meetupNote, setMeetupNote] = useState(initialListing?.meetupNote ?? '');
+  const [description, setDescription] = useState(initialListing?.description ?? '');
+  const [courseCode, setCourseCode] = useState(initialListing?.courseCode ?? '');
+  const [universityCode, setUniversityCode] = useState<'' | HanoiUniversityCode>(
+    (initialListing?.universityCode as '' | HanoiUniversityCode) ?? ''
+  );
+  const [academicTerm, setAcademicTerm] = useState<'' | AcademicTerm>(
+    initialListing?.academicTerm ?? ''
+  );
+  const [examTag, setExamTag] = useState<SellExamTag>(
+    initialListing?.examTag ?? ''
+  );
+  const [bundleId, setBundleId] = useState<string>(initialListing?.bundleId ?? '');
 
   const {
     firstCompressedBlob,
@@ -116,6 +151,8 @@ export function SellListingForm({
   });
 
   const { isPending, submitListing } = useSellListingSubmit({
+    mode,
+    editingListingId: initialListing?.id,
     isMinor,
     onResetTurnstile: () => setTurnstileResetKey((k) => k + 1),
   });
@@ -125,9 +162,7 @@ export function SellListingForm({
     safeLandmarks.find((l) => l.id === landmarkId) ??
     districtLandmarks[0] ??
     safeLandmarks[0];
-
   const isAllCapsLongTitle = useMemo(() => isLongAllCapsTitle(title), [title]);
-
   const moderationPreview = useMemo(() => {
     if (title.trim().length < 3 && description.trim().length < 3) return null;
     const res = moderateListingContent({ title, description, meetupNote });
@@ -186,7 +221,9 @@ export function SellListingForm({
           ) : null}
         </div>
         <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-          Pass đồ cũ hoặc tặng 0đ cho khóa dưới
+          {mode === 'edit'
+            ? 'Chỉnh sửa tin đăng (Giữ nguyên lượt lưu & phòng chat)'
+            : 'Pass đồ cũ hoặc tặng 0đ cho khóa dưới'}
         </h1>
         <p className="text-xs leading-relaxed text-slate-600">
           Mọi mức giá là <strong>giá tham khảo</strong> — hai bên hẹn gặp trực tiếp tại điểm hẹn an
@@ -203,6 +240,9 @@ export function SellListingForm({
               description,
               categoryId,
               isGiveaway,
+              isNegotiable,
+              listingLane,
+              flashDropStartsAtLocal,
               priceVnd,
               originalPriceVnd,
               autoAcceptFloorPriceVnd,
@@ -223,49 +263,17 @@ export function SellListingForm({
           }}
           className="min-w-0 space-y-5"
         >
-          <section className="surface-card space-y-3 rounded-xl p-4 sm:p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#047857] text-xs font-bold text-white">
-                  1
-                </span>
-                <h2 className="text-sm font-semibold text-slate-900">
-                  Ảnh thực tế món đồ (tối đa 5 ảnh)
-                </h2>
-              </div>
-
-              {firstCompressedBlob ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={isAnalyzingPhoto}
-                  onClick={() => void runPhotoAnalysis(firstCompressedBlob)}
-                >
-                  {isAnalyzingPhoto ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="h-3.5 w-3.5 text-[#047857]" />
-                  )}
-                  Gợi ý thông tin từ ảnh
-                </Button>
-              ) : null}
-            </div>
-
-            <ImageUploader
-              images={images}
-              onChange={setImages}
-              turnstileResetKey={turnstileResetKey}
-              onTurnstileConsumed={() => setTurnstileResetKey((k) => k + 1)}
-              onFirstCompressedBlob={setFirstCompressedBlob}
-            />
-
-            {aiStatusNote ? (
-              <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-                {aiStatusNote}
-              </p>
-            ) : null}
-          </section>
+          <SellPhotoDraftSection
+            images={images}
+            onImagesChange={setImages}
+            turnstileResetKey={turnstileResetKey}
+            onTurnstileConsumed={() => setTurnstileResetKey((k) => k + 1)}
+            firstCompressedBlob={firstCompressedBlob}
+            onFirstCompressedBlob={setFirstCompressedBlob}
+            isAnalyzingPhoto={isAnalyzingPhoto}
+            aiStatusNote={aiStatusNote}
+            onRunPhotoAnalysis={(blob) => void runPhotoAnalysis(blob)}
+          />
 
           <section className="surface-card space-y-5 rounded-xl p-4 sm:p-5">
             <div className="flex items-center gap-2">
@@ -290,12 +298,18 @@ export function SellListingForm({
             <SellPricingAndOfferSection
               isMinor={isMinor}
               isGiveaway={isGiveaway}
+              isNegotiable={isNegotiable}
+              listingLane={listingLane}
+              flashDropStartsAtLocal={flashDropStartsAtLocal}
               priceVnd={priceVnd}
               originalPriceVnd={originalPriceVnd}
               autoAcceptFloorPriceVnd={autoAcceptFloorPriceVnd}
               condition={condition}
               selectedCategorySlug={selectedCategory?.slug}
               onToggleGiveaway={() => setIsGiveaway((prev) => !prev)}
+              onToggleNegotiable={() => setIsNegotiable((prev) => !prev)}
+              onListingLaneChange={setListingLane}
+              onFlashDropStartsAtChange={setFlashDropStartsAtLocal}
               onPriceChange={setPriceVnd}
               onOriginalPriceChange={setOriginalPriceVnd}
               onAutoAcceptFloorChange={setAutoAcceptFloorPriceVnd}
@@ -343,7 +357,9 @@ export function SellListingForm({
               disabled={isPending || moderationPreview?.verdict === 'HARD_BLOCK'}
             >
               <Send className="h-4 w-4" />
-              Đăng tin lên cộng đồng Hà Nội
+              {mode === 'edit'
+                ? 'Lưu cập nhật tin đăng'
+                : 'Đăng tin lên cộng đồng Hà Nội'}
             </Button>
           </section>
         </form>

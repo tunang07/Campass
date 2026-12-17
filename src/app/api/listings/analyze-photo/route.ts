@@ -1,6 +1,8 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { metric } from '@/lib/telemetry';
 import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
+import { consumeRateLimit } from '@/lib/rate-limit';
+import { evaluateBehavioralDailyAiQuota } from '@/modules/ai';
 import {
   analyzeListingPhotoForUser,
   MAX_ANALYZE_PHOTO_BYTES,
@@ -118,6 +120,26 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         );
       }
       throw error;
+    }
+
+    // 1.5. Hạn ngạch AI hành vi (2 lượt/ngày acc mới, 5 lượt/ngày acc uy tín / .edu.vn)
+    const aiQuota = evaluateBehavioralDailyAiQuota(user);
+    const quotaCheck = await consumeRateLimit({
+      key: `ai:daily_behavioral:${user.id}`,
+      limit: aiQuota.dailyLimit,
+      windowSeconds: 86_400,
+    });
+    if (!quotaCheck.allowed) {
+      metricOutcome = 'daily_quota_fallback';
+      return NextResponse.json(
+        {
+          ok: true,
+          mode: 'manual_fallback',
+          note: `Bạn đã dùng hết ${aiQuota.dailyLimit} lượt gợi ý AI hôm nay — chuyển sang điền nhanh thủ công.`,
+          suggestion: null,
+        },
+        { status: 200 }
+      );
     }
 
     // 2. Giới hạn dung lượng request <= 500KB (chống DoS RAM)

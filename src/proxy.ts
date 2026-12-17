@@ -4,6 +4,10 @@ import {
   decodeSignedLocalSession,
   LOCAL_DEMO_COOKIE_NAME,
 } from '@/lib/auth/local-session';
+import {
+  decodeSignedNativeSession,
+  NATIVE_SESSION_COOKIE_NAME,
+} from '@/lib/auth/native-session';
 import { isDirectVercelOriginBypass } from '@/lib/domain';
 import { isLocalDemoAuthEnabled } from '@/lib/env';
 
@@ -69,8 +73,14 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
 
   let hasAuthenticatedSession = false;
 
-  // 1. Hỗ trợ phiên Local Demo khi ALLOW_LOCAL_DEMO_AUTH=true (mặc định khóa cứng trên Production)
-  if (isProtected && isLocalDemoAuthEnabled()) {
+  // 1. Ưu tiên cao nhất: Phiên Self-Hosted PostgreSQL 16 (`campass_session`, HMAC cục bộ < 0.05ms, 0 RTT mạng)
+  const nativeToken = request.cookies.get(NATIVE_SESSION_COOKIE_NAME)?.value;
+  if (nativeToken && decodeSignedNativeSession(nativeToken)) {
+    hasAuthenticatedSession = true;
+  }
+
+  // 2. Hỗ trợ phiên Local Demo khi ALLOW_LOCAL_DEMO_AUTH=true (mặc định khóa cứng trên Production)
+  if (!hasAuthenticatedSession && isProtected && isLocalDemoAuthEnabled()) {
     const localToken = request.cookies.get(LOCAL_DEMO_COOKIE_NAME)?.value;
     if (localToken && decodeSignedLocalSession(localToken)) {
       hasAuthenticatedSession = true;

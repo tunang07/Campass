@@ -6,7 +6,7 @@ import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { db } from '@/db';
 import { users } from '@/db/schema';
 import { eq } from 'drizzle-orm';
-import { extractClientIp } from '@/lib/client-ip';
+import { extractClientIp, toRateLimitIpBucket } from '@/lib/client-ip';
 import {
   isDalAuthorizationError,
   requireRole,
@@ -88,9 +88,10 @@ export function buildActionIpRateLimitKey(
   actionName: string,
   clientIp: string
 ): string {
-  return clientIp === 'unknown'
+  const bucket = toRateLimitIpBucket(clientIp);
+  return bucket === 'unknown'
     ? `ip:unknown_fallback:${actionName}`
-    : `act:${actionName}:ip:${clientIp}`;
+    : `act:${actionName}:ip:${bucket}`;
 }
 
 async function resolveRequestEdgeSecurity(): Promise<

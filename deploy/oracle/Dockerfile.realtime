@@ -1,0 +1,21 @@
+# ==============================================================================
+# CamPass v6.0 — Lightweight Realtime WebSocket Sidecar (`campass-ws`, ARM64)
+# Reuses Node 22 Alpine + `postgres` driver for PostgreSQL LISTEN/NOTIFY (< 30ms)
+# ==============================================================================
+FROM node:22-alpine
+
+WORKDIR /app
+
+RUN apk add --no-cache curl \
+  && addgroup -S campass && adduser -S campass -G campass
+
+COPY package.json ./
+RUN npm install --omit=dev --ignore-scripts --no-audit --no-fund postgres@^3.4.8 \
+  && npm cache clean --force
+
+COPY deploy/oracle/realtime/realtime-server.mjs /app/realtime-server.mjs
+
+USER campass
+EXPOSE 3001
+
+CMD ["node", "/app/realtime-server.mjs"]

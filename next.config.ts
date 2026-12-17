@@ -1,4 +1,5 @@
 import os from 'node:os';
+import path from 'node:path';
 import type { NextConfig } from 'next';
 import { getActiveCanonicalHost } from './src/lib/domain';
 import {
@@ -37,15 +38,19 @@ function buildImageRemotePatterns(): NonNullable<
   const patterns: NonNullable<NextConfig['images']>['remotePatterns'] = [
     ...STRICT_IMAGE_REMOTE_PATTERNS,
   ];
-  const rawOciCdn = (process.env.NEXT_PUBLIC_OCI_MEDIA_CDN_URL ?? '').trim();
-  if (rawOciCdn) {
+  for (const rawCdn of [
+    (process.env.NEXT_PUBLIC_OCI_MEDIA_CDN_URL ?? '').trim(),
+    (process.env.NEXT_PUBLIC_R2_MEDIA_CDN_URL ?? '').trim(),
+  ]) {
+    if (!rawCdn) continue;
     try {
-      const parsed = new URL(rawOciCdn);
+      const parsed = new URL(rawCdn);
       const host = parsed.hostname.toLowerCase();
       if (
         parsed.protocol === 'https:' &&
         host !== 'ik.imagekit.io' &&
-        !host.endsWith('.doantunanghy.dpdns.org')
+        !host.endsWith('.doantunanghy.dpdns.org') &&
+        !patterns.some((p) => p.hostname === host)
       ) {
         patterns.push({
           protocol: 'https',
@@ -54,7 +59,7 @@ function buildImageRemotePatterns(): NonNullable<
         });
       }
     } catch {
-      // Bỏ qua nếu URL OCI Media CDN chưa được cấu hình hợp lệ lúc build
+      // Bỏ qua nếu URL Media CDN chưa được cấu hình hợp lệ lúc build
     }
   }
   return patterns;
@@ -65,6 +70,16 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   cacheMaxMemorySize: 128 * 1024 * 1024, // 128 MB persistent in-memory cache cho tự host trên Oracle ARM (12 GB RAM)
+  ...((process.env.VALKEY_URL ?? '').trim().length > 0
+    ? {
+        cacheHandlers: {
+          default: path.resolve(
+            process.cwd(),
+            'src/lib/cache/valkey-cache-handler.mjs'
+          ),
+        },
+      }
+    : {}),
   reactStrictMode: true,
   poweredByHeader: false,
   allowedDevOrigins: getLocalDevOrigins(),

@@ -15,7 +15,11 @@ import {
   type CachedPublicBundleDetailDto,
 } from '@/lib/dal/cached-storefront';
 import { HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
-import { buildBundleJsonLd, serializeSafeJsonLd } from '@/lib/seo/json-ld';
+import {
+  buildBreadcrumbJsonLd,
+  buildBundleJsonLd,
+  serializeSafeJsonLd,
+} from '@/lib/seo/json-ld';
 import { getBundleDetailBySlug } from '@/modules/bundles';
 
 export async function generateMetadata({
@@ -36,6 +40,9 @@ export async function generateMetadata({
   return {
     title: `${data.bundle.title} (${data.remainingActiveCount}/${data.totalItemsCount} món còn sẵn)`,
     description: `${data.bundle.bundleDiscountNote ?? data.bundle.description.slice(0, 120)}`,
+    alternates: {
+      canonical: `/bundles/${encodeURIComponent(data.bundle.slug)}`,
+    },
     openGraph: {
       title: `${data.bundle.title} (${data.remainingActiveCount}/${data.totalItemsCount} món)`,
       description: `${data.bundle.bundleDiscountNote ?? data.bundle.description.slice(0, 120)}`,
@@ -233,10 +240,22 @@ async function BundleDetailContent({
     })),
   });
 
+  const breadcrumbJsonLd = buildBreadcrumbJsonLd([
+    { name: 'Trang chủ CamPass', path: '/' },
+    { name: 'Combo Chuyển Trọ', path: '/bundles' },
+    {
+      name: detail.bundle.title,
+      path: `/bundles/${encodeURIComponent(detail.bundle.slug)}`,
+    },
+  ]);
+
   return (
     <div className="mx-auto max-w-5xl space-y-8 px-4 py-6 sm:px-6">
       <script type="application/ld+json">
         {serializeSafeJsonLd(bundleJsonLd)}
+      </script>
+      <script type="application/ld+json">
+        {serializeSafeJsonLd(breadcrumbJsonLd)}
       </script>
       <Suspense fallback={<BundleDetailSkeleton />}>
         <BundleOwnerAwareInteractive detail={detail} />

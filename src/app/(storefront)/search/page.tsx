@@ -16,6 +16,7 @@ import {
   RadiusQuickFilterBar,
   SearchSortAndCountControl,
 } from '@/components/search/SearchFilterPanels';
+import type { ListingLane } from '@/db/schema';
 import { getQuickRadiusAnchorBySlug } from '@/lib/constants/academics';
 import {
   CATEGORY_BY_SLUG,
@@ -32,11 +33,16 @@ import {
 } from '@/lib/constants/locations';
 import { getCachedReferenceData } from '@/lib/dal/cached-storefront';
 import { getSearchFacetCounts, searchListings } from '@/modules/search';
+import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { ListingCardSkeleton, Skeleton } from '@/components/ui/skeleton';
 
 const VALID_CONDITIONS = new Set(['LIKE_NEW', 'GOOD', 'FAIR', 'WELL_USED']);
 const VALID_SORTS = new Set(['newest', 'price_asc', 'price_desc', 'nearest']);
+const VALID_LANES = new Set<ListingLane>([
+  'COMMUNITY_PASS',
+  'NEW_DORM_ESSENTIALS',
+]);
 
 type SearchPageParams = Promise<{
   q?: string;
@@ -46,6 +52,7 @@ type SearchPageParams = Promise<{
   radius?: string;
   category?: string;
   giveaway?: string;
+  lane?: string;
   minPrice?: string;
   maxPrice?: string;
   condition?: string;
@@ -96,6 +103,9 @@ async function SearchResultsContent({
   const validCondition = VALID_CONDITIONS.has(params.condition ?? '')
     ? (params.condition as 'LIKE_NEW' | 'GOOD' | 'FAIR' | 'WELL_USED')
     : undefined;
+  const validLane = VALID_LANES.has(params.lane as ListingLane)
+    ? (params.lane as ListingLane)
+    : undefined;
 
   const validLandmark = (params.landmark ?? params.origin)?.trim() || undefined;
   const parsedRadiusKm = params.radius ? Number(params.radius) : undefined;
@@ -130,6 +140,7 @@ async function SearchResultsContent({
     categorySlug: params.category || undefined,
     onlyGiveaway: params.giveaway === '1',
     onlyEduVerified: params.edu === '1',
+    listingLane: validLane,
     condition: validCondition,
     minPriceVnd:
       typeof minPriceNum === 'number' && !Number.isNaN(minPriceNum)
@@ -173,6 +184,7 @@ async function SearchResultsContent({
   }
   if (params.category) nextCursorParams.set('category', params.category);
   if (params.giveaway === '1') nextCursorParams.set('giveaway', '1');
+  if (validLane) nextCursorParams.set('lane', validLane);
   if (params.minPrice) nextCursorParams.set('minPrice', params.minPrice);
   if (params.maxPrice) nextCursorParams.set('maxPrice', params.maxPrice);
   if (validCondition) nextCursorParams.set('condition', validCondition);
@@ -222,8 +234,74 @@ async function SearchResultsContent({
 
   const showWantedSuggestionCard = result.items.length < 8;
 
+  const buildLaneTabHref = (targetLane?: ListingLane) => {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set('q', params.q);
+    if (effectiveDistrict) qs.set('district', effectiveDistrict);
+    if (validLandmark) qs.set('landmark', validLandmark);
+    if (validRadiusKm !== undefined) qs.set('radius', String(validRadiusKm));
+    if (params.category) qs.set('category', params.category);
+    if (params.giveaway === '1') qs.set('giveaway', '1');
+    if (targetLane) qs.set('lane', targetLane);
+    if (params.minPrice) qs.set('minPrice', params.minPrice);
+    if (params.maxPrice) qs.set('maxPrice', params.maxPrice);
+    if (validCondition) qs.set('condition', validCondition);
+    if (params.exam) qs.set('exam', params.exam);
+    if (params.edu === '1') qs.set('edu', '1');
+    if (validSort !== 'newest') qs.set('sort', validSort);
+    const str = qs.toString();
+    return str ? `/search?${str}` : '/search';
+  };
+
   return (
     <div className="mx-auto max-w-7xl space-y-3.5 px-3.5 py-4 sm:px-6 sm:py-5">
+      {/* Thanh chuyển 2 làn sản phẩm (Q1) + Trạng thái mở rộng Đa Thành phố (Q18) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/90 bg-white px-3 py-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Link
+            href={buildLaneTabHref(undefined)}
+            className={cn(
+              'inline-flex h-7 items-center rounded-lg px-2.5 text-xs font-semibold transition-colors',
+              !validLane
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-700 hover:bg-slate-100'
+            )}
+          >
+            Tất cả tin
+          </Link>
+          <Link
+            href={buildLaneTabHref('COMMUNITY_PASS')}
+            className={cn(
+              'inline-flex h-7 items-center rounded-lg px-2.5 text-xs font-semibold transition-colors',
+              validLane === 'COMMUNITY_PASS'
+                ? 'bg-[#047857] text-white'
+                : 'text-[#047857] hover:bg-[#ECFDF5]'
+            )}
+          >
+            ♻️ Chợ Pass Cộng Đồng
+          </Link>
+          <Link
+            href={buildLaneTabHref('NEW_DORM_ESSENTIALS')}
+            className={cn(
+              'inline-flex h-7 items-center rounded-lg px-2.5 text-xs font-semibold transition-colors',
+              validLane === 'NEW_DORM_ESSENTIALS'
+                ? 'bg-sky-700 text-white'
+                : 'text-sky-800 hover:bg-sky-50'
+            )}
+          >
+            🆕 Tiện Ích Trọ Mới
+          </Link>
+        </div>
+
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
+          <MapPin className="h-3 w-3 text-[#047857]" />
+          <span>
+            <strong className="text-slate-800">Hà Nội (Đang mở)</strong> • Sắp mở: Làng ĐH Thủ Đức
+            (TP.HCM) &amp; Đà Nẵng
+          </span>
+        </span>
+      </div>
+
       {/* Dòng 1: Tiêu đề + gợi ý ngắn bên trái, Số kết quả + Sắp xếp cùng hàng bên phải */}
       <div className="scroll-mt-[calc(var(--header-height)+16px)] flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">

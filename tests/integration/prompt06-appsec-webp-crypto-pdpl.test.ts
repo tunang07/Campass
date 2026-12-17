@@ -924,8 +924,8 @@ describe('Prompt 06 Integration — WebP Bomb Defense, Crypto v2 + AAD, Anti-Res
         `)
       );
 
-      // 26 business tables + _campass_migrations = 27 protected public tables
-      expect(publicTables.length).toBe(27);
+      // 30 business tables + _campass_migrations = 31 protected public tables
+      expect(publicTables.length).toBe(31);
 
       const tablesWithoutRls = publicTables.filter((t) => !t.rls_enabled);
       expect(tablesWithoutRls).toEqual([]);
