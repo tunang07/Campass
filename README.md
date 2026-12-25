@@ -1,58 +1,77 @@
-# CamPass v4.1 — Hanoi Hyperlocal Campus Pass & Trust Passport
+# CamPass Hà Nội — Nền tảng Trao đổi Giáo trình & Đồ Sinh viên
 
-**CamPass** là nền tảng **Bảng tin Cộng đồng Sinh viên Phi lợi nhuận & Công cụ Thanh lý Combo Chuyển trọ 1-Click** dành cho học sinh THPT (16+), sinh viên Đại học và người đi làm trẻ tại TP. Hà Nội.
-
-> **Chiến lược tăng trưởng "Come for the Tool, Stay for the Network":** Thay vì đối đầu trực diện với Facebook Groups bằng một sàn đồ cũ lạnh thanh khoản, CamPass tập trung vào công cụ đơn người dùng **Combo Chuyển Trọ / Ra Trường (`/bundles/[slug]`)** (gom 3–15 món vào 1 link kèm ảnh thẻ OpenGraph `1200x630` tự động cập nhật số món còn lại & gạch ngang món vừa pass) để sinh viên dán thẳng vào các nhóm ký túc xá/trường học.
+**CamPass** là ứng dụng web thương mại hóa phục vụ học sinh THPT (16+), sinh viên Đại học và người đi làm trẻ tại TP. Hà Nội để trao đổi giáo trình theo mã học phần, đồ dùng phòng trọ, đồ tặng `0đ` và **Combo dọn phòng / ra trường (`/bundles/[slug]`)** thông qua hẹn gặp trực tiếp tại các điểm công cộng an toàn quanh cụm trường và nhà ga Metro.
 
 ---
 
-## Kiến Trúc Hệ Thống & Ngăn Xếp Zero-Cost (5 Dịch Vụ Lõi)
+## Kiến Trúc Sản Xuất (Managed Cloud)
 
-- **Edge, DNS, WAF & Bot Protection:** Cloudflare (DNS, WAF, Email Routing, Cloudflare Turnstile chống bot không chặn nhầm IP Wifi Ký túc xá CGNAT).
-- **Web Runtime & Edge CDN:** Next.js 16.5.1 App Router (React 19, TypeScript `strict: true` + `noUncheckedIndexedAccess: true`), Tailwind CSS v4, `shadcn/ui`, Dynamic OG (`next/og`) cache biên `s-maxage=86400`.
-- **Database, Auth SSR, Realtime & Jobs:** Supabase PostgreSQL 16 (`ap-southeast-1` Singapore) + Drizzle ORM (`prepare: false` qua Transaction Pooler `:6543`), tìm kiếm tiếng Việt không dấu/sai chính tả `unaccent + pg_trgm + GIN Index`, `pg_cron` tự động hủy hẹn treo và dọn rác hằng đêm.
-- **Media CDN:** ImageKit.io — nén WebP `<= 200KB` tại trình duyệt di động, tự chuyển đổi `.HEIC` iPhone ở biên, tự động thu nhỏ ảnh thẻ danh sách `?tr=w-400,q-70,f-webp` (~25–35KB, tiết kiệm 5–6x băng thông) và thu hồi ảnh mồ côi tự động.
-- **Email & Observability:** Brevo HTTP REST API (2x Exponential Backoff Retry, bộ đếm hạn ngạch nguyên tử trên PostgreSQL bảo vệ quỹ OTP `.edu.vn`, chuyển mạch tự động sang Resend khi `>250/ngày` hoặc `429`), Sentry v11 (`dataCollection` khóa PII + `beforeSend` scrubber).
+Toàn bộ mã nguồn vận hành theo kiến trúc **Modular Monolith** trên một ngăn xếp đám mây duy nhất, không chứa hạ tầng thử nghiệm song song:
 
----
-
-## Điểm Nhấn Kỹ Thuật & Các Quyết Định Kiến Trúc (ADRs)
-
-Toàn bộ quyết định đánh đổi kỹ thuật, bảo mật và tài chính đều được ghi chép minh bạch tại thư mục [`docs/adr/`](./docs/adr/):
-
-1. [ADR-0001](./docs/adr/0001-rls-deny-all-and-server-actions-boundary.md) — **Dual-Layer Security Boundary**: 100% RLS + `REVOKE ALL` trên PostgREST (bảng, `vw_analytics_*`, hàm `pg_cron`) + khóa cứng `ALLOW_LOCAL_DEMO_AUTH` trên Production/Vercel.
-2. [ADR-0002](./docs/adr/0002-dynamic-age-gate-and-zero-id-card-pdpl-2025.md) — **Dynamic Age Gate (`Asia/Ho_Chi_Minh`) & Zero-ID-Card (PDPL 2025)**: Không lưu cờ vị thành niên tĩnh, không thu thập CCCD/Thẻ sinh viên, hỗ trợ tự phục vụ Xóa vĩnh viễn tài khoản.
-3. [ADR-0003](./docs/adr/0003-append-only-ledger-and-uuid-ordered-locking.md) — **Immutable Ledger, PIN Brute-Force Lockout & Cold-Start Feature Freeze**: Sổ cái Append-only có Trigger PostgreSQL, khóa dòng theo thứ tự UUID chống Deadlock, khóa PIN 6 số sau 5 lần sai + tắt mặc định UI đặt cọc CamCoin/PIN (`ENABLE_CAMCOIN_ECONOMY=false`) ở giai đoạn Cold-Start để cắt 60% ma sát & triệt tiêu tấn công báo bùng hẹn trả thù.
-4. [ADR-0004](./docs/adr/0004-zero-cost-finops-ceilings-and-mitigations.md) — **FinOps Reality Check (`100` vs `1.000` vs `5.000` MAU)**: Tính toán thẳng thắn điểm vỡ của từng gói Free Tier và biện pháp tối ưu (thumbnail `?tr=w-400`, tắt email Wishlist, gộp email chat 30 phút/lần, deep keepalive `SELECT 1`).
+- **Web & Compute:** Next.js `16.5.1` (App Router, Cache Components `'use cache'`, Partial Prerendering), React `19.3.1`, TypeScript strict (`noUncheckedIndexedAccess: true`), Tailwind CSS v4 (hệ màu **Warm Campus Minimalism**), `next/font/local` (`Be Vietnam Pro`).
+- **Database, Auth & Realtime:** Supabase PostgreSQL 16 + Drizzle ORM (`30` bảng dữ liệu, `21` migration chuẩn `0001..0021`), tìm kiếm tiếng Việt không dấu `unaccent + pg_trgm + tsvector GIN`, khóa PostgREST bằng RLS `DENY ALL`, xác thực Supabase SSR + Native Argon2id/scrypt dự phòng, Supabase Realtime kèm tự động chuyển sang Adaptive HTTP Delta Polling khi kênh gặp sự cố.
+- **Media Storage & Anti-EXIF:** Cloudflare R2 (SigV4) hoặc ImageKit CDN. Mọi ảnh tải lên bắt buộc là WebP đã tách sạch siêu dữ liệu vị trí `EXIF GPS / XMP` ngay tại máy chủ, giới hạn `<= 512KB` và thu hồi ảnh mồ côi qua Outbox.
+- **Email & Thông báo:** Transactional Outbox (`FOR UPDATE SKIP LOCKED`), hỗ trợ ưu tiên Telegram Bot (`Tùy chọn`, webhook có xác thực secret) và Email giao dịch qua Resend / Brevo (có đếm hạn ngạch nguyên tử bảo vệ OTP `.edu.vn`).
+- **Bảo mật & Quan sát vận hành:** Action Gateway 7 lớp Zero-Trust, Fail-Fast `.env` validation (`src/lib/env.ts`), Cloudflare Turnstile, mã hóa `AES-256-GCM` gắn `AAD` cho SĐT & tài khoản VietQR, Structured JSON Logging (`src/lib/logger.ts`) gắn `x-request-id` và bộ lọc PII đệ quy đồng nhất với Sentry v11.
 
 ---
 
-## Giới Hạn Kỹ Thuật Đã Nhận Diện Trung Thực
+## Luồng Nghiệp Vụ Thực Thi Đầu-Cuối (End-to-End)
 
-- **Môi trường test cục bộ (`PGlite`) vs. Production (`Supabase`):** Toàn bộ bộ unit/integration Vitest chạy trên PGlite (có thật `pg_trgm`, `unaccent`, Triggers, RLS) để đạt tốc độ CI `< 10s`, nhưng **không thay thế** kiểm chứng mạng thật trên Supabase Pooler `:6543` và PostgREST. Vì vậy dự án cung cấp sẵn 3 kịch bản kiểm chứng thực địa cho Staging/Production:
-  - `pnpm run verify:pentest` — Bắn HTTP thực tế với `NEXT_PUBLIC_SUPABASE_ANON_KEY` chứng minh PostgREST trả `401/403` trên bảng, Views và RPC.
-  - `pnpm run verify:benchmark -- --count=50000` — Nạp 50.000 tin đăng tiếng Việt đo `p50/p95/p99` & `EXPLAIN ANALYZE`.
-  - `pnpm run verify:dr-drill` — Diễn tập giải mã GPG AES-256 + `pg_restore` đo chính xác `RTO/RPO`.
-- **Giới hạn độ tuổi tự khai báo:** Do tuân thủ chính sách *Zero-ID-Card* (không thu thập CCCD), cổng độ tuổi `16+` dựa trên ngày sinh người dùng khai báo kết hợp bảo vệ khung giờ `07:00–19:00` và địa điểm công cộng có bảo vệ.
-- **Trình duyệt nội bộ Facebook/Zalo WebView:** Google chặn OAuth (`403 disallowed_useragent`) bên trong WebView; ứng dụng tích hợp `<InAppWebViewBanner />` phát hiện `FBAN/FBAV/Zalo` để hướng dẫn mở bằng Chrome/Safari 1 chạm và ưu tiên đăng nhập Email dự phòng.
+| Phân hệ | Route / Module | Cơ chế bảo đảm thực tế |
+| --- | --- | --- |
+| **Tìm kiếm & Khám phá** | `/`, `/search`, `/api/search/quick` | Full-text GIN `search_tsv`, từ điển tiếng lóng ĐH Hà Nội, bán kính Haversine trước `LIMIT`, phân trang keyset server-side |
+| **Đăng tin & Đổi sách** | `/sell`, `/sell/[listingId]/edit`, `/book-swap` | Ràng buộc tuổi `16–17` động (`Asia/Ho_Chi_Minh`), chặn vượt trần `3.000.000đ`, AI gợi ý từ ảnh (tùy chọn, đã bóc EXIF) |
+| **Combo dọn phòng** | `/bundles`, `/bundles/[slug]`, `/api/og/bundle-poster/[slug]` | Tự động gạch ngang món đã pass, sinh poster PNG `4:5` có mã QR trỏ về link cập nhật thời gian thực |
+| **Bảng tin Cần tìm** | `/wanted`, `/dashboard/wishlist` | Giới hạn 5 tin `OPEN` / tài khoản, chào món 1 chạm chống IDOR, tối đa 20 bộ lọc Wishlist tự động |
+| **Trả giá & Tặng 0đ** | `src/modules/catalog/offers.ts`, `giveaway-flash.ts` | Trả giá 1 chạm (`-5%/-10%/-15%`), khóa phiên tặng `0đ` ưu tiên `.edu.vn` 15 phút đầu, giữ suất nguyên tử 15 phút |
+| **Lịch hẹn & Bàn giao** | `/appointments/[id]`, `src/modules/appointments/` | ACID transaction + `FOR UPDATE`, ảnh chụp lịch sử giá/tên món/điểm hẹn, PIN/QR động 60s cửa sổ `T-2h`, VietQR P2P trực tiếp |
+| **Nhắn tin & Uy tín** | `/messages`, `/u/[username]`, `/dashboard/camcoin` | Chống gửi giả loại tin hệ thống, đánh giá mù hai chiều (chỉ cộng `trustScore` khi mở khóa), sổ cái CamCoin bất biến |
+| **Quản trị & PDPL 2025** | `/admin/*`, `/dashboard/privacy`, `/privacy` | Kiểm tra quyền RBAC tươi từ DB, tự phục vụ xóa vĩnh viễn tài khoản nguyên tử và xếp hàng xóa vật lý ảnh trên storage |
 
 ---
 
-## Khởi Chạy Cục Bộ (0 Tài Khoản Ngoài Trong 30 Giây)
+## Khởi Chạy Cục Bộ (PGlite — Không Cần Dịch Vụ Ngoài)
+
+Yêu cầu: Node.js `>= 20` và `pnpm`.
 
 ```bash
 pnpm install
+cp .env.example .env.local
+# Chỉnh DATABASE_URL=pglite://./.local-pgdata và ALLOW_LOCAL_DEMO_AUTH=true cho môi trường dev cục bộ
 pnpm db:migrate
 pnpm db:seed
 pnpm dev
 ```
 
-Chạy đầy đủ cổng kiểm định chất lượng:
+Ứng dụng chạy tại `http://localhost:3000`.
+
+---
+
+## Bộ Lệnh Kiểm Định Chất Lượng
+
 ```bash
-pnpm tsc --noEmit
+# 1. Kiểm tra ranh giới bảo mật, biến môi trường, cấm any/@ts-ignore
+pnpm verify:security-ast
+
+# 2. Kiểm tra kiểu TypeScript nghiêm ngặt & ESLint (bao gồm luật biên module)
+pnpm typecheck
 pnpm lint
+
+# 3. Toàn bộ Unit & Integration Test trên PGlite (51 tệp test)
 pnpm test
+
+# 4. Build Production (Next.js 16.5 Webpack + Cache Components)
 pnpm build
+
+# 5. Kiểm thử đầu-cuối Playwright (Mobile 390x844 & Desktop 1440x900)
+pnpm test:e2e
 ```
 
-Chi tiết triển khai Production, đăng ký tên miền `.id.vn` miễn phí 2 năm (VNNIC), cấu hình Cloudflare DNS/WAF/Turnstile và kịch bản gieo hạt 50–120 món đồ thật đầu tiên xem tại [DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md).
+Các kịch bản kiểm định thực địa trên Staging/Production PostgreSQL:
+
+- `pnpm verify:pentest` — Kiểm chứng PostgREST với `NEXT_PUBLIC_SUPABASE_ANON_KEY` bị chặn hoàn toàn bởi RLS.
+- `pnpm verify:benchmark -- --count=50000` — Đo độ trễ tìm kiếm ở quy mô 50.000 tin đăng.
+- `pnpm verify:dr-drill` — Diễn tập khôi phục bản sao lưu mã hóa GPG + `pg_restore`.
+
+Xem hướng dẫn triển khai vận hành đầy đủ tại [DEPLOYMENT_CHECKLIST.md](./DEPLOYMENT_CHECKLIST.md).

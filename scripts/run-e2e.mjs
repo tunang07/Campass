@@ -24,6 +24,20 @@ async function waitForHealth(url, timeoutMs = 45000) {
   throw new Error(`Timed out waiting for ${url}`);
 }
 
+function runStep(cmd, args, extraEnv) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, {
+      stdio: 'inherit',
+      env: extraEnv,
+    });
+    child.on('error', reject);
+    child.on('exit', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`${cmd} ${args.join(' ')} exited with code ${code}`));
+    });
+  });
+}
+
 async function main() {
   const e2eEnv = {
     ...process.env,
@@ -35,6 +49,28 @@ async function main() {
       (process.env.TURNSTILE_SECRET_KEY || '').trim() ||
       CLOUDFLARE_E2E_ALWAYS_PASS_SECRET_KEY,
   };
+
+  // Chuẩn bị sẵn CSDL PGlite cục bộ (migrate + seed tươi) ở NODE_ENV=development
+  // trước khi khởi động `next start` (chạy dưới NODE_ENV=production vốn cấm auto-seed).
+  const dbUrl = (process.env.DATABASE_URL || 'pglite://./.local-pgdata').trim();
+  if (dbUrl.startsWith('pglite://') || dbUrl.startsWith('memory://')) {
+    console.info('[CamPass E2E] Preparing local PGlite migrations & demo seed...');
+    const seedEnv = {
+      ...e2eEnv,
+      NODE_ENV: 'development',
+      DATABASE_URL: dbUrl,
+    };
+    await runStep(
+      process.execPath,
+      ['node_modules/tsx/dist/cli.mjs', 'scripts/db-migrate.ts'],
+      seedEnv
+    );
+    await runStep(
+      process.execPath,
+      ['node_modules/tsx/dist/cli.mjs', 'src/db/seed.ts'],
+      seedEnv
+    );
+  }
 
   console.info(
     `[CamPass E2E] Starting Next.js on :3100 with Turnstile siteKey=${e2eEnv.NEXT_PUBLIC_TURNSTILE_SITE_KEY}`

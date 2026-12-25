@@ -2,6 +2,7 @@ import React, { Suspense } from 'react';
 import { SavedItemsProvider } from '@/components/shared/SavedItemsContext';
 import { AccountWorkspaceShell } from '@/components/layout/AccountWorkspaceShell';
 import { HeaderAuthSkeleton } from '@/components/layout/HeaderAuthSkeleton';
+import { MobileBottomNav } from '@/components/layout/MobileBottomNav';
 import { StorefrontHeader } from '@/components/layout/StorefrontHeader';
 import { StorefrontHeaderAuthSlot } from '@/components/layout/StorefrontHeaderAuthSlot';
 
@@ -35,6 +36,10 @@ export default function AccountLayout({
             <AccountWorkspaceShell>{children}</AccountWorkspaceShell>
           </Suspense>
         </main>
+
+        <Suspense fallback={null}>
+          <MobileBottomNav />
+        </Suspense>
       </div>
     </SavedItemsProvider>
   );

@@ -16,8 +16,12 @@ export function MobileBottomNav({
   const { isAuthenticated: contextAuthenticated } = useSavedItems();
   const isAuthenticated = explicitAuthenticated ?? contextAuthenticated;
 
-  // Ẩn MobileBottomNav trên trang chi tiết sản phẩm để nhường đáy cho Sticky Bottom Action Bar
-  if (pathname.startsWith('/items/')) {
+  // Ẩn MobileBottomNav trên trang chi tiết sản phẩm, phòng chat full-bleed và form đăng tin
+  if (
+    pathname.startsWith('/items/') ||
+    pathname.startsWith('/messages') ||
+    pathname.startsWith('/sell')
+  ) {
     return null;
   }
 
@@ -46,7 +50,10 @@ export function MobileBottomNav({
       label: isAuthenticated ? 'Tài khoản' : 'Đăng nhập',
       href: isAuthenticated ? '/dashboard' : '/login',
       icon: User,
-      active: pathname.startsWith('/dashboard') || pathname === '/login',
+      active:
+        pathname.startsWith('/dashboard') ||
+        pathname.startsWith('/appointments') ||
+        pathname === '/login',
     },
   ];
 
@@ -63,8 +70,9 @@ export function MobileBottomNav({
             <Link
               key={item.href}
               href={item.href}
+              aria-current={item.active ? 'page' : undefined}
               className={cn(
-                'flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors',
+                'flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors',
                 item.accent
                   ? 'font-semibold text-[#065F46]'
                   : item.active

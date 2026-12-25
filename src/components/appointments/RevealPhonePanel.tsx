@@ -48,7 +48,7 @@ export function RevealPhonePanel({
         revealCount: res.data.revealCount,
       });
       setIsVisible(true);
-      toast.success('Đã mở xem SĐT liên hệ bảo mật (có ghi nhận audit log).');
+      toast.success('Đã hiển thị số điện thoại liên hệ.');
     });
   };
 
@@ -66,7 +66,7 @@ export function RevealPhonePanel({
       <div className="flex items-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50 p-3.5 text-xs text-zinc-600">
         <Lock className="h-4 w-4 shrink-0 text-zinc-500" />
         <span>
-          Số điện thoại được ẩn bảo mật và chỉ mở xem sau khi hai bên đã chốt lịch hẹn.
+          Số điện thoại sẽ mở sau khi hai bên chốt lịch hẹn.
         </span>
       </div>
     );
@@ -109,20 +109,12 @@ export function RevealPhonePanel({
     }
 
     return (
-      <div className="space-y-3 rounded-xl border border-emerald-200 bg-[#ECFDF5]/70 p-4 text-xs text-[#065F46]">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-start gap-2.5">
-            <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-[#047857]" />
-            <div>
-              <p className="font-bold text-zinc-900">
-                Số điện thoại liên hệ đã sẵn sàng
-              </p>
-              <p className="mt-0.5 leading-relaxed text-zinc-600">
-                Để bảo vệ quyền riêng tư, số điện thoại không hiển thị sẵn trên trang hay phòng
-                chat. Bấm nút bên dưới khi bạn cần liên hệ trực tiếp.
-              </p>
-            </div>
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-[#ECFDF5]/70 p-4 text-xs text-[#065F46]">
+        <div className="flex items-center gap-2.5">
+          <ShieldCheck className="h-5 w-5 shrink-0 text-[#047857]" />
+          <p className="font-semibold text-zinc-900">
+            Số điện thoại liên hệ đã sẵn sàng
+          </p>
         </div>
         <Button
           type="button"
@@ -225,7 +217,7 @@ export function RevealPhonePanel({
           <Button asChild size="sm" variant="default">
             <a href={`tel:${revealed.phone}`}>
               <PhoneCall className="h-3.5 w-3.5" />
-              Gọi điện ngay
+              Gọi điện
             </a>
           </Button>
           <Button asChild size="sm" variant="outline" className="bg-white">
@@ -235,15 +227,11 @@ export function RevealPhonePanel({
               rel="noopener noreferrer"
             >
               <ExternalLink className="h-3.5 w-3.5 text-sky-600" />
-              Nhắn qua Zalo
+              Nhắn Zalo
             </a>
           </Button>
         </div>
       ) : null}
-
-      <p className="text-[11px] text-emerald-800/80">
-        Đã mở xem bảo mật (lượt xem #{revealed.revealCount}).
-      </p>
     </div>
   );
 }

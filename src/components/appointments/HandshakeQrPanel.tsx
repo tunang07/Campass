@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState, useTransition } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import {
@@ -59,6 +59,8 @@ export function HandshakeQrPanel({
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [sellerInput, setSellerInput] = useState('');
   const [isPending, startTransition] = useTransition();
+  const refreshInFlightRef = useRef(false);
+  const autoRefreshedIsoRef = useRef<string | null>(null);
 
   const scheduledMs = scheduledAtIso ? new Date(scheduledAtIso).getTime() : null;
   const isSellerWithinWindow =
@@ -66,33 +68,52 @@ export function HandshakeQrPanel({
     Number.isNaN(scheduledMs) ||
     nowMs >= scheduledMs - HANDOVER_WINDOW_LEAD_MS;
 
-  const refreshBuyerQr = useCallback(async () => {
-    setIsRefreshing(true);
-    try {
-      const res = await getBuyerHandshakeQrAction({ appointmentId });
-      if (res.ok) {
-        setHandshakeQr(res.data.handshakeQr);
-        if (res.data.handshakeQr) {
-          setSecondsLeft(
-            computeSecondsRemaining(res.data.handshakeQr.expiresAtIso)
-          );
+  const refreshBuyerQr = useCallback(
+    async (manual = false) => {
+      if (refreshInFlightRef.current) return;
+      refreshInFlightRef.current = true;
+      setIsRefreshing(true);
+      try {
+        const res = await getBuyerHandshakeQrAction({ appointmentId });
+        if (res.ok) {
+          setHandshakeQr(res.data.handshakeQr);
+          if (res.data.handshakeQr) {
+            autoRefreshedIsoRef.current = null;
+            setSecondsLeft(
+              computeSecondsRemaining(res.data.handshakeQr.expiresAtIso)
+            );
+          }
+        } else if (manual) {
+          toast.error(res.message);
         }
+      } catch {
+        if (manual) {
+          toast.error('Mất kết nối tạm thời khi làm mới mã QR.');
+        }
+      } finally {
+        refreshInFlightRef.current = false;
+        setIsRefreshing(false);
       }
-    } finally {
-      setIsRefreshing(false);
-    }
-  }, [appointmentId]);
+    },
+    [appointmentId]
+  );
 
   useEffect(() => {
     if (viewerRole !== 'BUYER' || status !== 'CONFIRMED_RESERVED' || !handshakeQr) {
       return;
     }
 
+    const currentExpiryIso = handshakeQr.expiresAtIso;
     const timer = window.setInterval(() => {
-      const next = computeSecondsRemaining(handshakeQr.expiresAtIso);
+      const next = computeSecondsRemaining(currentExpiryIso);
       setSecondsLeft(next);
-      if (next <= 0) {
-        void refreshBuyerQr();
+      if (
+        next <= 0 &&
+        !refreshInFlightRef.current &&
+        autoRefreshedIsoRef.current !== currentExpiryIso
+      ) {
+        autoRefreshedIsoRef.current = currentExpiryIso;
+        void refreshBuyerQr(false);
       }
     }, 1000);
 
@@ -124,15 +145,14 @@ export function HandshakeQrPanel({
       return (
         <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-xs text-slate-600">
           <span>
-            Khu vực xác nhận bàn giao (mã QR xoay vòng 60s &amp; mã 6 số) tự động mở trong vòng{' '}
-            <strong>2 giờ</strong> trước giờ hẹn.
+            Mã xác nhận bàn giao sẽ mở trong vòng <strong>2 giờ</strong> trước giờ hẹn.
           </span>
           <Button
             type="button"
             size="sm"
             variant="outline"
             disabled={isRefreshing}
-            onClick={() => void refreshBuyerQr()}
+            onClick={() => void refreshBuyerQr(true)}
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
@@ -171,7 +191,7 @@ export function HandshakeQrPanel({
             <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-start">
               <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-900">
                 <QrCode className="h-4 w-4 text-[#047857]" />
-                Mã xác nhận bàn giao xoay vòng 60 giây
+                Mã QR bàn giao
               </span>
               <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-[#047857] tabular-nums">
                 Còn {secondsLeft}s
@@ -188,7 +208,7 @@ export function HandshakeQrPanel({
 
             <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
               <p className="text-[11px] font-medium text-slate-500">
-                Mã dự phòng 6 chữ số (đọc trực tiếp cho người bán khi không tiện quét camera):
+                Hoặc đọc mã 6 số cho người bán:
               </p>
               <p className="font-mono text-xl font-extrabold tracking-widest text-slate-900 tabular-nums">
                 {handshakeQr.fallbackCode6}
@@ -200,7 +220,7 @@ export function HandshakeQrPanel({
               size="sm"
               variant="outline"
               disabled={isRefreshing}
-              onClick={() => void refreshBuyerQr()}
+              onClick={() => void refreshBuyerQr(true)}
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
@@ -218,8 +238,7 @@ export function HandshakeQrPanel({
     return (
       <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-xs text-slate-600">
         <span>
-          Khu vực xác nhận bàn giao (quét QR hoặc nhập mã 6 số) tự động mở trong vòng{' '}
-          <strong>2 giờ</strong> trước giờ hẹn để chống chốt ảo từ xa.
+          Xác nhận bàn giao sẽ mở trong vòng <strong>2 giờ</strong> trước giờ hẹn.
         </span>
         <Button
           type="button"
@@ -237,19 +256,25 @@ export function HandshakeQrPanel({
   const handleSellerVerify = (e: React.FormEvent) => {
     e.preventDefault();
     startTransition(async () => {
-      const res = await completeAppointmentWithHandshakeAction({
-        appointmentId,
-        handshakeInput: sellerInput.trim(),
-      });
-      if (!res.ok) {
-        toast.error(res.message);
-        return;
+      try {
+        const res = await completeAppointmentWithHandshakeAction({
+          appointmentId,
+          handshakeInput: sellerInput.trim(),
+        });
+        if (!res.ok) {
+          toast.error(res.message);
+          return;
+        }
+        toast.success(
+          'Xác thực bàn giao thành công! Đã hoàn tất pass đồ và cộng nhiệt độ uy tín.'
+        );
+        setSellerInput('');
+        router.refresh();
+      } catch {
+        toast.error(
+          'Mất kết nối tạm thời khi xác thực bàn giao. Vui lòng thử lại.'
+        );
       }
-      toast.success(
-        'Xác thực bàn giao thành công! Đã hoàn tất pass đồ và cộng nhiệt độ uy tín.'
-      );
-      setSellerInput('');
-      router.refresh();
     });
   };
 
@@ -260,7 +285,7 @@ export function HandshakeQrPanel({
     >
       <div className="flex items-center gap-1.5 text-xs font-bold text-[#065F46]">
         <QrCode className="h-4 w-4 text-[#047857]" />
-        Khu vực xác nhận bàn giao (QR Handshake / Mã 6 số)
+        Xác nhận bàn giao
       </div>
 
       {mustUsePin ? (
@@ -275,14 +300,14 @@ export function HandshakeQrPanel({
       ) : null}
 
       <Label htmlFor="seller-handshake-input" className="text-xs text-slate-700">
-        Quét mã QR trên máy người mua hoặc nhập mã 6 số người mua đọc trực tiếp tại điểm hẹn:
+        Nhập mã 6 số từ người mua:
       </Label>
       <div className="flex flex-col gap-2 sm:flex-row">
         <Input
           id="seller-handshake-input"
           value={sellerInput}
           onChange={(e) => setSellerInput(e.target.value)}
-          placeholder="Nhập mã 6 số hoặc chuỗi cp1..."
+          placeholder="Nhập mã 6 số..."
           className="bg-white font-mono text-sm"
           maxLength={160}
         />

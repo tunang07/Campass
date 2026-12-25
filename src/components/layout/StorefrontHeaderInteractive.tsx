@@ -27,9 +27,11 @@ export { HEADER_SEARCH_PLACEHOLDER, HeaderCategorySubnav, CampusClusterPicker };
 const CLUSTER_TO_BUNDLE_AREA: Partial<Record<CampusClusterSlug, string>> = {
   'bach-kinh-xay': 'bach-kinh-xay',
   'cau-giay': 'cau-giay',
-  'hoa-lac': 'fpt-hoa-lac',
-  'dong-da': 'chua-lang',
+  'hoa-lac': 'hoa-lac',
+  'dong-da': 'dong-da',
+  'thanh-xuan': 'thanh-xuan',
   'ha-dong': 'ha-dong',
+  'gia-lam': 'gia-lam',
 };
 
 const CLUSTER_TO_BOOK_SWAP_UNI: Partial<Record<CampusClusterSlug, string>> = {
@@ -39,6 +41,7 @@ const CLUSTER_TO_BOOK_SWAP_UNI: Partial<Record<CampusClusterSlug, string>> = {
   'dong-da': 'FTU',
   'ha-dong': 'PTIT',
   'thanh-xuan': 'VNU',
+  'gia-lam': 'VNUA',
 };
 
 export function HeaderSavedHeartButton(): React.JSX.Element {
@@ -47,7 +50,7 @@ export function HeaderSavedHeartButton(): React.JSX.Element {
     <Link
       href="/dashboard/saved"
       aria-label="Tin đã lưu"
-      className="relative inline-flex h-10 w-10 items-center justify-center rounded-lg text-[#57534E] transition-colors hover:bg-[#F5F3EE] hover:text-[#1C1917]"
+      className="relative hidden h-10 w-10 items-center justify-center rounded-lg text-[#57534E] transition-colors hover:bg-[#F5F3EE] hover:text-[#1C1917] sm:inline-flex"
     >
       <Heart className="h-[18px] w-[18px]" strokeWidth={1.75} />
       {savedCount > 0 ? (

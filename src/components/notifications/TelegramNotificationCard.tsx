@@ -17,6 +17,7 @@ import {
   getMyNotificationStatusAction,
   type UserNotificationStatusDto,
 } from '@/actions/notification.actions';
+import { ConfirmActionDialog } from '@/components/shared/ConfirmActionDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 
@@ -30,74 +31,102 @@ export function TelegramNotificationCard({
     url: string;
     expiresAtIso: string;
   } | null>(null);
+  const [confirmDisconnectOpen, setConfirmDisconnectOpen] = useState(false);
   const [isPending, startTransition] = useTransition();
 
   const handleConnect = () => {
     startTransition(async () => {
-      const res = await createTelegramConnectLinkAction();
-      if (!res.ok) {
-        toast.error(res.message);
-        return;
-      }
+      try {
+        const res = await createTelegramConnectLinkAction();
+        if (!res.ok) {
+          toast.error(res.message);
+          return;
+        }
 
-      if (!res.data.enabled || !res.data.deepLinkUrl || !res.data.expiresAtIso) {
-        toast.info(
-          'Bot Telegram chưa được bật trên môi trường này. Hệ thống vẫn gửi Email gộp mỗi 2 giờ.'
+        if (
+          !res.data.enabled ||
+          !res.data.deepLinkUrl ||
+          !res.data.expiresAtIso
+        ) {
+          toast.info(
+            'Thông báo Telegram tạm chưa khả dụng. Bạn vẫn nhận thông báo qua Email.'
+          );
+          return;
+        }
+
+        setPendingDeepLink({
+          url: res.data.deepLinkUrl,
+          expiresAtIso: res.data.expiresAtIso,
+        });
+        const opened = window.open(
+          res.data.deepLinkUrl,
+          '_blank',
+          'noopener,noreferrer'
         );
-        return;
+        if (opened) {
+          toast.success(
+            'Đã mở Telegram — bấm Start để kích hoạt thông báo tức thì (hiệu lực 10 phút).'
+          );
+        } else {
+          toast.info(
+            'Trình duyệt chặn mở tab tự động — hãy bấm vào nút "Mở liên kết Telegram" ngay bên dưới.'
+          );
+        }
+      } catch {
+        toast.error('Mất kết nối tạm thời khi tạo liên kết Telegram.');
       }
-
-      setPendingDeepLink({
-        url: res.data.deepLinkUrl,
-        expiresAtIso: res.data.expiresAtIso,
-      });
-      window.open(res.data.deepLinkUrl, '_blank', 'noopener,noreferrer');
-      toast.success(
-        'Đã mở Telegram — bấm Start để kích hoạt thông báo tức thì (hiệu lực 10 phút).'
-      );
     });
   };
 
   const handleDisconnect = () => {
     startTransition(async () => {
-      const res = await disconnectTelegramAction();
-      if (!res.ok) {
-        toast.error(res.message);
-        return;
+      try {
+        const res = await disconnectTelegramAction();
+        if (!res.ok) {
+          toast.error(res.message);
+          return;
+        }
+        setStatus((prev) => ({ ...prev, telegramConnected: false }));
+        setPendingDeepLink(null);
+        setConfirmDisconnectOpen(false);
+        toast.success('Đã tắt thông báo Telegram.');
+      } catch {
+        toast.error('Không thể ngắt kết nối Telegram lúc này. Vui lòng thử lại.');
       }
-      setStatus((prev) => ({ ...prev, telegramConnected: false }));
-      setPendingDeepLink(null);
-      toast.success('Đã tắt thông báo Telegram.');
     });
   };
 
   const handleRefreshStatus = () => {
     startTransition(async () => {
-      const res = await getMyNotificationStatusAction();
-      if (!res.ok) {
-        toast.error(res.message);
-        return;
-      }
-      setStatus(res.data);
-      if (res.data.telegramConnected) {
-        setPendingDeepLink(null);
-        toast.success('Đã xác nhận kết nối Telegram thành công!');
-      } else {
-        toast.info('Chưa thấy xác nhận /start từ Telegram.');
+      try {
+        const res = await getMyNotificationStatusAction();
+        if (!res.ok) {
+          toast.error(res.message);
+          return;
+        }
+        setStatus(res.data);
+        if (res.data.telegramConnected) {
+          setPendingDeepLink(null);
+          toast.success('Đã xác nhận kết nối Telegram thành công!');
+        } else {
+          toast.info('Chưa thấy xác nhận /start từ Telegram.');
+        }
+      } catch {
+        toast.error('Không thể kiểm tra trạng thái Telegram lúc này.');
       }
     });
   };
 
   return (
-    <section className="rounded-xl border border-zinc-200 bg-white p-5">
+    <section className="rounded-xl border border-[#E7E5E0] bg-white p-5">
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-50 text-sky-600">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#ECFDF5] text-[#065F46]">
               <Send className="h-4 w-4" />
             </span>
-            <h2 className="text-sm font-semibold text-zinc-900">
-              Nhận tin hỏi mua tức thì qua Telegram (1 chạm — hỗ trợ iPhone)
+            <h2 className="text-sm font-semibold text-[#1C1917]">
+              Thông báo qua Telegram
             </h2>
             {status.telegramConnected ? (
               <Badge variant="edu">
@@ -108,10 +137,10 @@ export function TelegramNotificationCard({
               <Badge variant="neutral">Chưa kết nối</Badge>
             )}
           </div>
-          <p className="text-xs leading-relaxed text-zinc-600">
+          <p className="text-xs text-[#57534E]">
             {status.telegramConnected
-              ? 'Tin nhắn hỏi mua, trả giá 1 chạm, chào món Cần tìm và nhắc hẹn 2 giờ sẽ báo ngay qua Telegram (miễn phí, không trễ trên iOS).'
-              : 'iPhone không hỗ trợ thông báo đẩy ổn định từ trình duyệt. Nối Telegram 1 chạm để nhận báo tin tức thì; nếu tắt, hệ thống gửi Email gộp tối đa 1 lần / 2 giờ.'}
+              ? 'Tin nhắn, trả giá và lịch hẹn mới sẽ được gửi ngay qua Telegram.'
+              : 'Nhận thông báo tin nhắn mới và nhắc lịch hẹn ngay trên Telegram.'}
           </p>
         </div>
 
@@ -122,7 +151,7 @@ export function TelegramNotificationCard({
               variant="outline"
               size="sm"
               disabled={isPending}
-              onClick={handleDisconnect}
+              onClick={() => setConfirmDisconnectOpen(true)}
             >
               {isPending ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -143,14 +172,14 @@ export function TelegramNotificationCard({
               ) : (
                 <BellRing className="h-3.5 w-3.5" />
               )}
-              Kết nối Telegram 1 chạm
+              Kết nối Telegram
             </Button>
           )}
         </div>
       </div>
 
       {pendingDeepLink && !status.telegramConnected ? (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3.5 py-2.5 text-xs text-sky-950">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-[#ECFDF5]/60 px-3.5 py-2.5 text-xs text-[#1C1917]">
           <div className="flex flex-wrap items-center gap-2">
             <span>
               Mở Telegram và nhấn <strong>Start</strong> trong vòng 10 phút:
@@ -159,10 +188,10 @@ export function TelegramNotificationCard({
               href={pendingDeepLink.url}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 font-semibold text-sky-700 underline"
+              className="inline-flex min-h-9 items-center gap-1 rounded-md bg-[#065F46] px-3 py-1.5 font-semibold text-white hover:bg-[#047857]"
             >
               Mở liên kết Telegram
-              <ExternalLink className="h-3 w-3" />
+              <ExternalLink className="h-3.5 w-3.5" />
             </a>
           </div>
           <Button
@@ -177,6 +206,18 @@ export function TelegramNotificationCard({
           </Button>
         </div>
       ) : null}
+
+      <ConfirmActionDialog
+        open={confirmDisconnectOpen}
+        onOpenChange={setConfirmDisconnectOpen}
+        title="Ngắt kết nối thông báo Telegram?"
+        description="Sau khi tắt, bạn sẽ không còn nhận tin báo tức thì qua Telegram. Hệ thống vẫn duy trì gửi email gộp định kỳ khi có tin nhắn hoặc lịch hẹn mới."
+        confirmLabel="Ngắt kết nối"
+        cancelLabel="Giữ kết nối"
+        variant="danger"
+        pending={isPending}
+        onConfirm={handleDisconnect}
+      />
     </section>
   );
 }

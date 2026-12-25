@@ -43,8 +43,7 @@ export function SellerTrustAndMetroCard({
         <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
           <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
           <p className="leading-relaxed">
-            Gặp mặt tại điểm công cộng an toàn (quy định cho dưới 18 tuổi, khung giờ 07:00 –
-            19:00).
+            Hẹn gặp trong khung 07:00 – 19:00 tại điểm công cộng.
           </p>
         </div>
       ) : null}

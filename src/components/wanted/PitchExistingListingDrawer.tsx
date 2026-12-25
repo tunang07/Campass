@@ -81,7 +81,7 @@ export function PitchExistingListingDrawer({
       >
         <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
           <DrawerTitle className="text-sm font-bold text-slate-900">
-            Chào món của bạn trong 1 chạm
+            Chào món của bạn
           </DrawerTitle>
           <DrawerDescription className="sr-only">
             Chọn 1 tin đăng đang hoạt động của bạn để gửi chào
@@ -107,7 +107,7 @@ export function PitchExistingListingDrawer({
           {viewerActiveListings.length === 0 ? (
             <div className="space-y-3 py-4 text-center">
               <p className="text-xs text-slate-600">
-                Bạn chưa có tin đăng nào đang hiển thị (ACTIVE) để chào món.
+                Bạn chưa có tin đăng nào đang mở để chào món.
               </p>
               <Button asChild size="sm">
                 <Link href="/sell">

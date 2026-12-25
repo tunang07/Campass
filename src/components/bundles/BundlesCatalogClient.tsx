@@ -38,9 +38,11 @@ export function BundlesCatalogClient({
       all: bundles.length,
       'bach-kinh-xay': 0,
       'cau-giay': 0,
-      'fpt-hoa-lac': 0,
-      'chua-lang': 0,
+      'hoa-lac': 0,
+      'dong-da': 0,
+      'thanh-xuan': 0,
       'ha-dong': 0,
+      'gia-lam': 0,
     };
     for (const opt of BUNDLE_AREA_FILTER_OPTIONS) {
       if (!opt.district) continue;

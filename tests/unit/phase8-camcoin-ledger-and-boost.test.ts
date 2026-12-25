@@ -96,6 +96,7 @@ describe('Phase 8 DoD — Immutable CamCoin Ledger Trigger, 5x Concurrent Boost 
           listingId: giveawayListing.id,
           meetupLandmarkId: 1,
           meetupScheduledAt: meetupAt,
+          stakeCamCoin: true,
         },
         testDb,
         now

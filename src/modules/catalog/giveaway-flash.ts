@@ -6,14 +6,22 @@ import { z } from 'zod';
 import { db, type AppDatabase } from '@/db';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
 import {
+  categories,
   giveawayClaims,
+  hanoiLandmarks,
   listings,
   meetupAppointments,
   users,
 } from '@/db/schema';
-import { getVietnamCurrentYmd } from '@/lib/age-guard';
+import {
+  evaluateDynamicAgeTier,
+  getVietnamCurrentYmd,
+} from '@/lib/age-guard';
 import { invalidateListingCaches } from '@/lib/cache';
-import { EARLY_ACCESS_WINDOW_MS } from '@/lib/early-access-guard';
+import {
+  EARLY_ACCESS_WINDOW_MS,
+  evaluateGiveawayEarlyAccess,
+} from '@/lib/early-access-guard';
 import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/lib/outbox';
 import { canClaimGiveaway } from '@/modules/trust';
 
@@ -181,9 +189,13 @@ export async function claimFlashGiveawayInDomain(
             id: listings.id,
             slug: listings.slug,
             sellerId: listings.sellerId,
+            categoryId: listings.categoryId,
+            landmarkId: listings.landmarkId,
+            priceVnd: listings.priceVnd,
             isGiveaway: listings.isGiveaway,
             status: listings.status,
             flashDropStartsAt: listings.flashDropStartsAt,
+            createdAt: listings.createdAt,
             deletedAt: listings.deletedAt,
           })
           .from(listings)
@@ -194,10 +206,14 @@ export async function claimFlashGiveawayInDomain(
         const claimerRows = await tx
           .select({
             id: users.id,
+            dateOfBirth: users.dateOfBirth,
             isBanned: users.isBanned,
             deletedAt: users.deletedAt,
             mannerTempCelsius: users.mannerTempCelsius,
             isEduVerified: users.isEduVerified,
+            trustScore: users.trustScore,
+            completedPassesCount: users.completedPassesCount,
+            noShowFlags: users.noShowFlags,
           })
           .from(users)
           .where(eq(users.id, claimerId))
@@ -244,14 +260,26 @@ export async function claimFlashGiveawayInDomain(
 
           const idemClaim = idemRows[0];
           if (idemClaim) {
+            const isActiveReplay =
+              idemClaim.status === 'CONVERTED_TO_APPOINTMENT' ||
+              (idemClaim.status === 'HOLDING' &&
+                idemClaim.expiresAt.getTime() > now.getTime());
+            if (isActiveReplay) {
+              return {
+                ok: true,
+                outcome: 'IDEMPOTENT_REPLAY',
+                message: 'Bạn đang giữ suất nhận món đồ tặng 0đ này.',
+                claimId: idemClaim.id,
+                listingId: idemClaim.listingId,
+                listingSlug: idemClaim.listingSlug,
+                expiresAtIso: idemClaim.expiresAt.toISOString(),
+              };
+            }
             return {
-              ok: true,
-              outcome: 'IDEMPOTENT_REPLAY',
-              message: 'Bạn đang giữ suất nhận món đồ tặng 0đ này.',
-              claimId: idemClaim.id,
-              listingId: idemClaim.listingId,
-              listingSlug: idemClaim.listingSlug,
-              expiresAtIso: idemClaim.expiresAt.toISOString(),
+              ok: false,
+              outcome: 'ALREADY_CLAIMED',
+              message:
+                'Suất giữ chỗ 15 phút trước đó của giao dịch này đã hết hạn hoặc đã hủy.',
             };
           }
         }
@@ -314,6 +342,46 @@ export async function claimFlashGiveawayInDomain(
           };
         }
 
+        // 3.5. Ràng buộc an toàn học đường cho thành viên 16–17 tuổi (chặn danh mục 18+ hoặc điểm hẹn ngoài Safe-Spot)
+        const claimerAgeTier = evaluateDynamicAgeTier(claimer.dateOfBirth, now);
+        if (claimerAgeTier === 'UNDER_16') {
+          return {
+            ok: false,
+            outcome: 'USER_RESTRICTED',
+            message: 'CamPass chỉ hỗ trợ thành viên từ đủ 16 tuổi trở lên.',
+          };
+        }
+        if (claimerAgeTier === 'MINOR_16_17') {
+          const [catRows, lmRows] = await Promise.all([
+            tx
+              .select({ requiresAdult18Plus: categories.requiresAdult18Plus })
+              .from(categories)
+              .where(eq(categories.id, listing.categoryId))
+              .limit(1),
+            tx
+              .select({ isMinorSafeSpot: hanoiLandmarks.isMinorSafeSpot })
+              .from(hanoiLandmarks)
+              .where(eq(hanoiLandmarks.id, listing.landmarkId))
+              .limit(1),
+          ]);
+          if (catRows[0]?.requiresAdult18Plus) {
+            return {
+              ok: false,
+              outcome: 'USER_RESTRICTED',
+              message:
+                'Danh mục món đồ này yêu cầu thành viên từ đủ 18 tuổi trở lên.',
+            };
+          }
+          if (lmRows[0] && !lmRows[0].isMinorSafeSpot) {
+            return {
+              ok: false,
+              outcome: 'USER_RESTRICTED',
+              message:
+                'Thành viên 16–17 tuổi chỉ được nhận đồ tại Điểm hẹn công cộng an toàn có bảo vệ.',
+            };
+          }
+        }
+
         if (listing.flashDropStartsAt !== null) {
           const opensAt = claimer.isEduVerified
             ? new Date(
@@ -332,9 +400,39 @@ export async function claimFlashGiveawayInDomain(
                 : 'Phiên chợ 0đ chưa tới giờ mở (sinh viên đã xác thực .edu.vn được vào sớm hơn 15 phút).',
             };
           }
+        } else {
+          // CRIT-04: Tin tặng 0đ thông thường (flashDropStartsAt === null) vẫn bắt buộc qua cổng ưu tiên 15 phút .edu.vn
+          const earlyAccess = evaluateGiveawayEarlyAccess({
+            listing: {
+              priceVnd: listing.priceVnd,
+              isGiveaway: listing.isGiveaway,
+              sellerId: listing.sellerId,
+              createdAt: listing.createdAt,
+            },
+            viewer: {
+              id: claimer.id,
+              isEduVerified: claimer.isEduVerified,
+              trustScore: claimer.trustScore,
+              completedPassesCount: claimer.completedPassesCount,
+              noShowFlags: claimer.noShowFlags,
+            },
+            now,
+          });
+
+          if (!earlyAccess.allowed) {
+            return {
+              ok: false,
+              outcome: 'NOT_OPEN_YET',
+              opensAtIso: earlyAccess.unlockAtIso ?? undefined,
+              message:
+                earlyAccess.reason ??
+                'Tin tặng 0đ đang trong 15 phút ưu tiên sinh viên đã xác thực .edu.vn (chống gom đồ bán lại).',
+            };
+          }
         }
 
         // 4. Khóa công bằng tối đa 2 món 0đ/ngày theo múi giờ Asia/Ho_Chi_Minh (UTC+7)
+        //    Tính cả các lượt giữ chỗ đã hết hạn/hủy trong ngày để chặn trò giam suất 15 phút lặp vô hạn!
         const { startUtc, endUtc } = getVietnamDayBoundsUtc(now);
         const dayCountRows = await tx
           .select({
@@ -347,6 +445,8 @@ export async function claimFlashGiveawayInDomain(
               inArray(giveawayClaims.status, [
                 'HOLDING',
                 'CONVERTED_TO_APPOINTMENT',
+                'EXPIRED_RELEASED',
+                'CANCELLED',
               ]),
               gte(giveawayClaims.createdAt, startUtc),
               lt(giveawayClaims.createdAt, endUtc)
@@ -476,6 +576,7 @@ export async function claimFlashGiveawayInDomain(
             id: giveawayClaims.id,
             listingId: giveawayClaims.listingId,
             expiresAt: giveawayClaims.expiresAt,
+            status: giveawayClaims.status,
             listingSlug: listings.slug,
           })
           .from(giveawayClaims)
@@ -490,14 +591,26 @@ export async function claimFlashGiveawayInDomain(
 
         const existing = existingRows[0];
         if (existing) {
+          const isActiveReplay =
+            existing.status === 'CONVERTED_TO_APPOINTMENT' ||
+            (existing.status === 'HOLDING' &&
+              existing.expiresAt.getTime() > now.getTime());
+          if (isActiveReplay) {
+            return {
+              ok: true,
+              outcome: 'IDEMPOTENT_REPLAY',
+              message: 'Bạn đang giữ suất nhận món đồ tặng 0đ này.',
+              claimId: existing.id,
+              listingId: existing.listingId,
+              listingSlug: existing.listingSlug,
+              expiresAtIso: existing.expiresAt.toISOString(),
+            };
+          }
           return {
-            ok: true,
-            outcome: 'IDEMPOTENT_REPLAY',
-            message: 'Bạn đang giữ suất nhận món đồ tặng 0đ này.',
-            claimId: existing.id,
-            listingId: existing.listingId,
-            listingSlug: existing.listingSlug,
-            expiresAtIso: existing.expiresAt.toISOString(),
+            ok: false,
+            outcome: 'ALREADY_CLAIMED',
+            message:
+              'Suất giữ chỗ 15 phút trước đó của giao dịch này đã hết hạn hoặc đã hủy.',
           };
         }
       }
@@ -524,6 +637,14 @@ export async function releaseExpiredGiveawayHoldInDb(
   const now = params.now ?? new Date();
 
   const txResult = await database.transaction(async (tx) => {
+    // Khóa listings TRƯỚC giveaway_claims (khớp thứ tự với claimGiveawayListingAtomicInDb để chống AB/BA deadlock)
+    await tx
+      .select({ id: listings.id })
+      .from(listings)
+      .where(eq(listings.id, params.listingId))
+      .limit(1)
+      .for('update');
+
     const claimRows = await tx
       .select({
         id: giveawayClaims.id,

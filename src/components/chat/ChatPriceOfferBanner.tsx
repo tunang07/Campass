@@ -39,7 +39,7 @@ export function ChatPriceOfferBanner({
         <div className="flex flex-col justify-between gap-2.5 sm:flex-row sm:items-center">
           <div className="space-y-0.5">
             <div className="flex flex-wrap items-center gap-1.5">
-              <Badge variant="warning">Đề nghị trả giá văn minh</Badge>
+              <Badge variant="warning">Đề nghị trả giá</Badge>
               <span className="font-semibold text-amber-900 tabular-nums">
                 -{livePriceOffer.discountPercent}%
               </span>

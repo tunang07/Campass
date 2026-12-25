@@ -1,5 +1,4 @@
 import Link from 'next/link';
-import { redirect } from 'next/navigation';
 import { Clock, MessageSquare, PackageOpen, ShieldAlert } from 'lucide-react';
 import type { SafeSpotChoice } from '@/components/appointments/MeetupProposalSheet';
 import {
@@ -8,8 +7,7 @@ import {
   type ChatActivePriceOfferDto,
   type ChatMessageDto,
 } from '@/components/chat/RealtimeChatRoom';
-import { evaluateDynamicAgeTier } from '@/lib/age-guard';
-import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
+import { requireAccountPageUser } from '@/lib/dal/page-guard';
 import { getEnv } from '@/lib/env';
 import { getOptimizedImageKitUrl } from '@/lib/imagekit-url';
 import {
@@ -62,15 +60,7 @@ export default async function MessagesPage({
     draft?: string;
   }>;
 }): Promise<React.JSX.Element> {
-  let profile: Awaited<ReturnType<typeof requireUser>>;
-  try {
-    profile = await requireUser();
-  } catch (error) {
-    if (isDalAuthorizationError(error) && error.code === 'ONBOARDING_REQUIRED') {
-      redirect('/onboarding');
-    }
-    redirect('/login?next=/messages');
-  }
+  const profile = await requireAccountPageUser('/messages');
 
   const params = await searchParams;
 
@@ -203,10 +193,7 @@ export default async function MessagesPage({
     counterpartyFullName = draftListingContext.sellerFullName;
     counterpartyHandle = formatUsernameHandle(draftListingContext.sellerUsername);
     counterpartyIsEduVerified = draftListingContext.sellerIsEduVerified;
-    if (
-      evaluateDynamicAgeTier(draftListingContext.sellerDateOfBirth) ===
-      'MINOR_16_17'
-    ) {
+    if (draftListingContext.sellerIsMinor1617) {
       involvesMinor1617 = true;
     }
 
@@ -356,6 +343,11 @@ export default async function MessagesPage({
                   const previewLine = latestMsg
                     ? `${latestMsg.senderId === profile.id ? 'Bạn: ' : ''}${latestMsg.content}`
                     : 'Chưa có tin nhắn';
+                  const unreadCount = active
+                    ? 0
+                    : conv.buyerId === profile.id
+                      ? conv.unreadCountBuyer
+                      : conv.unreadCountSeller;
 
                   return (
                     <Link
@@ -364,11 +356,13 @@ export default async function MessagesPage({
                       className={cn(
                         'flex items-center gap-3 rounded-xl border p-2.5 transition-colors',
                         active
-                          ? 'border-[#047857] bg-[#ECFDF5]/70'
-                          : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
+                          ? 'border-[#065F46] bg-[#ECFDF5]/70'
+                          : unreadCount > 0
+                            ? 'border-emerald-200 bg-[#ECFDF5]/35 hover:border-emerald-300'
+                            : 'border-[#E7E5E0] bg-white hover:border-[#D6D3CD] hover:bg-[#FAF9F6]'
                       )}
                     >
-                      <div className="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-slate-100">
+                      <div className="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-[#F5F3EE]">
                         {thumb ? (
                           <img
                             src={thumb}
@@ -376,7 +370,7 @@ export default async function MessagesPage({
                             className="h-full w-full object-cover"
                           />
                         ) : (
-                          <div className="flex h-full w-full items-center justify-center text-slate-400">
+                          <div className="flex h-full w-full items-center justify-center text-[#78716C]">
                             <PackageOpen className="h-5 w-5" />
                           </div>
                         )}
@@ -385,23 +379,40 @@ export default async function MessagesPage({
                       <div className="min-w-0 flex-1 space-y-0.5">
                         {/* Hàng 1: Tên đối phương + Mốc thời gian tin nhắn cuối */}
                         <div className="flex items-baseline justify-between gap-2">
-                          <p className="truncate text-sm font-semibold text-slate-900">
+                          <p className="truncate text-sm font-semibold text-[#1C1917]">
                             {cpUser?.fullName ?? 'Thành viên CamPass'}
                           </p>
-                          <span className="shrink-0 text-xs text-slate-500 tabular-nums">
+                          <span className="shrink-0 text-xs text-[#78716C] tabular-nums">
                             {timeLabel}
                           </span>
                         </div>
 
                         {/* Hàng 2: Tên món đồ + giá rút gọn */}
-                        <p className="truncate text-xs font-medium text-emerald-700 tabular-nums">
+                        <p className="truncate text-xs font-medium text-[#065F46] tabular-nums">
                           {cleanTitle} • {compactPrice}
                         </p>
 
-                        {/* Hàng 3: Preview 1 dòng tin nhắn gần nhất */}
-                        <p className="truncate text-xs text-slate-500">
-                          {previewLine}
-                        </p>
+                        {/* Hàng 3: Preview 1 dòng tin nhắn gần nhất + Badge chưa đọc */}
+                        <div className="flex items-center justify-between gap-2">
+                          <p
+                            className={cn(
+                              'truncate text-xs',
+                              unreadCount > 0
+                                ? 'font-semibold text-[#1C1917]'
+                                : 'text-[#57534E]'
+                            )}
+                          >
+                            {previewLine}
+                          </p>
+                          {unreadCount > 0 ? (
+                            <span
+                              aria-label={`${unreadCount} tin nhắn chưa đọc`}
+                              className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-[#065F46] px-1.5 text-[11px] font-bold text-white tabular-nums"
+                            >
+                              {unreadCount > 99 ? '99+' : unreadCount}
+                            </span>
+                          ) : null}
+                        </div>
                       </div>
                     </Link>
                   );
@@ -420,6 +431,7 @@ export default async function MessagesPage({
         >
           {selectedConv ? (
             <RealtimeChatRoom
+              key={selectedConv.id}
               conversationId={selectedConv.id}
               currentUserId={profile.id}
               counterpartyFullName={counterpartyFullName}
@@ -451,6 +463,7 @@ export default async function MessagesPage({
             />
           ) : draftListingContext ? (
             <RealtimeChatRoom
+              key={`draft:${draftListingContext.listingId}`}
               conversationId={null}
               currentUserId={profile.id}
               counterpartyFullName={counterpartyFullName}

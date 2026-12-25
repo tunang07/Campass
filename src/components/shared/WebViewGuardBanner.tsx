@@ -75,12 +75,11 @@ export function WebViewGuideSheet({
             </span>
           </div>
           <DrawerTitle className="mt-2">
-            Mở bằng {targetBrowser} để đăng nhập Google &amp; tải ảnh mượt nhất
+            Mở bằng {targetBrowser} để đăng nhập Google
           </DrawerTitle>
           <DrawerDescription>
-            Trình duyệt nội bộ của {detection.hostApp ?? 'Facebook / Zalo'} chặn đăng nhập Google
-            OAuth (lỗi 403) và hay gặp lỗi khi chọn ảnh iPhone <code>.HEIC</code>. Bạn vẫn có thể
-            xem tin thoải mái ngay tại đây, hoặc chuyển sang {targetBrowser} trong 2 giây:
+            Trình duyệt trong ứng dụng {detection.hostApp ?? 'Facebook / Zalo'} không hỗ trợ đăng
+            nhập Google. Chuyển sang {targetBrowser} để tiếp tục:
           </DrawerDescription>
         </DrawerHeader>
 
@@ -124,7 +123,7 @@ export function WebViewGuideSheet({
                 onClick={handleOpenAndroidChrome}
               >
                 <ExternalLink className="h-4 w-4" />
-                Mở ngay bằng Google Chrome (1 chạm)
+                Mở bằng Google Chrome
               </Button>
             ) : null}
 
@@ -143,7 +142,7 @@ export function WebViewGuideSheet({
               ) : (
                 <>
                   <Copy className="h-4 w-4" />
-                  Sao chép đường dẫn (1 chạm)
+                  Sao chép liên kết
                 </>
               )}
             </Button>

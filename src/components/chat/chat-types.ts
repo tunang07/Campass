@@ -1,4 +1,5 @@
 import type { PublicChatMessageMetadata } from '@/actions/chat.actions';
+import { isSafeClientDisplayMediaUrl } from '@/lib/media/safe-media-url';
 
 export interface ChatMessageDto {
   id: string;
@@ -93,6 +94,9 @@ export function sanitizeRealtimeMetadata(
               typeof it === 'object' &&
               typeof (it as Record<string, unknown>).assetId === 'string' &&
               typeof (it as Record<string, unknown>).url === 'string' &&
+              isSafeClientDisplayMediaUrl(
+                String((it as Record<string, unknown>).url)
+              ) &&
               typeof (it as Record<string, unknown>).storageKey === 'string'
           )
       )

@@ -7,10 +7,11 @@ import { z } from 'zod';
 import { db, type AppDatabase } from '@/db';
 import { listings, meetupAppointments, users } from '@/db/schema';
 import { invalidateListingCaches } from '@/lib/cache';
-import { emitRealtimePgNotify } from '@/lib/realtime/pg-notify';
 import {
   buildAppointmentHandoverPinAad,
   decryptSensitiveText,
+  isLegacyUnboundPiiV1Allowed,
+  timingSafeEqualStrings,
 } from '@/lib/crypto';
 import { getEnv } from '@/lib/env';
 import { generateQrCodeSvg } from '@/lib/og/qr-svg';
@@ -20,6 +21,7 @@ import {
   type AppointmentTransitionActorDto,
   type BuyerHandshakeQrDto,
 } from '@/modules/appointments/dto';
+import { cancelPendingSiblingAppointmentsInTx } from '@/modules/appointments/helpers';
 import { applyDealCompletedMannerTempInTx } from '@/modules/trust';
 import { settleCompletedAppointmentCamCoinInTx } from '@/modules/camcoin';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
@@ -177,15 +179,6 @@ export type VerifyHandshakeResult =
         | 'INVALID_SIGNATURE';
     };
 
-function timingSafeHexOrAsciiEqual(a: string, b: string): boolean {
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  if (bufA.length !== bufB.length) {
-    return false;
-  }
-  return crypto.timingSafeEqual(bufA, bufB);
-}
-
 /**
  * Xác thực token QR động (`cp1.<appointmentId>.<bucket>.<sig16hex>`) hoặc mã dự phòng 6 số.
  * Chấp nhận bucket `t` và `t - 1` (dung sai tối đa 120s), từ chối mọi bucket `<= t - 2` hoặc sai chữ ký.
@@ -210,7 +203,7 @@ export function verifyDynamicHandshakeToken(params: {
         secretOverride: params.secretOverride,
       });
       const expectedCode = formatFallbackCode6(digest);
-      if (timingSafeHexOrAsciiEqual(trimmed, expectedCode)) {
+      if (timingSafeEqualStrings(trimmed, expectedCode)) {
         return {
           valid: true,
           matchedBucket: candidateBucket,
@@ -260,7 +253,7 @@ export function verifyDynamicHandshakeToken(params: {
   });
   const expectedSig = formatSig16Hex(digest);
 
-  if (!timingSafeHexOrAsciiEqual(providedSig.toLowerCase(), expectedSig)) {
+  if (!timingSafeEqualStrings(providedSig.toLowerCase(), expectedSig)) {
     return { valid: false, reason: 'INVALID_SIGNATURE' };
   }
 
@@ -470,10 +463,10 @@ export async function completeAppointmentWithHandshakeForSeller(params: {
             appt.handoverPinEncrypted,
             {
               aad: buildAppointmentHandoverPinAad(appt.id),
-              allowLegacyUnboundV1: true,
+              allowLegacyUnboundV1: isLegacyUnboundPiiV1Allowed(),
             }
           ).trim();
-          if (timingSafeHexOrAsciiEqual(trimmedInput, decryptedPin)) {
+          if (timingSafeEqualStrings(trimmedInput, decryptedPin)) {
             verifiedMethod = 'handover_pin';
           }
         } catch (err) {
@@ -553,6 +546,14 @@ export async function completeAppointmentWithHandshakeForSeller(params: {
         })
         .where(eq(listings.id, listing.id));
 
+      // HIGH-07: Đóng toàn bộ các lời mời PENDING_ACCEPT cùng tin đăng khi hoàn tất bằng QR Handshake
+      await cancelPendingSiblingAppointmentsInTx(tx, {
+        listingId: listing.id,
+        excludeAppointmentId: appt.id,
+        cancelledByUserId: appt.sellerId,
+        now,
+      });
+
       for (const partyId of orderedPartyIds) {
         await tx
           .update(users)
@@ -584,14 +585,6 @@ export async function completeAppointmentWithHandshakeForSeller(params: {
         buyerId: appt.buyerId,
         isGiveaway: listing.isGiveaway,
         now,
-      });
-
-      await emitRealtimePgNotify(tx, {
-        type: 'HANDSHAKE_COMPLETED',
-        targetUserIds: [appt.buyerId, appt.sellerId],
-        appointmentId: appt.id,
-        listingId: listing.id,
-        listingSlug: listing.slug,
       });
 
       committedListingSlug = listing.slug;

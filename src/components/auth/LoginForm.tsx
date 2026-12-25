@@ -5,15 +5,17 @@ import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { AlertTriangle, Mail } from 'lucide-react';
 import {
+  confirmNativePasswordResetAction,
   registerNativeAccountAction,
-  signInLocalDemoAccountAction,
+  requestPasswordResetAction,
   signInNativeAccountAction,
 } from '@/actions/auth.actions';
 import {
-  LoginBrandingColumn,
-  LoginLocalDemoCard,
-  type LocalDemoAccountKey,
-} from '@/components/auth/LoginBrandingAndDemo';
+  AUTH_ERROR_MESSAGES,
+  GoogleLogoSvg,
+  PasswordResetConfirmFields,
+} from '@/components/auth/LoginAuthHelpers';
+import { LoginBrandingColumn } from '@/components/auth/LoginBrandingAndDemo';
 import { TurnstileWidget } from '@/components/security/TurnstileWidget';
 import { WebViewGuideSheet } from '@/components/shared/WebViewGuardBanner';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
@@ -24,47 +26,33 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
 
-function GoogleLogoSvg(): React.JSX.Element {
-  return (
-    <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-      <path
-        fill="#4285F4"
-        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-      />
-      <path
-        fill="#34A853"
-        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-      />
-      <path
-        fill="#FBBC05"
-        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
-      />
-      <path
-        fill="#EA4335"
-        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-      />
-    </svg>
-  );
-}
-
 export function LoginForm({
-  allowLocalDemo,
   supabaseConfigured,
   nextPath,
+  initialErrorCode,
+  turnstileSiteKey,
 }: {
-  allowLocalDemo: boolean;
   supabaseConfigured: boolean;
   nextPath: string;
+  initialErrorCode?: string;
+  turnstileSiteKey?: string;
 }): React.JSX.Element {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [isSignUp, setIsSignUp] = useState(false);
+  const [resetOtpCode, setResetOtpCode] = useState('');
+  const [authMode, setAuthMode] = useState<
+    'signin' | 'signup' | 'reset' | 'reset_confirm'
+  >('signin');
   const [webViewInfo, setWebViewInfo] = useState<WebViewDetection | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState<string>('');
   const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+  const [emailFormEngaged, setEmailFormEngaged] = useState(false);
+  const initialErrorBanner = initialErrorCode
+    ? AUTH_ERROR_MESSAGES[initialErrorCode] ?? 'Đăng nhập không thành công. Vui lòng thử lại.'
+    : null;
 
   const resetTurnstile = () => {
     setTurnstileToken('');
@@ -81,8 +69,65 @@ export function LoginForm({
   const handleNativeOrEmailAuth = (e: React.FormEvent) => {
     e.preventDefault();
     startTransition(async () => {
-      if (isSignUp) {
-        const res = await registerNativeAccountAction({
+      try {
+        if (authMode === 'reset') {
+          const res = await requestPasswordResetAction({
+            email,
+            turnstileToken: turnstileToken || undefined,
+          });
+          resetTurnstile();
+          if (!res.ok) {
+            toast.error(res.message);
+            return;
+          }
+          toast.success(res.data.message);
+          setResetOtpCode('');
+          setPassword('');
+          setAuthMode('reset_confirm');
+          return;
+        }
+
+        if (authMode === 'reset_confirm') {
+          const res = await confirmNativePasswordResetAction({
+            email,
+            otpCode: resetOtpCode,
+            newPassword: password,
+            turnstileToken: turnstileToken || undefined,
+          });
+          resetTurnstile();
+          if (!res.ok) {
+            toast.error(res.message);
+            return;
+          }
+          toast.success(
+            'Đã đặt lại mật khẩu thành công! Bạn có thể đăng nhập bằng mật khẩu mới.'
+          );
+          setResetOtpCode('');
+          setPassword('');
+          setAuthMode('signin');
+          return;
+        }
+
+        if (authMode === 'signup') {
+          const res = await registerNativeAccountAction({
+            email,
+            password,
+            turnstileToken: turnstileToken || undefined,
+          });
+          if (!res.ok) {
+            resetTurnstile();
+            toast.error(res.message);
+            return;
+          }
+          toast.success(
+            'Tạo tài khoản thành công! Đang chuyển sang thiết lập hồ sơ 2 bước...'
+          );
+          router.push('/onboarding');
+          router.refresh();
+          return;
+        }
+
+        const res = await signInNativeAccountAction({
           email,
           password,
           turnstileToken: turnstileToken || undefined,
@@ -92,32 +137,18 @@ export function LoginForm({
           toast.error(res.message);
           return;
         }
-        toast.success(
-          'Tạo tài khoản thành công! Đang chuyển sang thiết lập hồ sơ 2 bước...'
-        );
-        router.push('/onboarding');
+
+        if (res.data.redirectTo === '/onboarding') {
+          router.push('/onboarding');
+        } else {
+          toast.success('Đăng nhập thành công');
+          router.push(nextPath);
+        }
         router.refresh();
-        return;
-      }
-
-      const res = await signInNativeAccountAction({
-        email,
-        password,
-        turnstileToken: turnstileToken || undefined,
-      });
-      if (!res.ok) {
+      } catch {
         resetTurnstile();
-        toast.error(res.message);
-        return;
+        toast.error('Mất kết nối máy chủ. Vui lòng thử lại sau ít giây.');
       }
-
-      if (res.data.redirectTo === '/onboarding') {
-        router.push('/onboarding');
-      } else {
-        toast.success('Đăng nhập thành công');
-        router.push(nextPath);
-      }
-      router.refresh();
     });
   };
 
@@ -128,7 +159,7 @@ export function LoginForm({
     }
     if (!supabaseConfigured) {
       toast.info(
-        'Google OAuth hoạt động ngay khi cấu hình Supabase. Bạn có thể chọn Email hoặc tài khoản thử nghiệm ngay bên dưới!'
+        'Đăng nhập Google chưa khả dụng lúc này. Vui lòng dùng Email bên dưới.'
       );
       return;
     }
@@ -142,19 +173,6 @@ export function LoginForm({
     if (error) {
       toast.error(error.message);
     }
-  };
-
-  const handleDemoQuickSwitch = (demoKey: LocalDemoAccountKey) => {
-    startTransition(async () => {
-      const res = await signInLocalDemoAccountAction({ demoKey });
-      if (!res.ok) {
-        toast.error(res.message);
-        return;
-      }
-      toast.success('Đã đăng nhập thành công');
-      router.push(nextPath);
-      router.refresh();
-    });
   };
 
   return (
@@ -171,6 +189,16 @@ export function LoginForm({
               Đăng nhập để nhắn tin, đặt lịch hẹn xem đồ và tạo combo dọn phòng.
             </p>
           </div>
+
+          {initialErrorBanner ? (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-900"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+              <span>{initialErrorBanner}</span>
+            </div>
+          ) : null}
 
           {webViewInfo?.isInAppWebView ? (
             <button
@@ -210,7 +238,11 @@ export function LoginForm({
             <div className="flex-1 border-t border-slate-200" />
           </div>
 
-          <form onSubmit={handleNativeOrEmailAuth} className="space-y-3.5">
+          <form
+            onSubmit={handleNativeOrEmailAuth}
+            onFocus={() => setEmailFormEngaged(true)}
+            className="space-y-3.5"
+          >
             <div className="space-y-1.5">
               <Label htmlFor="login-email">Địa chỉ email</Label>
               <Input
@@ -224,24 +256,51 @@ export function LoginForm({
               />
             </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor="login-password">Mật khẩu (tối thiểu 8 ký tự)</Label>
-              <Input
-                id="login-password"
-                type="password"
-                required
-                minLength={8}
-                autoComplete={isSignUp ? 'new-password' : 'current-password'}
-                placeholder="••••••••"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
+            {authMode === 'reset_confirm' ? (
+              <PasswordResetConfirmFields
+                resetOtpCode={resetOtpCode}
+                password={password}
+                onOtpChange={setResetOtpCode}
+                onPasswordChange={setPassword}
               />
-            </div>
+            ) : authMode !== 'reset' ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="login-password">Mật khẩu</Label>
+                  {authMode === 'signin' ? (
+                    <button
+                      type="button"
+                      onClick={() => setAuthMode('reset')}
+                      className="text-xs font-medium text-[#065F46] hover:underline cursor-pointer"
+                    >
+                      Quên mật khẩu?
+                    </button>
+                  ) : null}
+                </div>
+                <Input
+                  id="login-password"
+                  type="password"
+                  required
+                  minLength={8}
+                  autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
+                  placeholder="••••••••"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+              </div>
+            ) : (
+              <p className="rounded-xl border border-[#E7E5E0] bg-[#FAF9F6] p-3 text-xs leading-relaxed text-[#57534E]">
+                Nhập email tài khoản của bạn để nhận mã xác nhận 6 chữ số hoặc liên kết khôi phục mật khẩu.
+              </p>
+            )}
 
-            <TurnstileWidget
-              onTokenChange={setTurnstileToken}
-              resetKey={turnstileResetKey}
-            />
+            {emailFormEngaged || authMode !== 'signin' ? (
+              <TurnstileWidget
+                siteKey={turnstileSiteKey}
+                onTokenChange={setTurnstileToken}
+                resetKey={turnstileResetKey}
+              />
+            ) : null}
 
             <Button
               type="submit"
@@ -250,28 +309,29 @@ export function LoginForm({
               disabled={isPending}
             >
               <Mail className="h-4 w-4" />
-              {isSignUp ? 'Tạo tài khoản mới' : 'Đăng nhập bằng Email'}
+              {authMode === 'reset'
+                ? 'Gửi mã xác nhận'
+                : authMode === 'reset_confirm'
+                  ? 'Xác nhận đặt lại mật khẩu'
+                  : authMode === 'signup'
+                    ? 'Tạo tài khoản mới'
+                    : 'Đăng nhập bằng Email'}
             </Button>
 
             <button
               type="button"
-              onClick={() => setIsSignUp((v) => !v)}
-              className="w-full py-1 text-center text-xs font-semibold text-[#047857] hover:underline cursor-pointer"
+              onClick={() =>
+                setAuthMode((mode) => (mode === 'signin' ? 'signup' : 'signin'))
+              }
+              className="w-full py-1 text-center text-xs font-semibold text-[#065F46] hover:underline cursor-pointer"
             >
-              {isSignUp
-                ? 'Đã có tài khoản? Chuyển sang Đăng nhập'
-                : 'Chưa có tài khoản? Đăng ký mới (không bắt buộc .edu.vn)'}
+              {authMode === 'signin'
+                ? 'Chưa có tài khoản? Đăng ký ngay'
+                : 'Đã có tài khoản? Đăng nhập'}
             </button>
           </form>
         </div>
       </div>
-
-      {allowLocalDemo ? (
-        <LoginLocalDemoCard
-          isPending={isPending}
-          onSelectDemo={handleDemoQuickSwitch}
-        />
-      ) : null}
 
       {webViewInfo ? (
         <WebViewGuideSheet

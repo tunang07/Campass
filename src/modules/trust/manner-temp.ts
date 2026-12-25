@@ -334,7 +334,8 @@ export async function detectSybilRingInDb(
       sellerId: meetupAppointments.sellerId,
     })
     .from(meetupAppointments)
-    .where(and(...degreeWhere));
+    .where(and(...degreeWhere))
+    .limit(2000);
 
   const totalDegreeByUser = new Map<string, number>();
   for (const deal of allIncidentDeals) {

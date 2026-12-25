@@ -158,6 +158,7 @@ describe('CamPass v5.1 Phase 0 Red-Team Suite — P0-1/P0-2/P0-3, OTP Race, Tomb
           listingId: item1.id,
           meetupLandmarkId: bundle!.bundle.landmarkId,
           meetupScheduledAt: meetupAt,
+          stakeCamCoin: true,
         },
         testDb,
         bookNow

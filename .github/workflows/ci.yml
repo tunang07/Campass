@@ -1,4 +1,4 @@
-name: CamPass v5.5 — CI Quality Gate (Security AST, Typecheck, Lint, Vitest, Build & Playwright E2E)
+name: CamPass — CI Quality Gate (Security AST, Typecheck, Lint, Vitest, Build & Playwright E2E)
 
 on:
   push:
@@ -18,18 +18,17 @@ jobs:
 
     env:
       NEXT_PUBLIC_APP_URL: http://localhost:3000
-      NEXT_PUBLIC_SUPPORT_EMAIL: support@doantunanghy.dpdns.org
+      NEXT_PUBLIC_SUPPORT_EMAIL: support@campass.vn
       DATABASE_URL: pglite://./.local-pgdata
       DIRECT_URL: pglite://./.local-pgdata
       NEXT_PUBLIC_SUPABASE_URL: https://campass-demo.supabase.co
       NEXT_PUBLIC_SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.campass-ci-anon-key
       ENCRYPTION_KEY_V1_HEX: 4a8f19c2e7b305d68129fa4c73e0b1d85f92a6c4e107b3d9284f6a1c0e5b7d39
       NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT: https://ik.imagekit.io/campass
-      NEXT_PUBLIC_IMAGEKIT_PUBLIC_KEY: public_local_dev_key
       IMAGEKIT_PRIVATE_KEY: private_local_dev_key
       EMAIL_MODE: console
-      BREVO_SENDER_EMAIL: noreply@doantunanghy.dpdns.org
-      BREVO_SENDER_NAME: CamPass Cong Dong Sinh Vien Ha Noi
+      BREVO_SENDER_EMAIL: noreply@campass.vn
+      BREVO_SENDER_NAME: CamPass Ha Noi
       ENABLE_EDU_OTP_UI: 'true'
       ENABLE_WISHLIST_EMAILS: 'false'
 
@@ -79,18 +78,17 @@ jobs:
 
     env:
       NEXT_PUBLIC_APP_URL: http://localhost:3100
-      NEXT_PUBLIC_SUPPORT_EMAIL: support@doantunanghy.dpdns.org
+      NEXT_PUBLIC_SUPPORT_EMAIL: support@campass.vn
       DATABASE_URL: pglite://./.local-pgdata
       DIRECT_URL: pglite://./.local-pgdata
       NEXT_PUBLIC_SUPABASE_URL: https://campass-demo.supabase.co
       NEXT_PUBLIC_SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.campass-ci-anon-key
       ENCRYPTION_KEY_V1_HEX: 4a8f19c2e7b305d68129fa4c73e0b1d85f92a6c4e107b3d9284f6a1c0e5b7d39
       NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT: https://ik.imagekit.io/campass
-      NEXT_PUBLIC_IMAGEKIT_PUBLIC_KEY: public_local_dev_key
       IMAGEKIT_PRIVATE_KEY: private_local_dev_key
       EMAIL_MODE: console
-      BREVO_SENDER_EMAIL: noreply@doantunanghy.dpdns.org
-      BREVO_SENDER_NAME: CamPass Cong Dong Sinh Vien Ha Noi
+      BREVO_SENDER_EMAIL: noreply@campass.vn
+      BREVO_SENDER_NAME: CamPass Ha Noi
       ENABLE_EDU_OTP_UI: 'true'
       ENABLE_WISHLIST_EMAILS: 'false'
       ALLOW_LOCAL_DEMO_AUTH: 'true'

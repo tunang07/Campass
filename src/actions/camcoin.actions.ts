@@ -13,7 +13,12 @@ import type { ActionResult } from '@/types/actions';
 
 const boostListingInputSchema = z.object({
   listingId: z.string().uuid('Mã tin đăng không hợp lệ'),
-  clientIdempotencyKey: z.string().trim().min(6).max(128).optional(),
+  clientIdempotencyKey: z
+    .string()
+    .trim()
+    .min(8, 'Idempotency key tối thiểu 8 ký tự.')
+    .max(128, 'Idempotency key tối đa 128 ký tự.')
+    .optional(),
   idempotencyKey: optionalIdempotencyKeySchema,
 });
 

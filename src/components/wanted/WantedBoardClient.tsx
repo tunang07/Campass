@@ -9,13 +9,13 @@ import {
   CheckCircle2,
   HandCoins,
   MapPin,
-  Megaphone,
   Plus,
+  Search,
   ShieldCheck,
-  Sparkles,
   XCircle,
 } from 'lucide-react';
 import { closeWantedRequestAction } from '@/actions/wanted.actions';
+import { ConfirmActionDialog } from '@/components/shared/ConfirmActionDialog';
 import { CreateWantedRequestDrawer } from '@/components/wanted/CreateWantedRequestDrawer';
 import { PitchExistingListingDrawer } from '@/components/wanted/PitchExistingListingDrawer';
 import {
@@ -63,29 +63,30 @@ export function WantedBoardClient({
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [createOpen, setCreateOpen] = useState(false);
-  const [pitchTarget, setPitchTarget] = useState<WantedRequestCardDto | null>(
-    null
-  );
+  const [pitchTarget, setPitchTarget] = useState<WantedRequestCardDto | null>(null);
+  const [closeTarget, setCloseTarget] = useState<WantedRequestCardDto | null>(null);
 
   const handleCloseRequest = (
     wantedRequestId: string,
     nextStatus: 'FULFILLED' | 'CLOSED'
   ) => {
     startTransition(async () => {
-      const res = await closeWantedRequestAction({
-        wantedRequestId,
-        nextStatus,
-      });
-      if (!res.ok) {
-        toast.error(res.message);
-        return;
+      try {
+        const res = await closeWantedRequestAction({ wantedRequestId, nextStatus });
+        if (!res.ok) {
+          toast.error(res.message);
+          return;
+        }
+        setCloseTarget(null);
+        toast.success(
+          nextStatus === 'FULFILLED'
+            ? 'Chúc mừng bạn đã tìm được món đồ cần mua!'
+            : 'Đã đóng tin cần tìm.'
+        );
+        router.refresh();
+      } catch {
+        toast.error('Mất kết nối tạm thời khi cập nhật tin cần tìm.');
       }
-      toast.success(
-        nextStatus === 'FULFILLED'
-          ? 'Chúc mừng bạn đã tìm được món đồ cần mua!'
-          : 'Đã đóng tin cần tìm.'
-      );
-      router.refresh();
     });
   };
 
@@ -93,19 +94,11 @@ export function WantedBoardClient({
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="default" className="gap-1">
-              <Megaphone className="h-3 w-3" />
-              Bảng tin Cần Mua / Săn Đồ Gấp
-            </Badge>
-            <Badge variant="neutral">Tối đa 5 tin mở • Chào món 1 chạm</Badge>
-          </div>
           <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
-            Cần tìm gấp quanh trường Hà Nội
+            Bảng tin cần mua
           </h1>
-          <p className="text-xs leading-relaxed text-slate-600">
-            Đăng món đồ bạn cần mua gấp (giáo trình, đồ trọ, Casio...) hoặc chọn nhanh tin đăng có
-            sẵn của bạn để chào món trong 1 chạm.
+          <p className="text-xs text-slate-600">
+            Đăng món bạn cần tìm hoặc chào đồ sẵn có quanh trường.
           </p>
         </div>
 
@@ -133,8 +126,8 @@ export function WantedBoardClient({
 
       {items.length === 0 ? (
         <div className="surface-card flex flex-col items-center gap-3 rounded-xl p-10 text-center">
-          <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-slate-100 text-slate-500">
-            <Sparkles className="h-6 w-6" />
+          <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-[#F5F3EE] text-[#78716C]">
+            <Search className="h-6 w-6" />
           </span>
           <div className="max-w-md space-y-1">
             <p className="text-sm font-semibold text-slate-900">
@@ -284,7 +277,7 @@ export function WantedBoardClient({
                           size="sm"
                           variant="ghost"
                           disabled={isPending}
-                          onClick={() => handleCloseRequest(req.id, 'CLOSED')}
+                          onClick={() => setCloseTarget(req)}
                         >
                           <XCircle className="h-3.5 w-3.5 text-slate-500" />
                           Đóng
@@ -346,6 +339,18 @@ export function WantedBoardClient({
         startTransition={startTransition}
         onClose={() => setPitchTarget(null)}
         onPitched={() => router.refresh()}
+      />
+
+      <ConfirmActionDialog
+        open={closeTarget !== null}
+        onOpenChange={(open) => { if (!open) setCloseTarget(null); }}
+        title="Đóng tin cần tìm này?"
+        description={closeTarget ? `Tin "${closeTarget.title}" sẽ ngừng nhận lượt chào món mới từ cộng đồng.` : ''}
+        confirmLabel="Đóng tin"
+        cancelLabel="Giữ lại"
+        variant="danger"
+        pending={isPending}
+        onConfirm={() => { if (closeTarget) handleCloseRequest(closeTarget.id, 'CLOSED'); }}
       />
     </div>
   );

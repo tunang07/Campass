@@ -3,7 +3,10 @@
 import React from 'react';
 import { Heart } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { useSavedItems } from '@/components/shared/SavedItemsContext';
+import {
+  useIsListingSaved,
+  useSavedItemsToggle,
+} from '@/components/shared/SavedItemsContext';
 
 export function FavoriteHeartButton({
   listingId,
@@ -14,8 +17,8 @@ export function FavoriteHeartButton({
   listingTitle: string;
   className?: string;
 }): React.JSX.Element {
-  const { isSaved, toggleSave } = useSavedItems();
-  const saved = isSaved(listingId);
+  const saved = useIsListingSaved(listingId);
+  const toggleSave = useSavedItemsToggle();
 
   const handleToggle = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();

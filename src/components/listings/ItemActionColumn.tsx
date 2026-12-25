@@ -152,9 +152,6 @@ export function ItemActionColumn({
               </span>
             ) : null}
           </div>
-          <p className="text-xs text-zinc-500">
-            Giá tham khảo • Kiểm tra trực tiếp khi gặp mặt
-          </p>
         </div>
 
         {earlyAccess?.isWindowActive && !isOwner ? (
@@ -181,6 +178,10 @@ export function ItemActionColumn({
                 isWaitingForFlashOpen={actionState.isWaitingForFlashOpen}
                 flashWaitRemainingMs={actionState.flashWaitRemainingMs}
                 isClaimingGiveaway={actionState.isClaimingGiveaway}
+                earlyAccessLocked={Boolean(
+                  earlyAccess?.isWindowActive && !earlyAccess.allowed
+                )}
+                earlyAccessUnlockTimeVi={earlyAccess?.unlockTimeVi ?? undefined}
                 onClaim={actionState.handleClaimFlashGiveaway}
               />
             ) : (
@@ -217,14 +218,10 @@ export function ItemActionColumn({
               <Button asChild variant="outline" size="lg" className="w-full">
                 <Link href={`/messages?listingId=${item.id}`}>
                   <MessageSquare className="h-4 w-4 text-zinc-600" />
-                  Nhắn tin hỏi người bán
+                  Nhắn tin người bán
                 </Link>
               </Button>
             )}
-
-            <p className="text-[11px] leading-relaxed text-zinc-500">
-              Gặp mặt trực tiếp tại điểm hẹn công cộng • SĐT chỉ mở khi hai bên đã chốt lịch hẹn.
-            </p>
 
             {canShowOneTapOffers ? (
               <PriceOfferSelectorCard

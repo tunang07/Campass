@@ -1,22 +1,10 @@
 import Link from 'next/link';
-import { redirect } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { PrivacyCenterPanel } from '@/components/auth/PrivacyCenterPanel';
-import {
-  getAuthenticatedIdentity,
-  getCurrentUserProfile,
-} from '@/lib/auth/session';
+import { requireAccountPageUser } from '@/lib/dal/page-guard';
 
 export default async function DashboardPrivacyCenterPage(): Promise<React.JSX.Element> {
-  const identity = await getAuthenticatedIdentity();
-  if (!identity) {
-    redirect('/login?next=/dashboard/privacy');
-  }
-
-  const profile = await getCurrentUserProfile();
-  if (!profile) {
-    redirect('/onboarding');
-  }
+  const profile = await requireAccountPageUser('/dashboard/privacy');
 
   return (
     <div className="mx-auto max-w-3xl space-y-5 px-4 py-8">
@@ -28,11 +16,7 @@ export default async function DashboardPrivacyCenterPage(): Promise<React.JSX.El
         Quay lại Hồ sơ cá nhân
       </Link>
 
-      <PrivacyCenterPanel
-        username={profile.username}
-        consentVersion={profile.consentVersion ?? '2026.1'}
-        sessionVersion={profile.sessionVersion ?? 1}
-      />
+      <PrivacyCenterPanel username={profile.username} />
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import dotenv from 'dotenv';
 import { eq, sql } from 'drizzle-orm';
-import { encryptSensitiveText } from '@/lib/crypto';
+import { buildUserPhoneAad, encryptSensitiveText } from '@/lib/crypto';
 import {
   HANOI_CATEGORIES_SEED,
   HANOI_DISTRICT_LABELS,
@@ -260,7 +260,7 @@ export const DEMO_USERS = {
   adminHanoi: {
     id: '99999999-9999-4999-8999-999999999999',
     username: 'campass_admin',
-    email: 'support@doantunanghy.dpdns.org',
+    email: 'support@campass.vn',
     eduEmail: 'admin@vnu.edu.vn',
     fullName: 'Ban Điều Hành Cộng Đồng CamPass',
     dateOfBirth: '1999-01-15',
@@ -311,16 +311,25 @@ export interface SafeSeedEnvironmentCheckInput {
   databaseUrl?: string;
   directUrl?: string;
   allowRemoteDevSeed?: string;
+  vercel?: string;
+  vercelEnv?: string;
 }
 
 /**
- * Chốt chặn cứng chống chạy nhầm seed tài khoản demo (`campass_admin`) lên CSDL Production / Remote.
+ * Chốt chặn cứng chống chạy nhầm seed tài khoản demo (`campass_admin`) lên CSDL Production / Remote / Vercel.
  */
 export function assertSafeSeedEnvironment(
   input?: SafeSeedEnvironmentCheckInput
 ): void {
   const nodeEnv = (input?.nodeEnv ?? process.env.NODE_ENV ?? '').trim();
   if (nodeEnv === 'production') {
+    throw new Error(SEED_FATAL_ERROR_MESSAGE);
+  }
+
+  const isVercel =
+    (input?.vercel ?? process.env.VERCEL ?? '').trim() === '1' ||
+    (input?.vercelEnv ?? process.env.VERCEL_ENV ?? '').trim().length > 0;
+  if (isVercel) {
     throw new Error(SEED_FATAL_ERROR_MESSAGE);
   }
 
@@ -465,8 +474,16 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
   const allCategories = await database.select().from(categories);
   const categoryBySlug = new Map(allCategories.map((item) => [item.slug, item]));
 
-  // 3. Seed Demo Users (chỉ chạy nếu bảng auth.users cho phép hoặc trên môi trường local/staging)
+  const effectiveDbUrl = targetDb
+    ? 'pglite://injected-target-db'
+    : (process.env.DATABASE_URL ?? '');
+  const isLocalSeedTarget = isSafeLocalOrPgliteSeedUrl(effectiveDbUrl);
+
+  // 3. Seed Demo Users (chỉ chạy trên local/staging; TUYỆT ĐỐI không seed tài khoản ADMIN mặc định lên DB non-local)
   for (const demoUser of Object.values(DEMO_USERS)) {
+    if (demoUser.role === 'ADMIN' && !isLocalSeedTarget) {
+      continue;
+    }
     try {
       await database.execute(
         sql`INSERT INTO auth.users (id, email) VALUES (${demoUser.id}::uuid, ${demoUser.email}) ON CONFLICT (id) DO NOTHING`
@@ -477,7 +494,7 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
 
     const landmark = landmarkBySlug.get(demoUser.landmarkSlug);
     const encryptedPhone = encryptSensitiveText(demoUser.rawPhone, {
-      preferredVersion: 'v1',
+      aad: buildUserPhoneAad(demoUser.id),
     });
 
     try {
@@ -877,6 +894,8 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
             target: listingBundles.slug,
             set: {
               title: 'Combo trả phòng trọ khu Tân Xá – ĐH FPT Hòa Lạc (5 món đủ dùng)',
+              moveOutDeadline: deadline,
+              status: 'ACTIVE',
             },
           })
           .returning({ id: listingBundles.id });
@@ -1115,7 +1134,9 @@ export async function seedDatabase(targetDb?: AppDatabase): Promise<{
               set: {
                 sellerId: eb.sellerId,
                 title: eb.title,
+                moveOutDeadline: ebDeadline,
                 bundleDiscountNote: eb.discountNote,
+                status: 'ACTIVE',
               },
             })
             .returning({ id: listingBundles.id });

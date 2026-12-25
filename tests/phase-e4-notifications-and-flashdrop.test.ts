@@ -130,17 +130,17 @@ describe('Phase E4 — Telegram 1-Tap (iPhone), Email Throttled Router & Atomic 
     await closeDatabaseConnections();
   });
 
-  it('1. generates 48-char (<=64) HMAC-signed Telegram link tokens and enforces fail-closed webhook security + /start & /stop', async () => {
+  it('1. generates 59-char (<=64) one-time nonce HMAC-signed Telegram link tokens and enforces fail-closed webhook security + /start & /stop', async () => {
     const userId = DEMO_USERS.minhHust.id;
     const issuedAt = new Date('2026-12-15T10:00:00.000Z');
     const { token, expiresAt } = generateTelegramLinkToken(userId, {
       now: issuedAt,
     });
 
-    // Chính xác 48 ký tự Base64URL, dưới trần 64 ký tự của Telegram /start
-    expect(token).toHaveLength(48);
+    // Chính xác 59 ký tự Base64URL (44 byte gồm 8B nonce), dưới trần 64 ký tự của Telegram /start
+    expect(token).toHaveLength(59);
     expect(token.length).toBeLessThanOrEqual(64);
-    expect(token).toMatch(/^[A-Za-z0-9_-]{48}$/);
+    expect(token).toMatch(/^[A-Za-z0-9_-]{59}$/);
     expect(expiresAt.getTime() - issuedAt.getTime()).toBe(10 * 60 * 1000);
 
     // Xác thực hợp lệ trong hạn 10 phút
@@ -209,7 +209,7 @@ describe('Phase E4 — Telegram 1-Tap (iPhone), Email Throttled Router & Atomic 
     const linkDto = createTelegramConnectLinkForUser(userId);
     expect(linkDto.enabled).toBe(true);
     expect(linkDto.deepLinkUrl).toMatch(
-      /^https:\/\/t\.me\/CamPassHanoiBot\?start=[A-Za-z0-9_-]{48}$/
+      /^https:\/\/t\.me\/CamPassHanoiBot\?start=[A-Za-z0-9_-]{59}$/
     );
     const liveToken = linkDto.deepLinkUrl!.split('?start=')[1]!;
 
@@ -687,10 +687,25 @@ describe('Phase E4 — Telegram 1-Tap (iPhone), Email Throttled Router & Atomic 
         mannerTempCelsius: '37.0',
       });
       const vnDayNow = new Date('2026-12-15T15:00:00.000Z'); // 22:00 UTC+7 ngày 15/12
+      const twoHoursBeforeVnDayNow = new Date(
+        vnDayNow.getTime() - 2 * 60 * 60 * 1000
+      );
       const [g1, g2, g3] = await Promise.all([
-        createGiveawayListing(testDb, { sellerId: seller.id, title: 'Món 0đ #1' }),
-        createGiveawayListing(testDb, { sellerId: seller.id, title: 'Món 0đ #2' }),
-        createGiveawayListing(testDb, { sellerId: seller.id, title: 'Món 0đ #3' }),
+        createGiveawayListing(testDb, {
+          sellerId: seller.id,
+          title: 'Món 0đ #1',
+          createdAt: twoHoursBeforeVnDayNow,
+        }),
+        createGiveawayListing(testDb, {
+          sellerId: seller.id,
+          title: 'Món 0đ #2',
+          createdAt: twoHoursBeforeVnDayNow,
+        }),
+        createGiveawayListing(testDb, {
+          sellerId: seller.id,
+          title: 'Món 0đ #3',
+          createdAt: twoHoursBeforeVnDayNow,
+        }),
       ]);
 
       const c1 = await claimFlashGiveawayInDomain(

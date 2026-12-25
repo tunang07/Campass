@@ -2,6 +2,7 @@ import { ImageResponse } from 'next/og';
 import { metric } from '@/lib/telemetry';
 import { db, type AppDatabase } from '@/db';
 import { HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
+import { formatVnDate } from '@/lib/datetime-vn';
 import { getActiveCanonicalHost } from '@/lib/domain';
 import {
   getVietnameseOgFonts,
@@ -20,14 +21,7 @@ const POSTER_DIMENSIONS: Record<
   story: { width: 1080, height: 1920 },
 };
 
-function formatDeadlineVi(date: Date): string {
-  return new Intl.DateTimeFormat('vi-VN', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    timeZone: 'Asia/Ho_Chi_Minh',
-  }).format(date);
-}
+const formatDeadlineVi = formatVnDate;
 
 function truncateText(value: string, maxLen: number): string {
   const normalized = value.normalize('NFC');
@@ -40,15 +34,17 @@ export async function renderBundlePosterResponse(params: {
   format: BundlePosterFormat;
   download?: boolean;
   database?: AppDatabase;
+  preloadedDetail?: NonNullable<
+    Awaited<ReturnType<typeof getBundleDetailBySlug>>
+  >;
 }): Promise<Response> {
   const startedAt = performance.now();
   const dimensions = POSTER_DIMENSIONS[params.format];
 
   try {
-    const detail = await getBundleDetailBySlug(
-      params.slug,
-      params.database ?? db
-    );
+    const detail =
+      params.preloadedDetail ??
+      (await getBundleDetailBySlug(params.slug, params.database ?? db));
     if (!detail) {
       metric('campass.og_poster.generated', 1, {
         format: params.format,

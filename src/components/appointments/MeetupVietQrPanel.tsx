@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { toast } from 'sonner';
 import {
   Building2,
   Clock,
@@ -52,6 +53,8 @@ export function MeetupVietQrPanel({
 }): React.JSX.Element | null {
   const [vietQr, setVietQr] = useState<MeetupVietQrDto | null>(initialVietQr);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const refreshInFlightRef = useRef(false);
+  const autoRefreshedIsoRef = useRef<string | null>(null);
 
   const lockedUntilIso =
     vietQr &&
@@ -65,26 +68,39 @@ export function MeetupVietQrPanel({
     lockedUntilIso ? computeRemainingSeconds(lockedUntilIso) : 0
   );
 
-  const refreshVietQr = useCallback(async () => {
-    setIsRefreshing(true);
-    try {
-      const res = await getBuyerMeetupVietQrAction({ appointmentId });
-      if (res.ok) {
-        setVietQr(res.data);
-        if (
-          !res.data.available &&
-          res.data.reason === 'UNLOCKS_2H_BEFORE_MEETUP' &&
-          res.data.unlocksAtIso
-        ) {
-          setSecondsToUnlock(computeRemainingSeconds(res.data.unlocksAtIso));
-        } else {
-          setSecondsToUnlock(0);
+  const refreshVietQr = useCallback(
+    async (manual = false) => {
+      if (refreshInFlightRef.current) return;
+      refreshInFlightRef.current = true;
+      setIsRefreshing(true);
+      try {
+        const res = await getBuyerMeetupVietQrAction({ appointmentId });
+        if (res.ok) {
+          setVietQr(res.data);
+          if (
+            !res.data.available &&
+            res.data.reason === 'UNLOCKS_2H_BEFORE_MEETUP' &&
+            res.data.unlocksAtIso
+          ) {
+            setSecondsToUnlock(computeRemainingSeconds(res.data.unlocksAtIso));
+          } else {
+            autoRefreshedIsoRef.current = null;
+            setSecondsToUnlock(0);
+          }
+        } else if (manual) {
+          toast.error(res.message);
         }
+      } catch {
+        if (manual) {
+          toast.error('Mất kết nối tạm thời khi tải mã VietQR.');
+        }
+      } finally {
+        refreshInFlightRef.current = false;
+        setIsRefreshing(false);
       }
-    } finally {
-      setIsRefreshing(false);
-    }
-  }, [appointmentId]);
+    },
+    [appointmentId]
+  );
 
   useEffect(() => {
     if (!lockedUntilIso) {
@@ -94,8 +110,13 @@ export function MeetupVietQrPanel({
     const timer = window.setInterval(() => {
       const next = computeRemainingSeconds(lockedUntilIso);
       setSecondsToUnlock(next);
-      if (next <= 0) {
-        void refreshVietQr();
+      if (
+        next <= 0 &&
+        !refreshInFlightRef.current &&
+        autoRefreshedIsoRef.current !== lockedUntilIso
+      ) {
+        autoRefreshedIsoRef.current = lockedUntilIso;
+        void refreshVietQr(false);
       }
     }, 1000);
 
@@ -116,9 +137,9 @@ export function MeetupVietQrPanel({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
           <QrCode className="h-4 w-4 text-[#047857]" />
-          Thanh toán VietQR trực tiếp cho Người bán tại điểm hẹn
+          Chuyển khoản VietQR
         </h3>
-        <Badge variant="metro">P2P trực tiếp • 0% phí</Badge>
+        <Badge variant="default">Chuyển trực tiếp</Badge>
       </div>
 
       {!vietQr.available ? (
@@ -128,11 +149,10 @@ export function MeetupVietQrPanel({
               <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
               <div className="space-y-1">
                 <p className="font-bold">
-                  Mã VietQR đang tạm khóa chống gạ chuyển cọc sớm
+                  Mã VietQR mở trước giờ hẹn 2 tiếng
                 </p>
                 <p className="leading-relaxed text-amber-900/90">
-                  Mã chuyển khoản trực tiếp chỉ mở trong vòng <strong>2 giờ</strong> trước giờ
-                  hẹn gặp để bạn kiểm tra món đồ tận tay trước khi chuyển tiền.
+                  Chỉ chuyển khoản sau khi gặp mặt và kiểm tra trực tiếp món đồ.
                 </p>
               </div>
             </div>
@@ -150,7 +170,7 @@ export function MeetupVietQrPanel({
                 size="sm"
                 variant="outline"
                 disabled={isRefreshing}
-                onClick={() => void refreshVietQr()}
+                onClick={() => void refreshVietQr(true)}
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
@@ -197,7 +217,7 @@ export function MeetupVietQrPanel({
             <div className="flex h-44 w-44 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white p-2 shadow-xs">
               <img
                 src={toSvgDataUri(vietQr.qrSvg)}
-                alt="Mã VietQR thanh toán trực tiếp chuẩn EMVCo Napas 247"
+                alt="Mã VietQR chuyển khoản"
                 className="h-full w-full"
               />
             </div>

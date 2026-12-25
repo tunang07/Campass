@@ -67,7 +67,7 @@ export default async function AdminOverviewPage(): Promise<React.JSX.Element> {
         <KpiCard
           label="Tin đang mở"
           value={String(kpis.activeListingsCount)}
-          sub="Tin ACTIVE chưa gỡ"
+          sub="Đang hiển thị"
         />
         <KpiCard
           label="Báo cáo chờ duyệt"
@@ -78,7 +78,7 @@ export default async function AdminOverviewPage(): Promise<React.JSX.Element> {
         <KpiCard
           label="Lịch hẹn thành công / Bùng hẹn"
           value={`${kpis.completedAppointmentsCount} / ${kpis.noShowAppointmentsCount}`}
-          sub="COMPLETED_PASSED / NO_SHOW_FLAGGED"
+          sub="Đã bàn giao / Không đến"
           tone={kpis.noShowAppointmentsCount > 0 ? 'danger' : 'default'}
         />
         <KpiCard
@@ -125,7 +125,7 @@ export default async function AdminOverviewPage(): Promise<React.JSX.Element> {
         <section className="rounded-lg border border-zinc-200 bg-white">
           <header className="border-b border-zinc-100 px-3.5 py-2.5">
             <h2 className="text-[13px] font-semibold">
-              Lịch hẹn NO_SHOW_FLAGGED cần rà soát
+              Lịch hẹn bùng hẹn cần rà soát
             </h2>
           </header>
           {data.noShowAppointments.length === 0 ? (

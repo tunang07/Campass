@@ -27,6 +27,7 @@ import {
 } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ConfirmActionDialog } from '@/components/shared/ConfirmActionDialog';
 import { SemesterTextbookHunter } from '@/components/wishlist/SemesterTextbookHunter';
 
 function createClientIdempotencyKey(): string {
@@ -73,6 +74,17 @@ export function WishlistManager({
   const [tab, setTab] = useState<'hunt' | 'alerts'>(
     initialPrefill?.tab ?? 'hunt'
   );
+  const [deleteTarget, setDeleteTarget] = useState<WishlistItemDto | null>(null);
+
+  const handleTabChange = (next: string) => {
+    const resolved: 'hunt' | 'alerts' = next === 'alerts' ? 'alerts' : 'hunt';
+    setTab(resolved);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('tab', resolved);
+      window.history.replaceState(null, '', url.toString());
+    }
+  };
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -80,40 +92,54 @@ export function WishlistManager({
       return;
     }
     startTransition(async () => {
-      const res = await createWishlistAlertAction({
-        keyword,
-        courseCode,
-        district,
-        maxPriceVnd: maxPrice ? Number(maxPrice) : null,
-        idempotencyKey: draftIdempotencyKeyRef.current,
-      });
+      try {
+        const res = await createWishlistAlertAction({
+          keyword,
+          courseCode,
+          district,
+          maxPriceVnd: maxPrice ? Number(maxPrice) : null,
+          idempotencyKey: draftIdempotencyKeyRef.current,
+        });
 
-      if (!res.ok) {
-        if (res.code !== 'CONFLICT') {
-          draftIdempotencyKeyRef.current = createClientIdempotencyKey();
+        if (!res.ok) {
+          if (res.code !== 'CONFLICT') {
+            draftIdempotencyKeyRef.current = createClientIdempotencyKey();
+          }
+          toast.error(res.message);
+          return;
         }
-        toast.error(res.message);
-        return;
+
+        draftIdempotencyKeyRef.current = createClientIdempotencyKey();
+        setKeyword('');
+        setCourseCode('');
+        setMaxPrice('');
+        toast.success(
+          'Đã bật theo dõi Wishlist! Hệ thống sẽ báo email ngay khi có người đăng đúng sách/đồ.'
+        );
+        router.refresh();
+      } catch {
+        toast.error(
+          'Mất kết nối tạm thời khi đăng ký theo dõi. Vui lòng thử lại.'
+        );
       }
-
-      draftIdempotencyKeyRef.current = createClientIdempotencyKey();
-
-      setKeyword('');
-      setCourseCode('');
-      setMaxPrice('');
-      toast.success(
-        'Đã bật theo dõi Wishlist! Hệ thống sẽ báo email ngay khi có người đăng đúng sách/đồ.'
-      );
-      router.refresh();
     });
   };
 
-  const handleDelete = (id: string) => {
+  const handleConfirmDelete = () => {
+    if (!deleteTarget) return;
+    const targetId = deleteTarget.id;
     startTransition(async () => {
-      const res = await deleteWishlistAlertAction(id);
-      if (res.ok) {
-        toast.success('Đã xóa Wishlist');
+      try {
+        const res = await deleteWishlistAlertAction(targetId);
+        if (!res.ok) {
+          toast.error(res.message);
+          return;
+        }
+        setDeleteTarget(null);
+        toast.success('Đã xóa thông báo theo dõi.');
         router.refresh();
+      } catch {
+        toast.error('Mất kết nối tạm thời khi xóa theo dõi.');
       }
     });
   };
@@ -121,14 +147,9 @@ export function WishlistManager({
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-lg font-bold text-zinc-900">
-            Săn giáo trình theo kỳ học
-          </h1>
-          <p className="text-xs text-zinc-500">
-            Tìm đồ đang có sẵn hoặc bật báo tin tự động khi có người đăng mới.
-          </p>
-        </div>
+        <h1 className="text-lg font-bold text-zinc-900">
+          Săn giáo trình
+        </h1>
         <Button asChild variant="outline" size="sm">
           <Link href="/dashboard/saved">Tin đã lưu</Link>
         </Button>
@@ -136,9 +157,7 @@ export function WishlistManager({
 
       <Tabs
         value={tab}
-        onValueChange={(next) =>
-          setTab(next === 'alerts' ? 'alerts' : 'hunt')
-        }
+        onValueChange={handleTabChange}
         className="space-y-4"
       >
         <TabsList
@@ -168,11 +187,10 @@ export function WishlistManager({
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base font-semibold">
                 <BookMarked className="h-5 w-5 text-[#047857]" />
-                Báo tin săn giáo trình và đồ trọ tự động
+                Tạo thông báo tìm đồ
               </CardTitle>
               <CardDescription>
-                Nhận email thông báo tự động ngay khi có sinh viên tại Hà Nội đăng đúng mã học phần
-                hoặc món đồ bạn đang cần tìm.
+                Nhận email khi có người đăng đúng môn học hoặc món đồ bạn cần.
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -215,7 +233,7 @@ export function WishlistManager({
                     onChange={(e) =>
                       setDistrict(e.target.value as '' | HanoiDistrict)
                     }
-                    className="flex min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+                    className="flex min-h-11 w-full rounded-xl border border-[#E7E5E0] bg-white px-3 py-2 text-base text-[#1C1917] sm:text-sm"
                   >
                     <option value="">Toàn Hà Nội</option>
                     {HANOI_DISTRICTS.map((d) => (
@@ -289,9 +307,10 @@ export function WishlistManager({
                     type="button"
                     variant="ghost"
                     size="sm"
+                    aria-label={`Xóa theo dõi ${w.keyword}`}
                     disabled={isPending}
-                    onClick={() => handleDelete(w.id)}
-                    className="text-rose-700"
+                    onClick={() => setDeleteTarget(w)}
+                    className="min-h-10 min-w-10 text-rose-700"
                   >
                     <Trash2 className="h-4 w-4" />
                   </Button>
@@ -301,6 +320,24 @@ export function WishlistManager({
           </div>
         </TabsContent>
       </Tabs>
+
+      <ConfirmActionDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+        title="Xóa thông báo săn đồ này?"
+        description={
+          deleteTarget
+            ? `Bạn sẽ ngừng nhận email thông báo tự động cho từ khóa "${deleteTarget.keyword}".`
+            : ''
+        }
+        confirmLabel="Xóa thông báo"
+        cancelLabel="Giữ lại"
+        variant="danger"
+        pending={isPending}
+        onConfirm={handleConfirmDelete}
+      />
     </div>
   );
 }

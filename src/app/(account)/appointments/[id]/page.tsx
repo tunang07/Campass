@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { notFound, redirect } from 'next/navigation';
+import { notFound } from 'next/navigation';
 import { z } from 'zod';
 import {
   AlertTriangle,
@@ -9,9 +9,8 @@ import {
 import { AppointmentActionPanel } from '@/components/appointments/AppointmentActionPanel';
 import { MeetupVietQrPanel } from '@/components/appointments/MeetupVietQrPanel';
 import { RevealPhonePanel } from '@/components/appointments/RevealPhonePanel';
-import { LegalNoticeBanner } from '@/components/layout/LegalNoticeBanner';
 import { AppointmentReviewBox } from '@/components/reviews/AppointmentReviewBox';
-import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
+import { requireAccountPageUser } from '@/lib/dal/page-guard';
 import { formatVnDateTime } from '@/lib/datetime-vn';
 import {
   formatReferencePriceVnd,
@@ -39,15 +38,7 @@ export default async function AppointmentDetailPage({
     notFound();
   }
 
-  let profile: Awaited<ReturnType<typeof requireUser>>;
-  try {
-    profile = await requireUser();
-  } catch (error) {
-    if (isDalAuthorizationError(error) && error.code === 'ONBOARDING_REQUIRED') {
-      redirect('/onboarding');
-    }
-    redirect(`/login?next=/appointments/${id}`);
-  }
+  const profile = await requireAccountPageUser(`/appointments/${id}`);
 
   const detail = await getAppointmentDetailForParticipant(profile.id, id);
   if (!detail) {
@@ -81,7 +72,15 @@ export default async function AppointmentDetailPage({
           <Link href="/appointments">← Danh sách lịch hẹn</Link>
         </Button>
         <Button asChild variant="subtle" size="sm">
-          <Link href={`/messages?listingId=${listing.id}`}>
+          <Link
+            href={
+              detail.conversationId
+                ? `/messages?c=${detail.conversationId}`
+                : detail.viewerRole === 'BUYER'
+                  ? `/messages?listingId=${listing.id}`
+                  : '/messages'
+            }
+          >
             <MessageSquare className="h-4 w-4" />
             Mở phòng chat
           </Link>
@@ -127,7 +126,7 @@ export default async function AppointmentDetailPage({
             </Link>
           </CardTitle>
           <p className="text-sm font-bold text-[#047857] tabular-nums">
-            Giá pass tham khảo thống nhất:{' '}
+            Giá thống nhất:{' '}
             {formatReferencePriceVnd(
               appointment.agreedReferencePriceVnd,
               listing.isGiveaway
@@ -143,7 +142,7 @@ export default async function AppointmentDetailPage({
               {landmark.name}
             </p>
             <p className="text-zinc-600">
-              <strong>Hướng dẫn điểm đứng an toàn:</strong> {landmark.safeSpotHint}
+              {landmark.safeSpotHint}
             </p>
             <p className="font-semibold text-zinc-800 tabular-nums">
               Thời gian hẹn: {formatVnDateTime(appointment.meetupScheduledAt)}
@@ -181,10 +180,9 @@ export default async function AppointmentDetailPage({
             <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
               <p className="leading-relaxed">
-                <strong>Bảo vệ An toàn Học sinh 16–17 tuổi (Điều 21 BLDS 2015):</strong> Lịch hẹn
-                này chỉ diễn ra trong khung giờ <strong>07:00 – 19:00</strong> tại điểm công cộng an
-                toàn có bảo vệ/camera và bắt buộc xác nhận Mã PIN 6 số. Khuyến nghị bạn{' '}
-                <strong>đi cùng bạn bè hoặc người thân</strong> khi đi xem và nhận đồ.
+                Lịch hẹn có thành viên 16–17 tuổi: gặp mặt trong khung{' '}
+                <strong>07:00 – 19:00</strong> tại điểm công cộng có bảo vệ và nên đi cùng bạn bè
+                hoặc người thân.
               </p>
             </div>
           ) : null}
@@ -257,8 +255,6 @@ export default async function AppointmentDetailPage({
           ) : null}
         </CardContent>
       </Card>
-
-      <LegalNoticeBanner compact />
     </div>
   );
 }

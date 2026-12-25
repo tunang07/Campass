@@ -1,4 +1,4 @@
-import { getActiveCanonicalHost } from './domain';
+import { DOMAIN_TOPOLOGY, getActiveCanonicalHost } from './domain';
 
 export interface SecurityHeaderEntry {
   key: string;
@@ -18,15 +18,35 @@ export const STRICT_IMAGE_REMOTE_PATTERNS = [
   },
   {
     protocol: 'https' as const,
-    hostname: '**.doantunanghy.dpdns.org',
+    hostname: `**.${DOMAIN_TOPOLOGY.rootDomain}`,
     pathname: '/**',
   },
 ];
 
+function extractSafeHttpsOrigin(rawUrl: string | undefined): string {
+  const trimmed = (rawUrl ?? '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol === 'https:' &&
+      host !== 'ik.imagekit.io' &&
+      host !== 'localhost' &&
+      host !== '127.0.0.1'
+    ) {
+      return ` https://${parsed.host}`;
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
 export function buildContentSecurityPolicy(options?: {
   isProduction?: boolean;
   appUrl?: string;
-  ociMediaCdnUrl?: string;
+  r2MediaCdnUrl?: string;
 }): string {
   const isProduction =
     options?.isProduction ?? process.env.NODE_ENV === 'production';
@@ -35,43 +55,32 @@ export function buildContentSecurityPolicy(options?: {
     activeHost &&
     activeHost !== 'localhost' &&
     activeHost !== '127.0.0.1' &&
-    !activeHost.endsWith('.doantunanghy.dpdns.org')
+    activeHost !== DOMAIN_TOPOLOGY.rootDomain &&
+    !activeHost.endsWith(`.${DOMAIN_TOPOLOGY.rootDomain}`)
       ? ` https://${activeHost}`
       : '';
 
-  let ociMediaOrigin = '';
-  const rawOciCdn = (options?.ociMediaCdnUrl ?? '').trim();
-  if (rawOciCdn) {
-    try {
-      const parsed = new URL(rawOciCdn);
-      const host = parsed.hostname.toLowerCase();
-      if (
-        parsed.protocol === 'https:' &&
-        host !== 'ik.imagekit.io' &&
-        !host.endsWith('.doantunanghy.dpdns.org')
-      ) {
-        ociMediaOrigin = ` https://${parsed.host}`;
-      }
-    } catch {
-      ociMediaOrigin = '';
-    }
-  }
+  const r2MediaOrigin = extractSafeHttpsOrigin(
+    options?.r2MediaCdnUrl ?? process.env.NEXT_PUBLIC_R2_MEDIA_CDN_URL
+  );
+  const rootWildcard = `https://*.${DOMAIN_TOPOLOGY.rootDomain}`;
+  const rootApex = `https://${DOMAIN_TOPOLOGY.rootDomain}`;
 
   // Chặn đứng 'unsafe-eval' trên Production (chỉ bật trong môi trường dev cho HMR/React DevTools)
   const evalDirective = isProduction ? '' : " 'unsafe-eval'";
 
   const directives = [
     "default-src 'self'",
-    `script-src 'self' 'unsafe-inline'${evalDirective} https://va.vercel-scripts.com https://challenges.cloudflare.com https://*.doantunanghy.dpdns.org${customHttpsOrigin}`,
+    `script-src 'self' 'unsafe-inline'${evalDirective} https://va.vercel-scripts.com https://challenges.cloudflare.com ${rootApex} ${rootWildcard}${customHttpsOrigin}`,
     "style-src 'self' 'unsafe-inline'",
-    `img-src 'self' data: blob: https://ik.imagekit.io https://*.supabase.co https://lh3.googleusercontent.com https://*.doantunanghy.dpdns.org${customHttpsOrigin}${ociMediaOrigin}`,
+    `img-src 'self' data: blob: https://ik.imagekit.io https://*.supabase.co https://lh3.googleusercontent.com ${rootApex} ${rootWildcard}${customHttpsOrigin}${r2MediaOrigin}`,
     "font-src 'self' data:",
-    `connect-src 'self' https://*.supabase.co wss://*.supabase.co https://ik.imagekit.io https://upload.imagekit.io https://*.ingest.sentry.io https://*.sentry.io https://challenges.cloudflare.com https://*.doantunanghy.dpdns.org https://vitals.vercel-insights.com${customHttpsOrigin}`,
+    `connect-src 'self' https://*.supabase.co wss://*.supabase.co https://ik.imagekit.io https://upload.imagekit.io https://*.ingest.sentry.io https://*.sentry.io https://challenges.cloudflare.com https://vitals.vercel-insights.com ${rootApex} ${rootWildcard}${customHttpsOrigin}${r2MediaOrigin}`,
     "frame-src 'self' https://challenges.cloudflare.com",
     "media-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",
-    `form-action 'self' https://*.doantunanghy.dpdns.org${customHttpsOrigin}`,
+    `form-action 'self' ${rootApex} ${rootWildcard}${customHttpsOrigin}`,
     "frame-ancestors 'none'",
   ];
 
@@ -85,9 +94,12 @@ export function buildContentSecurityPolicy(options?: {
 export function buildSecurityHeaders(options?: {
   isProduction?: boolean;
   appUrl?: string;
-  ociMediaCdnUrl?: string;
+  r2MediaCdnUrl?: string;
 }): SecurityHeaderEntry[] {
-  return [
+  const isProduction =
+    options?.isProduction ?? process.env.NODE_ENV === 'production';
+
+  const headers: SecurityHeaderEntry[] = [
     {
       key: 'Content-Security-Policy',
       value: buildContentSecurityPolicy(options),
@@ -109,10 +121,6 @@ export function buildSecurityHeaders(options?: {
       value: 'camera=(), microphone=(), geolocation=(self), payment=()',
     },
     {
-      key: 'Strict-Transport-Security',
-      value: 'max-age=63072000; includeSubDomains; preload',
-    },
-    {
       key: 'Cross-Origin-Opener-Policy',
       value: 'same-origin',
     },
@@ -121,4 +129,14 @@ export function buildSecurityHeaders(options?: {
       value: 'on',
     },
   ];
+
+  // MED-04: Chỉ phát Strict-Transport-Security trên HTTPS production thực tế
+  if (isProduction) {
+    headers.push({
+      key: 'Strict-Transport-Security',
+      value: 'max-age=63072000; includeSubDomains; preload',
+    });
+  }
+
+  return headers;
 }

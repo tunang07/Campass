@@ -1,8 +1,14 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { metric } from '@/lib/telemetry';
+import { metric, captureServerException } from '@/lib/telemetry';
 import { extractClientIp, toRateLimitIpBucket } from '@/lib/client-ip';
 import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
 import { getEnv } from '@/lib/env';
+import {
+  PRIVATE_NO_STORE_HEADERS,
+  readBodyWithinLimit,
+} from '@/lib/http/api-response';
+import { assertSameOriginApiRequest } from '@/lib/http/origin-guard';
+import { logStructured, resolveRequestId } from '@/lib/logger';
 import { consumeRateLimit } from '@/lib/rate-limit';
 import {
   issueMediaUploadPassToken,
@@ -38,66 +44,29 @@ function extractCookieValue(
     if (eqIdx <= 0) continue;
     const key = part.slice(0, eqIdx).trim();
     if (key === cookieName) {
-      return decodeURIComponent(part.slice(eqIdx + 1).trim());
+      try {
+        return decodeURIComponent(part.slice(eqIdx + 1).trim());
+      } catch {
+        return undefined;
+      }
     }
   }
   return undefined;
 }
 
-async function readBodyWithinLimit(
-  request: NextRequest,
-  maxBytes: number
-): Promise<{ ok: true; buffer: Uint8Array } | { ok: false }> {
-  const contentLengthHeader = request.headers.get('content-length');
-  if (contentLengthHeader) {
-    const parsedLength = Number(contentLengthHeader);
-    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
-      return { ok: false };
-    }
-  }
-
-  if (!request.body) {
-    const arr = new Uint8Array(await request.arrayBuffer());
-    if (arr.byteLength > maxBytes) {
-      return { ok: false };
-    }
-    return { ok: true, buffer: arr };
-  }
-
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel();
-        return { ok: false };
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  const combined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { ok: true, buffer: combined };
-}
-
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const startedAt = performance.now();
+  const requestId = resolveRequestId(request.headers);
   let metricOutcome = 'error';
 
   try {
+    // 0. Chốt chặn CSRF Same-Origin (HIGH-09)
+    const originGuard = assertSameOriginApiRequest(request);
+    if (!originGuard.ok) {
+      metricOutcome = 'csrf_rejected';
+      return originGuard.response;
+    }
+
     // 1. Xác thực người dùng thật (tươi từ DB: is_banned = false AND deleted_at IS NULL)
     let user: Awaited<ReturnType<typeof requireUser>>;
     try {
@@ -111,7 +80,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
             code: error.code,
             message: error.message,
           },
-          { status: error.status }
+          { status: error.status, headers: PRIVATE_NO_STORE_HEADERS }
         );
       }
       return NextResponse.json(
@@ -120,7 +89,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           code: 'UNAUTHORIZED',
           message: 'Bạn cần đăng nhập để tải ảnh lên.',
         },
-        { status: 401 }
+        { status: 401, headers: PRIVATE_NO_STORE_HEADERS }
       );
     }
 
@@ -183,9 +152,71 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         ? rawTurnstile.trim()
         : undefined;
 
+    // 3. Validate file presence, size, MIME & WebP header BEFORE consuming user/IP rate limits
+    const entry = formData.get('file') ?? formData.get('image');
+    if (!(entry instanceof Blob) || entry.size === 0) {
+      metricOutcome = 'empty_file';
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'INVALID_WEBP',
+          message: 'Thiếu tệp ảnh WebP (`file`) trong yêu cầu tải lên.',
+        },
+        { status: 400 }
+      );
+    }
+
+    if (entry.size > MAX_WEBP_UPLOAD_BYTES) {
+      metricOutcome = 'payload_too_large';
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'FILE_TOO_LARGE',
+          message: 'Dung lượng ảnh vượt quá giới hạn tối đa 512KB.',
+        },
+        { status: 413 }
+      );
+    }
+
+    const declaredMime = entry.type.split(';')[0]?.trim().toLowerCase() ?? '';
+    if (declaredMime.length > 0 && declaredMime !== 'image/webp') {
+      metricOutcome = 'invalid_mime';
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'INVALID_WEBP',
+          message: 'Chỉ chấp nhận tệp ảnh định dạng image/webp.',
+        },
+        { status: 400 }
+      );
+    }
+
+    const rawBytes = new Uint8Array(await entry.arrayBuffer());
+    const hasWebpMagic =
+      rawBytes.byteLength >= 12 &&
+      rawBytes[0] === 0x52 &&
+      rawBytes[1] === 0x49 &&
+      rawBytes[2] === 0x46 &&
+      rawBytes[3] === 0x46 &&
+      rawBytes[8] === 0x57 &&
+      rawBytes[9] === 0x45 &&
+      rawBytes[10] === 0x42 &&
+      rawBytes[11] === 0x50;
+    if (!hasWebpMagic) {
+      metricOutcome = 'invalid_webp';
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'INVALID_WEBP',
+          message: 'Tệp tải lên không đúng định dạng ảnh WebP hợp lệ.',
+        },
+        { status: 400 }
+      );
+    }
+
     const clientIp = extractClientIp(request.headers);
 
-    // 3. Rate limit theo userId (15/giờ) và verified IP (120/giờ)
+    // 4. Rate limit theo userId (15/giờ) và verified IP (120/giờ)
     const userRl = await consumeRateLimit({
       key: `media_upload:${user.id}`,
       limit: 15,
@@ -229,7 +260,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       );
     }
 
-    // 4. Signed Media Upload Pass (10 phút, ràng buộc chặt vào user.id) hoặc Cloudflare Turnstile
+    // 5. Signed Media Upload Pass (10 phút, ràng buộc chặt vào user.id) hoặc Cloudflare Turnstile
     const rawUploadPass = extractCookieValue(
       request,
       MEDIA_UPLOAD_PASS_COOKIE_NAME
@@ -260,47 +291,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       shouldIssueNewUploadPass = true;
     }
 
-    // 5. Trích xuất tệp WebP từ FormData
-    const entry = formData.get('file') ?? formData.get('image');
-    if (!(entry instanceof Blob) || entry.size === 0) {
-      metricOutcome = 'empty_file';
-      return NextResponse.json(
-        {
-          ok: false,
-          code: 'INVALID_WEBP',
-          message: 'Thiếu tệp ảnh WebP (`file`) trong yêu cầu tải lên.',
-        },
-        { status: 400 }
-      );
-    }
-
-    if (entry.size > MAX_WEBP_UPLOAD_BYTES) {
-      metricOutcome = 'payload_too_large';
-      return NextResponse.json(
-        {
-          ok: false,
-          code: 'FILE_TOO_LARGE',
-          message: 'Dung lượng ảnh vượt quá giới hạn tối đa 512KB.',
-        },
-        { status: 413 }
-      );
-    }
-
-    const declaredMime = entry.type.split(';')[0]?.trim().toLowerCase() ?? '';
-    if (declaredMime.length > 0 && declaredMime !== 'image/webp') {
-      metricOutcome = 'invalid_mime';
-      return NextResponse.json(
-        {
-          ok: false,
-          code: 'INVALID_WEBP',
-          message: 'Chỉ chấp nhận tệp ảnh định dạng image/webp.',
-        },
-        { status: 400 }
-      );
-    }
-
-    const rawBytes = new Uint8Array(await entry.arrayBuffer());
-
     // 6. Sanitize WebP RIFF ở Server + đẩy lên storage + ghi bản ghi `STAGED` vào `media_assets`
     const staged = await stageUploadedWebpMediaForUser({
       ownerId: user.id,
@@ -318,7 +308,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         height: staged.height,
         turnstileConsumed: shouldIssueNewUploadPass,
       },
-      { status: 201 }
+      { status: 201, headers: PRIVATE_NO_STORE_HEADERS }
     );
 
     if (shouldIssueNewUploadPass) {
@@ -344,23 +334,37 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           code: error.code,
           message: error.message,
         },
-        { status: error.code === 'FILE_TOO_LARGE' ? 413 : 400 }
+        { status: error.code === 'FILE_TOO_LARGE' ? 413 : 400, headers: PRIVATE_NO_STORE_HEADERS }
       );
     }
 
     metricOutcome = 'error';
+    captureServerException(error, {
+      action: 'api.media.upload',
+      stage: 'route_handler',
+    });
     return NextResponse.json(
       {
         ok: false,
         code: 'INTERNAL_ERROR',
         message: 'Không thể xử lý tải ảnh lên lúc này. Vui lòng thử lại.',
       },
-      { status: 500 }
+      { status: 500, headers: PRIVATE_NO_STORE_HEADERS }
     );
   } finally {
+    const durationMs = performance.now() - startedAt;
     metric('campass.media_upload.requests', 1, { outcome: metricOutcome });
-    metric('campass.media_upload.duration_ms', performance.now() - startedAt, {
+    metric('campass.media_upload.duration_ms', durationMs, {
       outcome: metricOutcome,
     });
+    if (metricOutcome !== 'success') {
+      logStructured({
+        level: metricOutcome === 'error' ? 'error' : 'warn',
+        event: 'api.media_upload.completed',
+        requestId,
+        durationMs,
+        meta: { outcome: metricOutcome },
+      });
+    }
   }
 }

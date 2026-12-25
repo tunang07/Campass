@@ -43,10 +43,7 @@ export function FeaturedBundlesCarousel({
       <div className="flex flex-col items-start justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center">
         <div>
           <p className="text-sm font-semibold text-slate-900">
-            Chưa có combo dọn phòng tại khu vực này
-          </p>
-          <p className="mt-0.5 text-xs text-slate-600">
-            Gom nhiều món đồ phòng trọ vào một đường link duy nhất để chia sẻ nhanh.
+            Chưa có combo tại khu vực này
           </p>
         </div>
         <Link

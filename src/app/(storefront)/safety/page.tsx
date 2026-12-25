@@ -10,39 +10,35 @@ export const metadata: Metadata = {
   title: 'Hướng dẫn gặp mặt an toàn tại Hà Nội',
   description:
     'Hướng dẫn chọn điểm hẹn công cộng an toàn quanh các trường ĐH/THPT, Ga Metro 2A Cát Linh – Hà Đông, Metro 3 Nhổn – Cầu Giấy và quy tắc phòng chống lừa đảo cọc tiền.',
+  alternates: { canonical: '/safety' },
 };
 
 export default function SafetyPage(): React.JSX.Element {
   return (
     <div className="mx-auto max-w-4xl space-y-6 px-4 py-8 sm:px-6">
       <div className="space-y-2">
-        <Badge variant="metro">An toàn học đường Hà Nội</Badge>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-          Hướng dẫn gặp mặt xem đồ an toàn tại Hà Nội
+        <Badge variant="default">An toàn giao dịch</Badge>
+        <h1 className="text-2xl font-bold tracking-tight text-[#1C1917] sm:text-3xl">
+          Hướng dẫn gặp mặt an toàn tại Hà Nội
         </h1>
-        <p className="text-sm leading-relaxed text-slate-600">
-          CamPass là <strong>Bảng tin Cộng đồng Sinh viên Phi lợi nhuận</strong> — hai bên tự kiểm
-          tra hiện trạng và trao đổi trực tiếp tại điểm công cộng an toàn ở Hà Nội để tiết kiệm 100%
-          phí ship và loại bỏ lừa đảo chuyển khoản.
+        <p className="text-sm leading-relaxed text-[#57534E]">
+          Các nguyên tắc giúp bạn mua bán, trao đổi đồ cũ quanh trường an tâm và tránh rủi ro.
         </p>
       </div>
 
-      <Card className="border-amber-300 bg-amber-50/50">
+      <Card className="border-amber-200 bg-amber-50/50">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base text-amber-950">
-            <AlertOctagon className="h-5 w-5 text-amber-600" />
-            Quy tắc số 1: tuyệt đối không chuyển khoản đặt cọc tiền mặt trước
+            <AlertOctagon className="h-5 w-5 text-[#B45309]" />
+            Không chuyển khoản đặt cọc trước
           </CardTitle>
         </CardHeader>
-        <CardContent className="space-y-2 text-sm leading-relaxed text-slate-800">
+        <CardContent className="space-y-2 text-sm leading-relaxed text-[#1C1917]">
           <p>
-            • Tuyệt đối từ chối mọi yêu cầu chuyển khoản &ldquo;cọc giữ đồ&rdquo; qua ngân hàng hoặc
-            đường link thanh toán lạ. Trên CamPass, việc giữ lịch hẹn hoàn toàn{' '}
-            <strong>0 VNĐ</strong> nhờ cơ chế khóa giữ chỗ tự động (hoặc dùng điểm uy tín cộng
-            đồng CamCoin).
+            • Từ chối mọi yêu cầu chuyển khoản giữ đồ hoặc truy cập đường link thanh toán lạ.
           </p>
           <p>
-            • Chỉ trao đổi trực tiếp sau khi bạn đã gặp mặt và kiểm tra kỹ tình trạng món đồ.
+            • Chỉ thanh toán trực tiếp sau khi gặp mặt và kiểm tra kỹ tình trạng món đồ.
           </p>
         </CardContent>
       </Card>
@@ -51,19 +47,15 @@ export default function SafetyPage(): React.JSX.Element {
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
-              <TrainFront className="h-5 w-5 text-indigo-600" />
-              Ưu tiên Ga Metro 2A, Metro 3 &amp; Cổng Trường
+              <TrainFront className="h-5 w-5 text-[#065F46]" />
+              Chọn điểm hẹn công cộng
             </CardTitle>
           </CardHeader>
-          <CardContent className="space-y-2 text-sm leading-relaxed text-slate-700">
-            <p>
-              CamPass tích hợp gợi ý điểm hẹn trung gian an toàn dọc tuyến Metro và các cụm trường
-              lớn tại Hà Nội:
-            </p>
-            <ul className="list-disc space-y-1 pl-5">
-              <li>Sảnh ga Tuyến Metro 2A (Cát Linh – La Thành – Thượng Đình – Hà Đông...).</li>
-              <li>Sảnh ga Tuyến Metro 3 (Nhổn – Minh Khai – Cầu Diễn – ĐHQGHN – Cầu Giấy).</li>
-              <li>Cổng chính trường ĐH/THPT có chốt bảo vệ, camera an ninh hoặc khu Hòa Lạc.</li>
+          <CardContent className="space-y-2 text-sm leading-relaxed text-[#57534E]">
+            <ul className="list-disc space-y-1.5 pl-5">
+              <li>Sảnh ga Metro 2A (Cát Linh – Hà Đông) hoặc Metro 3 (Nhổn – Cầu Giấy).</li>
+              <li>Cổng chính trường đại học, thư viện hoặc sảnh ký túc xá có bảo vệ.</li>
+              <li>Ưu tiên khu vực đông người, đủ ánh sáng.</li>
             </ul>
           </CardContent>
         </Card>
@@ -71,21 +63,15 @@ export default function SafetyPage(): React.JSX.Element {
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
-              <Clock className="h-5 w-5 text-emerald-600" />
-              Bảo vệ bắt buộc cho học sinh THPT (16–17 tuổi)
+              <Clock className="h-5 w-5 text-[#065F46]" />
+              Lưu ý cho thành viên 16–17 tuổi
             </CardTitle>
           </CardHeader>
-          <CardContent className="space-y-2 text-sm leading-relaxed text-slate-700">
-            <p>
-              Khi bất kỳ bên nào thuộc nhóm 16–17 tuổi, hệ thống tự động áp dụng quy chuẩn bảo vệ:
-            </p>
-            <ul className="list-disc space-y-1 pl-5">
-              <li>Chỉ cho phép đặt lịch hẹn ban ngày từ <strong>07:00 đến 19:00</strong>.</li>
-              <li>
-                Chỉ cho phép địa điểm thuộc danh sách <strong>điểm công cộng an toàn</strong> có
-                bảo vệ hoặc camera.
-              </li>
-              <li>Khuyến nghị đi cùng bạn bè hoặc người thân khi đi xem và nhận đồ.</li>
+          <CardContent className="space-y-2 text-sm leading-relaxed text-[#57534E]">
+            <ul className="list-disc space-y-1.5 pl-5">
+              <li>Hẹn gặp vào ban ngày trong khung giờ <strong>07:00 – 19:00</strong>.</li>
+              <li>Chọn điểm công cộng có bảo vệ hoặc camera.</li>
+              <li>Nên đi cùng bạn bè hoặc người thân khi nhận đồ.</li>
             </ul>
           </CardContent>
         </Card>
@@ -94,30 +80,29 @@ export default function SafetyPage(): React.JSX.Element {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <ShieldCheck className="h-5 w-5 text-emerald-600" />
-            Báo cáo Khẩn cấp &amp; Hỗ trợ An toàn Cộng đồng
+            <ShieldCheck className="h-5 w-5 text-[#065F46]" />
+            Báo cáo vi phạm &amp; Hỗ trợ
           </CardTitle>
         </CardHeader>
-        <CardContent className="space-y-3 text-sm leading-relaxed text-slate-700">
+        <CardContent className="space-y-3 text-sm leading-relaxed text-[#57534E]">
           <p>
-            • Nếu phát hiện tin đăng hàng cấm, hành vi đòi cọc tiền trước hoặc dấu hiệu không an
-            toàn, hãy nhấn nút <strong>Báo cáo tin đăng</strong> trên bài viết (3 báo cáo độc lập từ
-            tài khoản &ge; 3 ngày tuổi sẽ tự động ẩn tin ngay lập tức) hoặc liên hệ trực tiếp đội
-            điều phối.
+            Nếu gặp tin đăng hàng cấm, hành vi yêu cầu cọc trước hoặc dấu hiệu gian lận, hãy bấm{' '}
+            <strong>Báo cáo tin đăng</strong> trên bài viết hoặc gửi email trực tiếp cho đội ngũ
+            CamPass.
           </p>
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <Button asChild variant="default" size="sm">
               <Link href="/search">
                 <MapPin className="h-4 w-4" />
-                Khám phá tin đăng quanh trường
+                Khám phá tin đăng
               </Link>
             </Button>
             <a
               href={`mailto:${PUBLIC_SUPPORT_EMAIL}?subject=Bao%20cao%20an%20toan%20CamPass`}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 hover:underline"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#065F46] hover:underline"
             >
               <Mail className="h-4 w-4" />
-              Hỗ trợ và báo cáo: {PUBLIC_SUPPORT_EMAIL}
+              {PUBLIC_SUPPORT_EMAIL}
             </a>
           </div>
         </CardContent>

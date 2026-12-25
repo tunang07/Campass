@@ -334,7 +334,9 @@ export const db: AppDatabase = new Proxy({} as AppDatabase, {
   },
 });
 
-export async function closeDatabaseAndPoolResources(): Promise<void> {
+export async function closeDatabaseAndPoolResources(
+  timeoutSeconds = 5
+): Promise<void> {
   if (globalThis.__campassPgliteClient) {
     try {
       await globalThis.__campassPgliteClient.close();
@@ -349,37 +351,17 @@ export async function closeDatabaseAndPoolResources(): Promise<void> {
     const client = globalThis.__campassPostgresClient;
     globalThis.__campassPostgresClient = undefined;
     try {
-      await client.end({ timeout: 5 });
+      await client.end({ timeout: timeoutSeconds });
     } catch {
       // Ignore shutdown close errors
     }
-  }
-
-  try {
-    const emailModule = await import('@/lib/email');
-    emailModule.closeSmtpTransportPool();
-  } catch {
-    // Ignore if email module was not initialized or fails during teardown
   }
 
   globalThis.__campassDbInstance = undefined;
 }
 
 export async function closeDatabaseConnections(): Promise<void> {
-  if (globalThis.__campassPgliteClient) {
-    try {
-      await globalThis.__campassPgliteClient.close();
-    } catch {
-      // Ignore close error on already-closed PGlite instance
-    }
-    globalThis.__campassPgliteClient = undefined;
-  }
-  releaseLocalPgDataLock();
-  if (globalThis.__campassPostgresClient) {
-    await globalThis.__campassPostgresClient.end({ timeout: 2 });
-    globalThis.__campassPostgresClient = undefined;
-  }
-  globalThis.__campassDbInstance = undefined;
+  return closeDatabaseAndPoolResources(2);
 }
 
 export function extractQueryRows<T>(rawResult: unknown): T[] {

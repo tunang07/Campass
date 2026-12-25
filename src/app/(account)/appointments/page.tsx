@@ -1,15 +1,11 @@
 import Link from 'next/link';
-import { redirect } from 'next/navigation';
 import { z } from 'zod';
 import { Calendar, CalendarCheck, ExternalLink, MapPin } from 'lucide-react';
 import {
   CreateAppointmentCard,
   type SuggestedSpotOption,
 } from '@/components/appointments/CreateAppointmentCard';
-import {
-  getAuthenticatedIdentity,
-  getCurrentUserProfile,
-} from '@/lib/auth/session';
+import { requireAccountPageUser } from '@/lib/dal/page-guard';
 import { listAllHanoiLandmarks } from '@/lib/dal/reference-data';
 import { formatVnDateTime } from '@/lib/datetime-vn';
 import { formatReferencePriceVnd } from '@/lib/utils';
@@ -27,15 +23,7 @@ export default async function AppointmentsPage({
 }: {
   searchParams: Promise<{ newListing?: string }>;
 }): Promise<React.JSX.Element> {
-  const identity = await getAuthenticatedIdentity();
-  if (!identity) {
-    redirect('/login?next=/appointments');
-  }
-
-  const profile = await getCurrentUserProfile();
-  if (!profile) {
-    redirect('/onboarding');
-  }
+  const profile = await requireAccountPageUser('/appointments');
 
   const params = await searchParams;
 
@@ -105,11 +93,8 @@ export default async function AppointmentsPage({
       <div className="space-y-1">
         <h1 className="flex items-center gap-2 text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
           <CalendarCheck className="h-6 w-6 text-[#047857]" />
-          Quản lý lịch hẹn xem đồ trực tiếp
+          Lịch hẹn của tôi
         </h1>
-        <p className="text-xs text-slate-600">
-          Số điện thoại liên hệ của đối phương chỉ mở xem sau khi hai bên đã chốt lịch hẹn.
-        </p>
       </div>
 
       {targetListing ? (
@@ -138,10 +123,10 @@ export default async function AppointmentsPage({
             </span>
             <div className="max-w-sm space-y-1">
               <p className="text-base font-semibold text-slate-900">
-                Bạn chưa có lịch hẹn xem đồ nào
+                Bạn chưa có lịch hẹn nào
               </p>
-              <p className="text-xs leading-relaxed text-slate-600">
-                Số điện thoại của hai bên chỉ hiển thị sau khi lịch hẹn được chốt.
+              <p className="text-xs text-slate-600">
+                Tìm món đồ phù hợp và đặt lịch hẹn gặp trực tiếp quanh trường.
               </p>
             </div>
             <Button asChild size="default" className="mt-1">
@@ -207,7 +192,7 @@ export default async function AppointmentsPage({
                   href={`/appointments/${appt.id}`}
                   className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
                 >
-                  <span>Mở chi tiết và xác nhận</span>
+                  <span>Chi tiết</span>
                   <ExternalLink className="h-3.5 w-3.5" />
                 </Link>
               </CardContent>

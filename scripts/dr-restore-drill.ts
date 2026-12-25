@@ -1,9 +1,9 @@
 /**
- * CamPass v5.5 — Automated Disaster Recovery Restore Drill (26-Table RTO / RPO Proof)
+ * CamPass — Automated Disaster Recovery Restore Drill (30-Table RTO / RPO Proof)
  * Giải mã tệp backup chuẩn thống nhất `CAMPASS_BK_V2` (`.dump.cbk2`, AES-256-GCM streaming 64KB)
- * được tạo bởi `deploy/oracle/cron-outbox-and-backup.sh` hoặc `.github/workflows/weekly-backup.yml`
+ * được tạo bởi `.github/workflows/weekly-backup.yml` hoặc `scripts/backup-encrypted-snapshot.ts`
  * (kèm nhánh tương thích ngược cho tệp `.dump.gpg` cũ qua stdin `--passphrase-fd 0`),
- * nạp vào DB đích bằng `pg_restore`, kiểm chứng sự tồn tại + số dòng của **đủ 26 bảng nghiệp vụ**
+ * nạp vào DB đích bằng `pg_restore`, kiểm chứng sự tồn tại + số dòng của **đủ 30 bảng nghiệp vụ**
  * trong `ALL_PROTECTED_PUBLIC_TABLES` và các Trigger bất biến sổ cái, rồi báo cáo RTO.
  *
  * Usage:
@@ -165,7 +165,6 @@ async function main(): Promise<void> {
   const passphrase = (
     process.env.BACKUP_ENCRYPTION_KEY ??
     process.env.BACKUP_GPG_PASSPHRASE ??
-    process.env.ENCRYPTION_KEY_V1_HEX ??
     ''
   ).trim();
   const targetUrl = (process.env.DR_TARGET_DIRECT_URL ?? '').trim();
@@ -260,7 +259,9 @@ async function main(): Promise<void> {
       );
 
       const rtoSeconds = ((Date.now() - startedAt) / 1000).toFixed(2);
-      console.log('\n=== DR Restore Drill Report (26-Table Verification) ===');
+      console.log(
+        `\n=== DR Restore Drill Report (${ALL_PROTECTED_BUSINESS_TABLES.length}-Table Verification) ===`
+      );
       console.log(
         `  - Protected public registry size: ${ALL_PROTECTED_PUBLIC_TABLES.length} tables (${ALL_PROTECTED_BUSINESS_TABLES.length} business)`
       );

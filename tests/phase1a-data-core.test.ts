@@ -346,8 +346,9 @@ describe('Phase 1A — Data Core, Unread Counters, Immutable Audit & GĐ0 Harden
       })
     ).toBe(true);
 
-    // Client IP: default ignores cf-connecting-ip; reads it ONLY when TRUST_CLOUDFLARE_PROXY === 'true'
+    // Client IP: default ignores cf-connecting-ip; reads it ONLY when TRUST_CLOUDFLARE_PROXY === 'true' + valid CLOUDFLARE_ORIGIN_SECRET
     const prevTrustCf = process.env.TRUST_CLOUDFLARE_PROXY;
+    const prevCfSecret = process.env.CLOUDFLARE_ORIGIN_SECRET;
     try {
       const headers = new Headers({
         'cf-connecting-ip': '14.232.164.88',
@@ -356,6 +357,7 @@ describe('Phase 1A — Data Core, Unread Counters, Immutable Audit & GĐ0 Harden
       });
 
       delete process.env.TRUST_CLOUDFLARE_PROXY;
+      delete process.env.CLOUDFLARE_ORIGIN_SECRET;
       expect(resolveClientIp(headers)).toMatchObject({
         ip: '172.70.143.12',
         source: 'x-vercel-forwarded-for',
@@ -367,14 +369,29 @@ describe('Phase 1A — Data Core, Unread Counters, Immutable Audit & GĐ0 Harden
         source: 'x-vercel-forwarded-for',
       });
 
+      // Bật TRUST_CLOUDFLARE_PROXY=true nhưng thiếu secret -> vẫn không tin cf-connecting-ip!
       process.env.TRUST_CLOUDFLARE_PROXY = 'true';
       expect(resolveClientIp(headers)).toMatchObject({
+        ip: '172.70.143.12',
+        source: 'x-vercel-forwarded-for',
+      });
+
+      process.env.CLOUDFLARE_ORIGIN_SECRET = 'phase1a-cf-origin-secret';
+      const verifiedCfHeaders = new Headers({
+        'cf-connecting-ip': '14.232.164.88',
+        'x-vercel-forwarded-for': '172.70.143.12',
+        'cf-ray': '8f1234-HAN',
+        'x-campass-cf-origin-secret': 'phase1a-cf-origin-secret',
+      });
+      expect(resolveClientIp(verifiedCfHeaders)).toMatchObject({
         ip: '14.232.164.88',
         source: 'cf-connecting-ip',
       });
     } finally {
       if (prevTrustCf === undefined) delete process.env.TRUST_CLOUDFLARE_PROXY;
       else process.env.TRUST_CLOUDFLARE_PROXY = prevTrustCf;
+      if (prevCfSecret === undefined) delete process.env.CLOUDFLARE_ORIGIN_SECRET;
+      else process.env.CLOUDFLARE_ORIGIN_SECRET = prevCfSecret;
     }
 
     // Security AST: catches re-export ExportDeclaration in 'use server' and inline 'use server' in any file

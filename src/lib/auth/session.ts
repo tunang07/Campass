@@ -16,6 +16,7 @@ import {
   decodeSignedNativeSession,
   NATIVE_SESSION_COOKIE_NAME,
 } from './native-session';
+import { SAFE_DAL_USER_COLUMNS } from './safe-user-columns';
 
 export interface AuthenticatedIdentity {
   id: string;
@@ -24,8 +25,13 @@ export interface AuthenticatedIdentity {
   sessionVersion?: number;
 }
 
-export type CurrentUserProfile = typeof users.$inferSelect & {
+export type CurrentUserProfile = Omit<
+  typeof users.$inferSelect,
+  'phoneEncrypted' | 'bankAccountEncrypted'
+> & {
   ageTier: AgeTier;
+  hasPhoneOnFile: boolean;
+  hasPayoutBankOnFile?: boolean;
 };
 
 export async function getAuthenticatedIdentity(): Promise<AuthenticatedIdentity | null> {
@@ -91,7 +97,7 @@ export async function getCurrentUserProfile(): Promise<CurrentUserProfile | null
   await ensureDatabaseReady();
 
   const rows = await db
-    .select()
+    .select(SAFE_DAL_USER_COLUMNS)
     .from(users)
     .where(
       and(
@@ -118,5 +124,7 @@ export async function getCurrentUserProfile(): Promise<CurrentUserProfile | null
   return {
     ...profile,
     ageTier: evaluateDynamicAgeTier(profile.dateOfBirth),
+    hasPhoneOnFile: Boolean(profile.hasPhoneOnFile),
+    hasPayoutBankOnFile: Boolean(profile.hasPayoutBankOnFile),
   };
 }

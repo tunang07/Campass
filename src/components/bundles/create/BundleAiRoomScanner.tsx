@@ -34,11 +34,10 @@ export function BundleAiRoomScanner({
         <div className="space-y-1">
           <div className="flex items-center gap-1.5 text-sm font-bold text-[#065F46]">
             <Sparkles className="h-4 w-4 text-[#047857]" />
-            AI Snap-to-Bundle — 1 ảnh góc phòng thành cả Combo
+            Tạo nhanh từ ảnh góc phòng
           </div>
-          <p className="text-xs leading-relaxed text-slate-600">
-            Tải 1 ảnh bàn học/góc trọ (khuyến nghị chụp ngang <strong>4:3</strong>, tự động nén WebP
-            &amp; xóa GPS) để AI nhận diện 1–8 món đồ và tự gợi ý giá từ dữ liệu thực tế Hà Nội.
+          <p className="text-xs text-slate-600">
+            Chọn 1 ảnh để tự động điền danh sách món đồ và mức giá gợi ý.
           </p>
         </div>
 
@@ -56,7 +55,7 @@ export function BundleAiRoomScanner({
           ) : (
             <>
               <Camera className="h-4 w-4" />
-              Quét ảnh góc phòng bằng AI
+              Chọn ảnh góc phòng
             </>
           )}
         </Button>
@@ -80,8 +79,7 @@ export function BundleAiRoomScanner({
             className="aspect-[4/3] h-14 shrink-0 rounded-lg object-cover"
           />
           <p className="text-xs text-slate-600">
-            Ảnh đã được xóa EXIF GPS &amp; kiểm chứng trên máy chủ. Bạn có thể chỉnh sửa từng thẻ
-            món bên dưới trước khi xuất bản.
+            Đã tải ảnh. Bạn có thể chỉnh lại thông tin các món bên dưới.
           </p>
         </div>
       ) : null}

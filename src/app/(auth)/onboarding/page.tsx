@@ -1,9 +1,8 @@
 import React, { Suspense } from 'react';
-import { redirect } from 'next/navigation';
 import { OnboardingForm } from '@/components/auth/OnboardingForm';
 import { Skeleton } from '@/components/ui/skeleton';
-import { getAuthenticatedIdentity, getCurrentUserProfile } from '@/lib/auth/session';
 import { getCachedReferenceData } from '@/lib/dal/cached-storefront';
+import { requireOnboardingPageIdentity } from '@/lib/dal/page-guard';
 
 function OnboardingSkeleton(): React.JSX.Element {
   return (
@@ -16,18 +15,10 @@ function OnboardingSkeleton(): React.JSX.Element {
 }
 
 async function OnboardingContent(): Promise<React.JSX.Element> {
-  const identity = await getAuthenticatedIdentity();
-  if (!identity) {
-    redirect('/login?next=/onboarding');
-  }
-
-  const [existingProfile, referenceData] = await Promise.all([
-    getCurrentUserProfile(),
+  const [identity, referenceData] = await Promise.all([
+    requireOnboardingPageIdentity(),
     getCachedReferenceData(),
   ]);
-  if (existingProfile) {
-    redirect('/dashboard');
-  }
 
   const landmarks = referenceData.landmarks.map((lm) => ({
     id: lm.id,

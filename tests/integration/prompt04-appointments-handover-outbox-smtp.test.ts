@@ -3,7 +3,6 @@ import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 import { unaccent } from '@electric-sql/pglite/contrib/unaccent';
 import { and, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
-import nodemailer, { type Transporter } from 'nodemailer';
 import {
   afterAll,
   afterEach,
@@ -20,8 +19,6 @@ import { DEMO_USERS, seedDatabase } from '@/db/seed';
 import {
   clearConsoleEmailsForTesting,
   clearEmailDeliveryLogsForTesting,
-  closeSmtpTransportPool,
-  getSmtpTransportPoolStateForTesting,
   sendTransactionalEmail,
   type SendEmailInput,
   type SendEmailResult,
@@ -57,7 +54,6 @@ describe('Prompt 04 Integration — Unified T-2h Handover, FLAG_NO_SHOW Forfeitu
   });
 
   afterEach(() => {
-    closeSmtpTransportPool();
     clearConsoleEmailsForTesting();
     clearEmailDeliveryLogsForTesting();
     resetEnvCacheForTesting();
@@ -290,11 +286,18 @@ describe('Prompt 04 Integration — Unified T-2h Handover, FLAG_NO_SHOW Forfeitu
     expect(sellerLocked?.camcoinBalance).toBe(85);
     expect(sellerLocked?.camcoinStaked).toBe(15);
 
-    // Seller Check-in tại điểm hẹn lúc T - 5p rồi báo cáo Buyer bùng hẹn sau T + 30p (>= 20p ân hạn)
+    // Seller Check-in tại điểm hẹn lúc T - 5p (kèm GPS xác thực tại điểm hẹn vì có cọc CamCoin) rồi báo cáo Buyer bùng hẹn sau T + 30p (>= 20p ân hạn)
+    const [lm1] = await testDb
+      .select({ lat: schema.hanoiLandmarks.lat, lng: schema.hanoiLandmarks.lng })
+      .from(schema.hanoiLandmarks)
+      .where(eq(schema.hanoiLandmarks.id, 1))
+      .limit(1);
     const sellerCheckIn = await transitionAppointmentState({
       actorUserId: sellerId,
       appointmentId: created.data.appointmentId,
       transition: 'CHECK_IN_AT_SPOT',
+      checkInClientLat: lm1!.lat,
+      checkInClientLng: lm1!.lng,
       database: testDb,
       now: new Date(tMeetup.getTime() - 5 * 60 * 1000),
     });
@@ -726,119 +729,69 @@ describe('Prompt 04 Integration — Unified T-2h Handover, FLAG_NO_SHOW Forfeitu
     }
   });
 
-  it('Test 5: reuses a single pooled Nodemailer SMTP transport across multiple sends (0 per-mail .close()), aborts in <150ms on AbortController.abort(), and tears down via closeSmtpTransportPool()', async () => {
+  it('Test 5: delivers transactional email via Resend live API with retry backoff and honors AbortController.abort() immediately', async () => {
     const prevEnv = {
       EMAIL_MODE: process.env.EMAIL_MODE,
-      OCI_SMTP_HOST: process.env.OCI_SMTP_HOST,
-      OCI_SMTP_PORT: process.env.OCI_SMTP_PORT,
-      OCI_SMTP_USER: process.env.OCI_SMTP_USER,
-      OCI_SMTP_PASS: process.env.OCI_SMTP_PASS,
+      RESEND_API_KEY: process.env.RESEND_API_KEY,
       BREVO_SENDER_EMAIL: process.env.BREVO_SENDER_EMAIL,
       BREVO_SENDER_NAME: process.env.BREVO_SENDER_NAME,
     };
 
     try {
-      process.env.EMAIL_MODE = 'oci_smtp_live';
-      process.env.OCI_SMTP_HOST = 'smtp.email.ap-singapore-1.oci.oraclecloud.com';
-      process.env.OCI_SMTP_PORT = '587';
-      process.env.OCI_SMTP_USER = 'ocid1.user.oc1..campasssmtp';
-      process.env.OCI_SMTP_PASS = 'oci-smtp-secret-token';
-      process.env.BREVO_SENDER_EMAIL = 'noreply@campass.id.vn';
-      process.env.BREVO_SENDER_NAME = 'CamPass Hanoi';
+      process.env.EMAIL_MODE = 'resend_live';
+      process.env.RESEND_API_KEY = 're_test_live_token';
+      process.env.BREVO_SENDER_EMAIL = 'noreply@campass.vn';
+      process.env.BREVO_SENDER_NAME = 'CamPass Ha Noi';
       resetEnvCacheForTesting();
-      closeSmtpTransportPool();
 
-      let sendCounter = 0;
-      let shouldHangForever = false;
-
-      const sendMailMock = vi.fn(async () => {
-        if (shouldHangForever) {
-          return new Promise<{ messageId: string }>(() => {
-            // Treo mô phỏng kết nối SMTP đứt gãy không phản hồi
-          });
+      let callCount = 0;
+      const mockFetch: typeof fetch = async (_input, init) => {
+        if (init?.signal?.aborted) {
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          throw err;
         }
-        sendCounter += 1;
-        return { messageId: `<oci-pooled-${sendCounter}@campass.id.vn>` };
-      });
-      const closeMock = vi.fn();
-      const onMock = vi.fn();
-
-      const fakeTransporter = {
-        sendMail: sendMailMock,
-        close: closeMock,
-        on: onMock,
-      } as unknown as Transporter;
-
-      const createTransportSpy = vi
-        .spyOn(nodemailer, 'createTransport')
-        .mockReturnValue(fakeTransporter);
-
-      // 1. Gửi 3 email liên tiếp -> chỉ tạo 1 pooled transport duy nhất, KHÔNG gọi .close() sau từng bức thư
-      for (let i = 1; i <= 3; i += 1) {
-        const res = await sendTransactionalEmail(
+        callCount += 1;
+        return new Response(
+          JSON.stringify({ id: `resend-msg-${callCount}` }),
           {
-            to: `sv${i}@hust.edu.vn`,
-            subject: `Mã OTP xác thực #${i}`,
-            html: '<p>Mã xác thực 654321</p>',
-            tag: 'EDU_OTP',
-          },
-          { skipDbQuotaTracking: true }
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }
         );
-        expect(res.delivered).toBe(true);
-        expect(res.mode).toBe('oci_smtp_live');
-      }
+      };
 
-      expect(createTransportSpy).toHaveBeenCalledTimes(1);
-      const transportConfig = createTransportSpy.mock.calls[0]?.[0] as Record<
-        string,
-        unknown
-      >;
-      expect(transportConfig.pool).toBe(true);
-      expect(transportConfig.maxConnections).toBe(3);
-      expect(transportConfig.maxMessages).toBe(100);
-      expect(transportConfig.connectionTimeout).toBe(4_000);
-      expect(transportConfig.greetingTimeout).toBe(4_000);
-      expect(transportConfig.socketTimeout).toBe(6_000);
-      expect(sendMailMock).toHaveBeenCalledTimes(3);
-      expect(closeMock).not.toHaveBeenCalled();
-      expect(getSmtpTransportPoolStateForTesting().active).toBe(true);
+      const res = await sendTransactionalEmail(
+        {
+          to: 'sv1@hust.edu.vn',
+          subject: 'Mã OTP xác thực #1',
+          html: '<p>Mã xác thực 654321</p>',
+          tag: 'EDU_OTP',
+        },
+        { skipDbQuotaTracking: true, fetchImpl: mockFetch }
+      );
+      expect(res.delivered).toBe(true);
+      expect(res.mode).toBe('resend_live');
+      expect(res.messageId).toBe('resend-msg-1');
 
-      // 2. Hủy ngay lập tức dưới < 150ms khi AbortController bị .abort()
-      shouldHangForever = true;
       const abortController = new AbortController();
-      const abortTimer = setTimeout(() => {
-        abortController.abort();
-      }, 20);
-
-      const startedMs = performance.now();
-      try {
-        await expect(
-          sendTransactionalEmail(
-            {
-              to: 'sv-timeout@vnu.edu.vn',
-              subject: 'Kiểm tra AbortSignal SMTP',
-              html: '<p>Test abort</p>',
-              tag: 'APPOINTMENT_REMINDER',
-            },
-            {
-              skipDbQuotaTracking: true,
-              signal: abortController.signal,
-              maxAttempts: 2,
-            }
-          )
-        ).rejects.toThrow(/hủy|Abort/i);
-      } finally {
-        clearTimeout(abortTimer);
-      }
-      const elapsedMs = performance.now() - startedMs;
-      expect(elapsedMs).toBeLessThan(150);
-
-      // 3. Dọn sạch tường minh bằng closeSmtpTransportPool()
-      closeSmtpTransportPool();
-      expect(closeMock).toHaveBeenCalledTimes(1);
-      expect(getSmtpTransportPoolStateForTesting().active).toBe(false);
+      abortController.abort();
+      await expect(
+        sendTransactionalEmail(
+          {
+            to: 'sv-timeout@vnu.edu.vn',
+            subject: 'Kiểm tra AbortSignal',
+            html: '<p>Test abort</p>',
+            tag: 'APPOINTMENT_REMINDER',
+          },
+          {
+            skipDbQuotaTracking: true,
+            fetchImpl: mockFetch,
+            signal: abortController.signal,
+          }
+        )
+      ).rejects.toThrow(/hủy|Abort/i);
     } finally {
-      closeSmtpTransportPool();
       for (const [key, val] of Object.entries(prevEnv)) {
         if (val === undefined) {
           delete process.env[key];
@@ -1023,11 +976,18 @@ describe('Prompt 04 Integration — Unified T-2h Handover, FLAG_NO_SHOW Forfeitu
     });
     expect(secondResched.ok).toBe(false);
 
-    // Buyer đến cổng trường bấm Check-in lúc T_new - 10p; Seller ngồi ở nhà lúc T_new + 25p đòi bấm FLAG_NO_SHOW hại Buyer -> BỊ CHẶN CỨNG!
+    // Buyer đến cổng trường bấm Check-in (kèm GPS xác thực tại điểm hẹn vì có cọc CamCoin) lúc T_new - 10p; Seller ngồi ở nhà lúc T_new + 25p đòi bấm FLAG_NO_SHOW hại Buyer -> BỊ CHẶN CỨNG!
+    const [lmResched] = await testDb
+      .select({ lat: schema.hanoiLandmarks.lat, lng: schema.hanoiLandmarks.lng })
+      .from(schema.hanoiLandmarks)
+      .where(eq(schema.hanoiLandmarks.id, 1))
+      .limit(1);
     const buyerCheckedIn = await transitionAppointmentState({
       actorUserId: buyerId,
       appointmentId: apptResched.data.appointmentId,
       transition: 'CHECK_IN_AT_SPOT',
+      checkInClientLat: lmResched!.lat,
+      checkInClientLng: lmResched!.lng,
       database: testDb,
       now: new Date(newMeetup.getTime() - 10 * 60 * 1000),
     });

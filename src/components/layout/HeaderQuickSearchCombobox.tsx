@@ -15,7 +15,7 @@ import {
 } from '@/lib/utils';
 
 export const HEADER_SEARCH_PLACEHOLDER =
-  'Tìm giáo trình, gt1 bk, casio 580, quạt cây...';
+  'Tìm giáo trình, mã môn, đồ trọ...';
 
 interface QuickSearchHit {
   id: string;
@@ -201,7 +201,7 @@ export function HeaderQuickSearchCombobox({
           }}
           onKeyDown={handleKeyDown}
           placeholder={HEADER_SEARCH_PLACEHOLDER}
-          className="h-10 w-full rounded-lg border border-[#E7E5E0] bg-white pl-9 pr-8 text-sm text-[#1C1917] shadow-[0_1px_2px_rgba(28,25,23,0.04)] placeholder:text-[#78716C] transition-colors hover:border-[#D6D3CD] focus:border-[#065F46] focus:outline-none focus:ring-2 focus:ring-[#065F46]/15"
+          className="h-11 sm:h-10 w-full rounded-lg border border-[#E7E5E0] bg-white pl-9 pr-8 text-base sm:text-sm text-[#1C1917] shadow-[0_1px_2px_rgba(28,25,23,0.04)] placeholder:text-[#78716C] transition-colors hover:border-[#D6D3CD] focus:border-[#065F46] focus:outline-none focus:ring-2 focus:ring-[#065F46]/15"
         />
         {query ? (
           <button

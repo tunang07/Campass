@@ -74,8 +74,15 @@ export function buildAppointmentHandoverPinAad(appointmentId: string): string {
 }
 
 /**
- * Giải mã SĐT người dùng gắn cứng ngữ cảnh AAD `campass:users:<userId>:phone`
- * (hỗ trợ tương thích ngược bản mã legacy v1 chưa gắn AAD).
+ * MED-03: Kiểm soát tường minh việc cho phép giải mã fallback bản mã PII v1 không gắn AAD.
+ * Mặc định `false` trên Production trừ khi cấu hình tường minh `ALLOW_LEGACY_UNBOUND_PII_V1=true`.
+ */
+export function isLegacyUnboundPiiV1Allowed(): boolean {
+  return getEnv().ALLOW_LEGACY_UNBOUND_PII_V1 === true;
+}
+
+/**
+ * Giải mã SĐT người dùng gắn cứng ngữ cảnh AAD `campass:users:<userId>:phone`.
  */
 export function decryptUserPhone(
   userId: string,
@@ -85,7 +92,8 @@ export function decryptUserPhone(
   return decryptSensitiveText(payload, {
     ...options,
     aad: buildUserPhoneAad(userId),
-    allowLegacyUnboundV1: options?.allowLegacyUnboundV1 ?? true,
+    allowLegacyUnboundV1:
+      options?.allowLegacyUnboundV1 ?? isLegacyUnboundPiiV1Allowed(),
   });
 }
 
@@ -100,7 +108,8 @@ export function decryptUserBankAccount(
   return decryptSensitiveText(payload, {
     ...options,
     aad: buildUserBankAccountAad(userId),
-    allowLegacyUnboundV1: options?.allowLegacyUnboundV1 ?? true,
+    allowLegacyUnboundV1:
+      options?.allowLegacyUnboundV1 ?? isLegacyUnboundPiiV1Allowed(),
   });
 }
 
@@ -115,7 +124,8 @@ export function decryptAppointmentPin(
   return decryptSensitiveText(payload, {
     ...options,
     aad: buildAppointmentHandoverPinAad(appointmentId),
-    allowLegacyUnboundV1: options?.allowLegacyUnboundV1 ?? true,
+    allowLegacyUnboundV1:
+      options?.allowLegacyUnboundV1 ?? isLegacyUnboundPiiV1Allowed(),
   });
 }
 

@@ -5,9 +5,9 @@ import Link from 'next/link';
 import {
   CalendarCheck,
   Clock,
+  Gift,
   GraduationCap,
   Loader2,
-  Sparkles,
 } from 'lucide-react';
 import type { EarlyAccessEvaluation } from '@/lib/early-access-guard';
 import { Button } from '@/components/ui/button';
@@ -42,8 +42,8 @@ export function EarlyAccessWindowBanner({
       <div className="space-y-1">
         <p className="font-semibold">
           {earlyAccess.allowed
-            ? `Ưu tiên sinh viên .edu.vn — Bạn được quyền nhận ngay (mở tự do lúc ${earlyAccess.unlockTimeVi})`
-            : `Ưu tiên 15 phút đầu cho sinh viên .edu.vn • Mở tự do lúc ${earlyAccess.unlockTimeVi}`}
+            ? `Ưu tiên .edu.vn — Có thể nhận ngay`
+            : `Mở tự do lúc ${earlyAccess.unlockTimeVi} (ưu tiên .edu.vn)`}
         </p>
         {!earlyAccess.allowed && earlyAccess.reason ? (
           <p className="text-[11px] leading-relaxed">
@@ -74,7 +74,7 @@ export function FlashGiveawayHoldBox({
     <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4">
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-900">
-          <Sparkles className="h-4 w-4 text-emerald-700" />
+          <Gift className="h-4 w-4 text-emerald-700" />
           Bạn đang giữ suất 0đ này
         </span>
         <span className="rounded-md bg-emerald-700 px-2 py-0.5 text-xs font-bold text-white tabular-nums">
@@ -82,12 +82,11 @@ export function FlashGiveawayHoldBox({
         </span>
       </div>
       <p className="text-xs leading-relaxed text-emerald-900/90">
-        Hoàn tất chọn điểm hẹn Safe-Spot trong 15 phút để chốt lịch nhận đồ. Sau 15 phút nếu chưa
-        hẹn, suất sẽ tự động nhả cho bạn khác.
+        Chọn điểm hẹn trong 15 phút để chốt lịch nhận đồ.
       </p>
       <Button type="button" size="lg" className="w-full" onClick={onOpenMeetup}>
         <CalendarCheck className="h-4 w-4" />
-        Chọn điểm hẹn Safe-Spot ngay
+        Chọn điểm hẹn ngay
       </Button>
     </div>
   );
@@ -98,12 +97,16 @@ export function FlashGiveawayClaimBox({
   isWaitingForFlashOpen,
   flashWaitRemainingMs,
   isClaimingGiveaway,
+  earlyAccessLocked = false,
+  earlyAccessUnlockTimeVi,
   onClaim,
 }: {
   flashDropStartsAtIso?: string | null;
   isWaitingForFlashOpen: boolean;
   flashWaitRemainingMs: number;
   isClaimingGiveaway: boolean;
+  earlyAccessLocked?: boolean;
+  earlyAccessUnlockTimeVi?: string;
   onClaim: () => void;
 }): React.JSX.Element {
   return (
@@ -113,12 +116,12 @@ export function FlashGiveawayClaimBox({
           <GraduationCap className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
           <div className="space-y-0.5">
             <p className="font-semibold">
-              Phiên Chợ 0đ Giờ Vàng • .edu.vn vào sớm 15 phút
+              Mở tặng theo khung giờ
             </p>
             <p className="text-[11px] text-emerald-800 tabular-nums">
               {isWaitingForFlashOpen
-                ? `Mở suất sau ${formatCountdownMmSs(flashWaitRemainingMs)}`
-                : 'Đã mở suất giữ 15 phút (tối đa 2 món 0đ/ngày)'}
+                ? `Mở nhận sau ${formatCountdownMmSs(flashWaitRemainingMs)}`
+                : 'Đang mở nhận'}
             </p>
           </div>
         </div>
@@ -128,17 +131,21 @@ export function FlashGiveawayClaimBox({
         type="button"
         size="lg"
         className="w-full"
-        disabled={isClaimingGiveaway || isWaitingForFlashOpen}
+        disabled={isClaimingGiveaway || isWaitingForFlashOpen || earlyAccessLocked}
         onClick={onClaim}
       >
         {isClaimingGiveaway ? (
           <Loader2 className="h-4 w-4 animate-spin" />
+        ) : earlyAccessLocked ? (
+          <Clock className="h-4 w-4" />
         ) : (
-          <Sparkles className="h-4 w-4" />
+          <Gift className="h-4 w-4" />
         )}
-        {isWaitingForFlashOpen
-          ? `Mở Phiên 0đ sau ${formatCountdownMmSs(flashWaitRemainingMs)}`
-          : 'Nhận suất giữ 15 phút (0đ)'}
+        {earlyAccessLocked
+          ? `Mở nhận lúc ${earlyAccessUnlockTimeVi ?? 'ít phút nữa'}`
+          : isWaitingForFlashOpen
+            ? `Mở nhận sau ${formatCountdownMmSs(flashWaitRemainingMs)}`
+            : 'Nhận món này (0đ)'}
       </Button>
     </div>
   );

@@ -157,6 +157,7 @@ describe('Audit Panel Hardening — P0 Security, WebView/HEIC/ImageKit, DB Quota
           meetupLandmarkId: 1,
           meetupScheduledAt: new Date('2026-12-12T07:00:00.000Z'),
           idempotencyKey: 'audit-pin-lockout-test',
+          stakeCamCoin: true,
         },
         testDb,
         baseNow

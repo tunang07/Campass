@@ -1,5 +1,6 @@
 'use client';
 
+import './globals.css';
 import { useEffect } from 'react';
 import * as Sentry from '@sentry/nextjs';
 import { PUBLIC_SUPPORT_EMAIL } from '@/lib/domain';
@@ -19,17 +20,17 @@ export default function GlobalError({
 
   return (
     <html lang="vi">
-      <body className="flex min-h-screen items-center justify-center bg-slate-50 p-6 text-slate-900">
-        <div className="max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm">
-          <h1 className="text-xl font-bold text-slate-900">
+      <body className="flex min-h-screen items-center justify-center bg-[#FAF9F6] p-6 text-[#1C1917]">
+        <div className="max-w-md rounded-2xl border border-[#E7E5E0] bg-white p-6 text-center shadow-sm">
+          <h1 className="text-xl font-bold text-[#1C1917]">
             Đã xảy ra gián đoạn tạm thời
           </h1>
-          <p className="mt-2 text-sm text-slate-600">
-            Hệ thống CamPass đã ghi nhận sự cố kỹ thuật ẩn danh để xử lý. Bạn vui lòng thử lại hoặc
-            liên hệ{' '}
+          <p className="mt-2 text-sm leading-relaxed text-[#57534E]">
+            Hệ thống CamPass đã ghi nhận sự cố kỹ thuật để xử lý. Bạn vui lòng
+            tải lại trang hoặc liên hệ{' '}
             <a
               href={`mailto:${PUBLIC_SUPPORT_EMAIL}`}
-              className="font-semibold text-emerald-700 underline"
+              className="font-semibold text-[#065F46] underline"
             >
               {PUBLIC_SUPPORT_EMAIL}
             </a>
@@ -38,9 +39,9 @@ export default function GlobalError({
           <button
             type="button"
             onClick={() => reset()}
-            className="mt-5 inline-flex min-h-11 items-center justify-center rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700"
+            className="mt-5 inline-flex min-h-11 cursor-pointer items-center justify-center rounded-xl bg-[#065F46] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#047857]"
           >
-            Tải lại trang
+            Thử lại
           </button>
         </div>
       </body>

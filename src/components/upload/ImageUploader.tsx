@@ -4,10 +4,8 @@ import React, { useRef, useState } from 'react';
 import { toast } from 'sonner';
 import {
   Camera,
-  CheckCircle2,
   ImagePlus,
   Loader2,
-  ShieldCheck,
   Star,
   X,
 } from 'lucide-react';
@@ -35,8 +33,8 @@ export function ImageUploader({
   maxImages = MAX_IMAGES_PER_LISTING,
   hideTurnstile = false,
   externalTurnstileToken,
-  coverBadgeLabel = 'Ảnh bìa 4:3',
-  helperText = 'Ảnh đầu tiên được hiển thị theo khung ngang 4:3 làm ảnh bìa trên bảng tin.',
+  coverBadgeLabel = 'Ảnh bìa',
+  helperText,
 }: {
   images: ListingImageItem[];
   onChange: (nextImages: ListingImageItem[]) => void;
@@ -52,9 +50,7 @@ export function ImageUploader({
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const [pendingUploads, setPendingUploads] = useState<PendingUploadItem[]>([]);
-  const [sizeByFileId, setSizeByFileId] = useState<Record<string, number>>({});
   const [isDragging, setIsDragging] = useState(false);
-  const [exifStrippedCount, setExifStrippedCount] = useState(0);
   const [turnstileToken, setTurnstileToken] = useState<string>('');
   const [localResetKey, setLocalResetKey] = useState(0);
 
@@ -107,14 +103,8 @@ export function ImageUploader({
       }
 
       if (result.uploadedItems.length > 0) {
-        setSizeByFileId((prev) => ({ ...prev, ...result.sizeByFileId }));
-        if (result.newlyStrippedExif > 0) {
-          setExifStrippedCount((c) => c + result.newlyStrippedExif);
-        }
         onChange([...images, ...result.uploadedItems]);
-        toast.success(
-          `Đã tối ưu và xóa vị trí chụp cho ${result.uploadedItems.length} ảnh!`
-        );
+        toast.success(`Đã tải lên ${result.uploadedItems.length} ảnh`);
         if (result.firstCompressedBlob && onFirstCompressedBlob) {
           onFirstCompressedBlob(result.firstCompressedBlob);
         }
@@ -177,11 +167,10 @@ export function ImageUploader({
               </span>
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-semibold text-slate-900 tabular-nums">
-                  Thêm ảnh thật ({images.length}/{maxImages})
+                  Thêm ảnh ({images.length}/{maxImages})
                 </p>
-                <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
-                  Khuyến nghị chụp ngang tỷ lệ <strong>4:3</strong>. Tự động nén ảnh nhẹ và xóa vị
-                  trí chụp để bảo mật (hỗ trợ ảnh iPhone).
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Ảnh đầu tiên sẽ làm ảnh bìa.
                 </p>
               </div>
             </div>
@@ -210,66 +199,47 @@ export function ImageUploader({
         </div>
       ) : null}
 
-      {exifStrippedCount > 0 ? (
-        <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-[#ECFDF5]/80 px-3 py-2 text-xs font-medium text-[#065F46]">
-          <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#047857]" />
-          <span>
-            Đã tự động nén ảnh nhẹ và xóa thông tin vị trí chụp để bảo vệ riêng tư.
-          </span>
-        </div>
-      ) : null}
-
       {images.length > 0 || pendingUploads.length > 0 ? (
         <div className="space-y-2">
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-            {images.map((img, idx) => {
-              const sizeKb = sizeByFileId[img.fileId];
-              return (
-                <div
-                  key={img.fileId}
-                  className={cn(
-                    'group relative aspect-[4/3] overflow-hidden rounded-xl border-2 bg-slate-100',
-                    idx === 0 ? 'border-[#047857]' : 'border-slate-200'
-                  )}
+            {images.map((img, idx) => (
+              <div
+                key={img.fileId}
+                className={cn(
+                  'group relative aspect-[4/3] overflow-hidden rounded-xl border-2 bg-slate-100',
+                  idx === 0 ? 'border-[#047857]' : 'border-slate-200'
+                )}
+              >
+                <img
+                  src={img.url}
+                  alt={`Ảnh sản phẩm ${idx + 1}`}
+                  className="h-full w-full object-cover"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleRemoveImage(idx)}
+                  className="absolute right-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-slate-900/80 text-white hover:bg-[#DC2626] cursor-pointer"
+                  aria-label="Xóa ảnh"
                 >
-                  <img
-                    src={img.url}
-                    alt={`Ảnh sản phẩm ${idx + 1}`}
-                    className="h-full w-full object-cover"
-                  />
+                  <X className="h-3.5 w-3.5" />
+                </button>
+
+                {idx === 0 ? (
+                  <span className="absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-[#047857] px-2 py-0.5 text-[10px] font-semibold text-white">
+                    <Star className="h-2.5 w-2.5 fill-current" />
+                    {coverBadgeLabel}
+                  </span>
+                ) : (
                   <button
                     type="button"
-                    onClick={() => handleRemoveImage(idx)}
-                    className="absolute right-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-slate-900/80 text-white hover:bg-[#DC2626] cursor-pointer"
-                    aria-label="Xóa ảnh"
+                    onClick={() => handleSetAsCover(idx)}
+                    className="absolute inset-x-1.5 bottom-1.5 rounded-lg bg-slate-900/75 px-1.5 py-1 text-[10px] font-semibold text-white backdrop-blur-xs hover:bg-[#047857] cursor-pointer"
                   >
-                    <X className="h-3.5 w-3.5" />
+                    Đặt ảnh bìa
                   </button>
-
-                  {idx === 0 ? (
-                    <span className="absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-[#047857] px-2 py-0.5 text-[10px] font-semibold text-white">
-                      <Star className="h-2.5 w-2.5 fill-current" />
-                      {coverBadgeLabel}
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => handleSetAsCover(idx)}
-                      className="absolute inset-x-1.5 bottom-1.5 rounded-lg bg-slate-900/75 px-1.5 py-1 text-[10px] font-semibold text-white backdrop-blur-xs hover:bg-[#047857] cursor-pointer"
-                    >
-                      Đặt ảnh bìa
-                    </button>
-                  )}
-
-                  {sizeKb ? (
-                    <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-full bg-white/95 px-1.5 py-0.5 text-[9px] font-semibold text-[#047857] tabular-nums">
-                      <CheckCircle2 className="h-2.5 w-2.5" />
-                      {sizeKb}KB
-                    </span>
-                  ) : null}
-                </div>
-              );
-            })}
+                )}
+              </div>
+            ))}
 
             {pendingUploads.map((item) => (
               <div
@@ -278,12 +248,12 @@ export function ImageUploader({
               >
                 <Loader2 className="h-6 w-6 animate-spin text-[#047857]" />
                 <span className="text-[10px] font-semibold text-[#047857]">
-                  {item.stage === 'compressing' ? 'Đang tối ưu ảnh...' : 'Đang tải lên...'}
+                  Đang tải lên...
                 </span>
               </div>
             ))}
           </div>
-          {images.length > 0 ? (
+          {images.length > 0 && helperText ? (
             <p className="text-[11px] text-slate-600">{helperText}</p>
           ) : null}
         </div>

@@ -1,5 +1,4 @@
 import React, { Suspense } from 'react';
-import { unstable_rethrow } from 'next/navigation';
 import {
   HomepageExperience,
   type HomeQuickFilter,
@@ -17,27 +16,16 @@ function parseQuickFilter(raw?: string, legacyFree?: string): HomeQuickFilter {
   return 'all';
 }
 
-const EMPTY_HOME_FEED: CachedStorefrontHomeDto = {
-  listings: [],
-  nearbyFallbackListings: [],
-  bundles: [],
-};
-
-async function loadHomeFeedSafe(
+async function loadHomeFeed(
   clusterSlug: string,
   filter: HomeQuickFilter
 ): Promise<CachedStorefrontHomeDto> {
-  try {
-    return await getCachedStorefrontHomeFeed(clusterSlug, filter, 25);
-  } catch (err) {
-    unstable_rethrow(err);
-    return EMPTY_HOME_FEED;
-  }
+  return getCachedStorefrontHomeFeed(clusterSlug, filter, 25);
 }
 
 async function DefaultCachedHomeFeed(): Promise<React.JSX.Element> {
   const defaultCluster = getCampusClusterBySlug('all');
-  const data = await loadHomeFeedSafe('all', 'all');
+  const data = await loadHomeFeed('all', 'all');
 
   return (
     <HomepageExperience
@@ -62,7 +50,7 @@ async function FilteredHomeFeed({
   const params = await searchParams;
   const activeCluster = getCampusClusterBySlug(params.cluster);
   const activeFilter = parseQuickFilter(params.filter, params.free);
-  const data = await loadHomeFeedSafe(activeCluster.slug, activeFilter);
+  const data = await loadHomeFeed(activeCluster.slug, activeFilter);
 
   return (
     <HomepageExperience

@@ -87,7 +87,6 @@ export function ReasonDialog({
             disabled={pending || !valid}
             onClick={() => {
               onConfirm(trimmed);
-              setReason('');
             }}
           >
             {confirmLabel}

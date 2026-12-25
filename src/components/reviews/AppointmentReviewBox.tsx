@@ -56,7 +56,7 @@ export function AppointmentReviewBox({
     >
       <p className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
         <Star className="h-4 w-4 text-amber-500" />
-        Đánh Giá 2 Chiều Sau Lịch Hẹn Đã Gặp Thực Tế
+        Đánh giá sau cuộc hẹn
       </p>
 
       <div className="flex flex-wrap items-center gap-4">
@@ -84,13 +84,13 @@ export function AppointmentReviewBox({
             onChange={(e) => setIsOnTime(e.target.checked)}
             className="h-4 w-4 rounded border-slate-300 text-emerald-600"
           />
-          <span>Đối tác đến đúng giờ hẹn</span>
+          <span>Đến đúng giờ</span>
         </label>
       </div>
 
       <div className="space-y-1">
         <Label htmlFor="rev-comment" className="text-xs">
-          Nhận xét trung thực về lịch hẹn
+          Nhận xét
         </Label>
         <Textarea
           id="rev-comment"
@@ -105,7 +105,7 @@ export function AppointmentReviewBox({
       </div>
 
       <Button type="submit" size="sm" disabled={isPending}>
-        Gửi đánh giá sau lịch hẹn
+        Gửi đánh giá
       </Button>
     </form>
   );

@@ -59,9 +59,9 @@ export function AppointmentDisciplinedControls({
           <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs font-medium text-emerald-900">
             <MapPinCheck className="h-4 w-4 shrink-0 text-emerald-700" />
             <span>
-              Bạn đã Check-in có mặt tại điểm hẹn.{' '}
+              Bạn đã xác nhận có mặt tại điểm hẹn.
               {!counterpartyCheckedInIso && isWithinNoShowGrace
-                ? 'Khoảng đệm ân hạn kẹt xe 20 phút đang áp dụng cho đối phương.'
+                ? ' Đang chờ đối phương đến.'
                 : ''}
             </span>
           </div>
@@ -84,8 +84,8 @@ export function AppointmentDisciplinedControls({
         <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
           <p className="font-semibold">
             {rescheduleProposedByViewer
-              ? 'Đang chờ đối phương phản hồi đề xuất dời giờ:'
-              : 'Đối phương xin dời lịch hẹn (0 phạt):'}{' '}
+              ? 'Đang chờ phản hồi đổi giờ:'
+              : 'Đề xuất đổi giờ hẹn:'}{' '}
             {new Date(proposedRescheduleAtIso).toLocaleString('vi-VN')}
           </p>
           {!rescheduleProposedByViewer ? (
@@ -115,7 +115,7 @@ export function AppointmentDisciplinedControls({
         showRescheduleInput ? (
           <div className="space-y-2 rounded-lg border border-zinc-200 bg-white p-3 text-xs">
             <label className="block font-medium text-zinc-800">
-              Chọn giờ hẹn mới (đồng thuận 1 lần miễn phạt):
+              Chọn giờ hẹn mới:
             </label>
             <input
               type="datetime-local"
@@ -159,7 +159,7 @@ export function AppointmentDisciplinedControls({
             onClick={() => setShowRescheduleInput(true)}
           >
             <CalendarClock className="h-4 w-4 text-amber-600" />
-            Xin dời giờ hẹn đồng thuận (Miễn phạt)
+            Đề xuất đổi giờ hẹn
           </Button>
         )
       ) : null}
@@ -173,7 +173,7 @@ export function AppointmentDisciplinedControls({
         onClick={() => onRunTransition('MET_NO_DEAL')}
       >
         <Handshake className="h-4 w-4 text-sky-600" />
-        Đã gặp kiểm tra nhưng chưa chốt (Mở lại tin miễn phí)
+        Đã xem, chưa chốt mua
       </Button>
 
       {canFlagNoShow ? (
@@ -225,7 +225,7 @@ export function AppointmentDisciplinedControls({
             onClick={() => setConfirmingNoShow(true)}
           >
             <AlertTriangle className="h-4 w-4 text-red-600" />
-            Báo đối phương không đến (Bùng hẹn)
+            Báo đối phương không đến
           </Button>
         )
       ) : null}

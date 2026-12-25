@@ -167,10 +167,7 @@ async function LedgerTab({
       <section className="rounded-lg border border-zinc-200 bg-white">
         <header className="border-b border-zinc-100 px-3.5 py-2.5">
           <h2 className="text-[13px] font-semibold">
-            50 bút toán CamCoin mới nhất{' '}
-            <span className="font-normal text-zinc-500">
-              (sổ cái bất biến — chỉ đọc, không thể sửa / xóa)
-            </span>
+            50 bút toán CamCoin mới nhất
           </h2>
         </header>
         <AdminLedgerTable rows={ledger} />

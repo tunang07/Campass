@@ -19,7 +19,7 @@ const QUICK_FILTERS: Array<{
 }> = [
   { id: 'all', label: 'Mới đăng' },
   { id: 'under100k', label: 'Dưới 100k' },
-  { id: 'edu', label: 'Đã xác thực .edu.vn' },
+  { id: 'edu', label: 'SV .edu.vn' },
 ];
 
 function buildHomeHref(clusterSlug: string, filter: HomeQuickFilter): string {
@@ -73,8 +73,8 @@ export function HomepageExperience({
           <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
             <h1 className="text-base font-semibold tracking-tight text-slate-900 sm:text-lg">
               {activeCluster.slug === 'all'
-                ? 'Tin mới đăng quanh các trường Hà Nội'
-                : `Tin mới đăng tại ${activeCluster.shortLabel}`}
+                ? 'Tin mới đăng'
+                : `Tin mới tại ${activeCluster.shortLabel}`}
             </h1>
             <span className="text-xs text-slate-500 tabular-nums">
               {listings.length} tin đang mở
@@ -131,18 +131,18 @@ export function HomepageExperience({
 
         {firstBatch.length > 0 ? (
           <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-            {firstBatch.map((item) => (
-              <ListingCard key={item.id} item={item} />
+            {firstBatch.map((item, idx) => (
+              <ListingCard key={item.id} item={item} priority={idx < 4} />
             ))}
           </div>
         ) : (
           <div className="flex flex-col items-start justify-between gap-3 rounded-xl border border-slate-200 bg-white p-5 sm:flex-row sm:items-center">
             <div>
               <p className="text-sm font-semibold text-slate-900">
-                Chưa có tin phù hợp tại {activeCluster.shortLabel}
+                Chưa có tin tại {activeCluster.shortLabel}
               </p>
               <p className="mt-0.5 text-xs text-slate-600">
-                Thử đổi bộ lọc hoặc tạo thông báo săn đồ để nhận tin ngay khi có người đăng.
+                Thử đổi bộ lọc hoặc xem toàn Hà Nội.
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -151,7 +151,7 @@ export function HomepageExperience({
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#047857] px-3.5 text-xs font-medium text-white hover:bg-[#065F46]"
               >
                 <BellPlus className="h-3.5 w-3.5" />
-                Tạo thông báo săn đồ
+                Nhận báo khi có tin
               </Link>
               <Link
                 href="/"
@@ -169,20 +169,15 @@ export function HomepageExperience({
         aria-label="Combo dọn phòng đang mở"
         className="scroll-mt-[calc(var(--header-height)+16px)] space-y-3.5 border-t border-slate-200 pt-6"
       >
-        <div className="flex items-end justify-between gap-2">
-          <div className="space-y-0.5">
-            <h2 className="text-base font-semibold tracking-tight text-slate-900 sm:text-lg">
-              Combo dọn phòng đang mở
-            </h2>
-            <p className="text-xs text-slate-600">
-              Thanh lý trọn bộ phòng trọ, ký túc xá trước hạn trả phòng
-            </p>
-          </div>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-base font-semibold tracking-tight text-slate-900 sm:text-lg">
+            Combo dọn phòng
+          </h2>
           <Link
             href="/bundles"
             className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[#047857] hover:underline"
           >
-            Xem tất cả combo
+            Xem tất cả
             <ArrowRight className="h-3.5 w-3.5" />
           </Link>
         </div>
@@ -198,10 +193,10 @@ export function HomepageExperience({
         >
           <div className="mb-3.5 flex items-baseline justify-between gap-2">
             <h2 className="text-base font-semibold tracking-tight text-slate-900 sm:text-lg">
-              Tin lẻ mới đăng quanh trường
+              Khám phá thêm
             </h2>
             <span className="text-xs text-slate-500 tabular-nums">
-              {secondBatch.length} tin tiếp theo
+              {secondBatch.length} tin
             </span>
           </div>
 
@@ -230,20 +225,15 @@ export function HomepageExperience({
           className="mt-10 space-y-3.5 border-t border-slate-200 pt-6"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-semibold tracking-tight text-slate-900">
-                Gợi ý thêm đồ gần khu vực lân cận Hà Nội
-              </h2>
-              <p className="text-xs text-slate-600">
-                Khu vực {activeCluster.shortLabel} hiện có ít tin khớp bộ lọc này.
-              </p>
-            </div>
+            <h2 className="text-base font-semibold tracking-tight text-slate-900">
+              Khu vực lân cận
+            </h2>
             <Link
               href={`/dashboard/wishlist?district=${activeCluster.district ?? ''}`}
               className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-800 hover:border-slate-300 hover:bg-slate-50"
             >
               <BellPlus className="h-3.5 w-3.5 text-[#047857]" />
-              Tạo thông báo săn đồ tại khu vực này
+              Nhận báo khi có tin
             </Link>
           </div>
 

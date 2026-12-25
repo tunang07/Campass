@@ -1,6 +1,14 @@
 import React, { Suspense } from 'react';
+import type { Metadata } from 'next';
 import Link from 'next/link';
-import { ArrowLeftRight, BookOpen, Plus } from 'lucide-react';
+
+export const metadata: Metadata = {
+  title: 'Đổi giáo trình theo mã học phần sinh viên Hà Nội',
+  description:
+    'Ghép bộ giáo trình kỳ mới theo mã môn học tại HUST, NEU, VNU, PTIT, FPT Hòa Lạc và phát hiện cơ hội đổi chéo 1-1 cùng trường.',
+  alternates: { canonical: '/book-swap' },
+};
+import { BookOpen, Plus } from 'lucide-react';
 import {
   normalizeCourseCodeList,
   normalizeUniversityCode,
@@ -12,7 +20,6 @@ import {
   getCachedFeaturedBookSeniors,
 } from '@/lib/dal/cached-storefront';
 import { BookSwapClient } from '@/components/books/BookSwapClient';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 
@@ -112,26 +119,11 @@ export default function BookSwapPage({
     <div className="mx-auto max-w-5xl space-y-5 px-3.5 py-5 sm:px-6 sm:py-6">
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
         <div className="max-w-2xl space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge
-              variant="default"
-              className="gap-1 border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]"
-            >
-              <ArrowLeftRight className="h-3 w-3" />
-              Đổi Giáo Trình Theo Mã Môn
-            </Badge>
-            <Badge
-              variant="neutral"
-              className="border-[#E7E5E0] bg-[#F5F4F0] text-[#57534E]"
-            >
-              Gom 1 lần gặp tại Safe-Spot
-            </Badge>
-          </div>
           <h1 className="text-xl font-bold tracking-tight text-[#1C1917] sm:text-2xl">
-            Gom trọn túi sách kỳ mới từ 1 đàn anh cùng trường
+            Đổi giáo trình theo mã học phần
           </h1>
-          <p className="text-xs leading-relaxed text-[#57534E]">
-            Gõ tên môn, tiếng lóng hoặc mã học phần kỳ tới để hệ thống tìm đàn anh đang có nhiều cuốn nhất và phát hiện khớp đổi chéo 1-1.
+          <p className="text-xs text-[#57534E]">
+            Tìm sách kỳ mới từ sinh viên cùng trường hoặc ghép đổi chéo 1-1.
           </p>
         </div>
 

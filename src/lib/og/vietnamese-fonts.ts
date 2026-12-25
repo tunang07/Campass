@@ -90,12 +90,12 @@ function matchesAllowedHttpsEndpoint(
 }
 
 /**
- * Kiểm tra chặt URL ảnh ngoài chỉ thuộc đúng domain ImageKit hoặc OCI Object Storage CDN đã cấu hình (chống SSRF).
+ * Kiểm tra chặt URL ảnh ngoài chỉ thuộc đúng domain ImageKit hoặc Cloudflare R2 CDN đã cấu hình (chống SSRF).
  */
 export function isAllowedImageKitPosterUrl(
   rawUrl: string,
   configuredEndpoint: string = getEnv().NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT,
-  configuredOciCdnEndpoint: string = getEnv().NEXT_PUBLIC_OCI_MEDIA_CDN_URL
+  configuredR2CdnEndpoint: string = getEnv().NEXT_PUBLIC_R2_MEDIA_CDN_URL
 ): boolean {
   try {
     const target = new URL(rawUrl);
@@ -112,7 +112,7 @@ export function isAllowedImageKitPosterUrl(
 
     return (
       matchesAllowedHttpsEndpoint(target, configuredEndpoint) ||
-      matchesAllowedHttpsEndpoint(target, configuredOciCdnEndpoint)
+      matchesAllowedHttpsEndpoint(target, configuredR2CdnEndpoint)
     );
   } catch {
     return false;
@@ -196,17 +196,17 @@ export async function loadPosterImageDataUri(
     }
   }
 
-  // 3. External image -> ONLY configured ImageKit / OCI Media CDN domain + 3s timeout + no redirects (Anti-SSRF)
+  // 3. External image -> ONLY configured ImageKit / Cloudflare R2 Media CDN domain + 3s timeout + no redirects (Anti-SSRF)
   const configuredEndpoint =
     options?.configuredImageKitEndpoint ??
     getEnv().NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT;
-  const configuredOciCdnEndpoint = getEnv().NEXT_PUBLIC_OCI_MEDIA_CDN_URL;
+  const configuredR2CdnEndpoint = getEnv().NEXT_PUBLIC_R2_MEDIA_CDN_URL;
 
   if (
     !isAllowedImageKitPosterUrl(
       trimmed,
       configuredEndpoint,
-      configuredOciCdnEndpoint
+      configuredR2CdnEndpoint
     )
   ) {
     return null;

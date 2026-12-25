@@ -472,14 +472,10 @@ async function runCli() {
     process.exit(1);
   }
 
-  const key = (
-    process.env.BACKUP_ENCRYPTION_KEY ||
-    process.env.ENCRYPTION_KEY_V1_HEX ||
-    ''
-  ).trim();
+  const key = (process.env.BACKUP_ENCRYPTION_KEY || '').trim();
   if (!key) {
     console.error(
-      '[CAMPASS_BK_V2] Missing BACKUP_ENCRYPTION_KEY (or ENCRYPTION_KEY_V1_HEX) in environment.'
+      '[CAMPASS_BK_V2] Missing BACKUP_ENCRYPTION_KEY in environment (refusing to reuse live PII ENCRYPTION_KEY_V1_HEX).'
     );
     process.exit(1);
   }

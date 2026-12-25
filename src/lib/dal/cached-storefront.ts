@@ -12,8 +12,9 @@ import {
   or,
   sql,
 } from 'drizzle-orm';
-import { db } from '@/db';
+import { db, isPgliteUrl } from '@/db';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
+import { getEnv } from '@/lib/env';
 import {
   categories,
   hanoiLandmarks,
@@ -285,13 +286,24 @@ function toCachedActiveBundleSummaryDto(
   };
 }
 
+function isEmptyPgliteBuildPhase(): boolean {
+  return (
+    process.env.NEXT_PHASE === 'phase-production-build' &&
+    isPgliteUrl(getEnv().DATABASE_URL)
+  );
+}
+
 /**
  * Dữ liệu tham chiếu tĩnh (`categories`, `hanoi_landmarks`):
  * cacheLife('days'), cacheTag('reference-data').
  */
 export async function getCachedReferenceData(): Promise<CachedReferenceDataDto> {
   'use cache';
-  cacheLife('days');
+  if (isEmptyPgliteBuildPhase()) {
+    cacheLife({ stale: 0, revalidate: 1, expire: 1 });
+  } else {
+    cacheLife('days');
+  }
   cacheTag(CACHE_TAGS.REFERENCE_DATA);
 
   await ensureDatabaseReady();
@@ -344,7 +356,11 @@ export async function getCachedStorefrontHomeFeed(
   limit = 25
 ): Promise<CachedStorefrontHomeDto> {
   'use cache';
-  cacheLife('minutes');
+  if (isEmptyPgliteBuildPhase()) {
+    cacheLife({ stale: 0, revalidate: 1, expire: 1 });
+  } else {
+    cacheLife('minutes');
+  }
   cacheTag(CACHE_TAGS.STOREFRONT_HOME);
 
   const activeCluster = getCampusClusterBySlug(clusterSlug);
@@ -418,7 +434,11 @@ export async function getCachedActiveBundles(
   limit = 50
 ): Promise<CachedActiveBundleSummaryDto[]> {
   'use cache';
-  cacheLife('minutes');
+  if (isEmptyPgliteBuildPhase()) {
+    cacheLife({ stale: 0, revalidate: 1, expire: 1 });
+  } else {
+    cacheLife('minutes');
+  }
   cacheTag(CACHE_TAGS.STOREFRONT_HOME);
 
   const rows = await queryPublicActiveBundles(limit, db);
@@ -433,7 +453,11 @@ export async function getCachedDistrictActiveCounts(): Promise<
   Record<string, number>
 > {
   'use cache';
-  cacheLife('minutes');
+  if (isEmptyPgliteBuildPhase()) {
+    cacheLife({ stale: 0, revalidate: 1, expire: 1 });
+  } else {
+    cacheLife('minutes');
+  }
   cacheTag(CACHE_TAGS.STOREFRONT_HOME);
 
   await ensureDatabaseReady();

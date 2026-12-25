@@ -1,21 +1,16 @@
 import React from 'react';
 import Link from 'next/link';
-import { redirect } from 'next/navigation';
 import { Heart } from 'lucide-react';
-import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
+import { resolveOptionalAccountPageUser } from '@/lib/dal/page-guard';
 import { listSavedListingCardsForUser } from '@/modules/wishlist';
+import { GuestSavedListingsView } from '@/components/wishlist/GuestSavedListingsView';
 import { SavedListingsGroupedView } from '@/components/wishlist/SavedListingsGroupedView';
 import { Button } from '@/components/ui/button';
 
 export default async function SavedListingsPage(): Promise<React.JSX.Element> {
-  let profile: Awaited<ReturnType<typeof requireUser>>;
-  try {
-    profile = await requireUser();
-  } catch (error) {
-    if (isDalAuthorizationError(error) && error.code === 'ONBOARDING_REQUIRED') {
-      redirect('/onboarding');
-    }
-    redirect('/login?next=/dashboard/saved');
+  const profile = await resolveOptionalAccountPageUser();
+  if (!profile) {
+    return <GuestSavedListingsView />;
   }
 
   const savedItems = await listSavedListingCardsForUser(profile.id);
@@ -23,14 +18,9 @@ export default async function SavedListingsPage(): Promise<React.JSX.Element> {
   return (
     <div className="mx-auto w-full max-w-6xl space-y-5 px-4 py-6 sm:px-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-slate-900 tabular-nums">
-            Tin đã lưu ({savedItems.length})
-          </h1>
-          <p className="text-xs text-slate-600">
-            Tự động gom theo từng người bán giúp bạn hẹn xem nhiều món trong một lượt.
-          </p>
-        </div>
+        <h1 className="text-xl font-bold tracking-tight text-slate-900 tabular-nums">
+          Tin đã lưu ({savedItems.length})
+        </h1>
       </div>
 
       {savedItems.length === 0 ? (

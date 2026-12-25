@@ -5,7 +5,6 @@ import { toast } from 'sonner';
 import {
   AlertTriangle,
   ImagePlus,
-  Link2,
   Loader2,
   Send,
   X,
@@ -13,7 +12,6 @@ import {
 import { cleanupOrphanedDraftImagesAction } from '@/actions/media.actions';
 import {
   QUICK_REPLIES,
-  SAFE_REFERENCE_LINK_REGEX,
   SUSPICIOUS_LINK_PREVIEW_REGEX,
 } from '@/components/chat/chat-types';
 import { uploadCompressedMediaBatch } from '@/components/upload/upload-media-batch';
@@ -34,7 +32,10 @@ export function ChatComposerBar({
   onDraftChange: (next: string) => void;
   showQuickReplies: boolean;
   isSending: boolean;
-  onSendMessage: (text: string, attachments?: ListingImageItem[]) => void;
+  onSendMessage: (
+    text: string,
+    attachments?: ListingImageItem[]
+  ) => Promise<boolean> | boolean | void;
 }): React.JSX.Element {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [stagedAttachments, setStagedAttachments] = useState<ListingImageItem[]>(
@@ -42,15 +43,10 @@ export function ChatComposerBar({
   );
   const [isUploadingImage, setIsUploadingImage] = useState(false);
 
-  const linkInspection = useMemo(() => {
-    if (SUSPICIOUS_LINK_PREVIEW_REGEX.test(draft)) {
-      return 'suspicious' as const;
-    }
-    if (SAFE_REFERENCE_LINK_REGEX.test(draft)) {
-      return 'safe_ref' as const;
-    }
-    return null;
-  }, [draft]);
+  const hasSuspiciousLink = useMemo(
+    () => SUSPICIOUS_LINK_PREVIEW_REGEX.test(draft),
+    [draft]
+  );
 
   const handleSelectFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
@@ -100,14 +96,17 @@ export function ChatComposerBar({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSending || isUploadingImage) return;
     if (draft.trim().length === 0 && stagedAttachments.length === 0) {
       return;
     }
     const attachmentsToSend = [...stagedAttachments];
-    setStagedAttachments([]);
-    onSendMessage(draft, attachmentsToSend);
+    const sent = await onSendMessage(draft, attachmentsToSend);
+    if (sent !== false && attachmentsToSend.length > 0) {
+      setStagedAttachments([]);
+    }
   };
 
   return (
@@ -137,7 +136,7 @@ export function ChatComposerBar({
             >
               <img
                 src={att.url}
-                alt="Ảnh đính kèm đã tách EXIF"
+                alt="Ảnh đính kèm"
                 className="h-full w-full object-cover"
               />
               <button
@@ -150,28 +149,22 @@ export function ChatComposerBar({
               </button>
             </div>
           ))}
-          <span className="text-[11px] font-medium text-emerald-700">
-            WebP đã xóa GPS EXIF ({stagedAttachments.length}/{MAX_CHAT_ATTACHMENTS})
+          <span className="text-[11px] font-medium text-slate-500 tabular-nums">
+            {stagedAttachments.length}/{MAX_CHAT_ATTACHMENTS} ảnh
           </span>
         </div>
       ) : null}
 
-      {linkInspection === 'suspicious' ? (
+      {hasSuspiciousLink ? (
         <div className="mb-2 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-950">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700" />
           <span>
-            Link rút gọn hoặc tên miền lạ có thể bị chặn để tránh lừa đảo đặt cọc. Bạn có thể gửi
-            link Google Maps hoặc Shopee/Tiki trực tiếp.
+            Liên kết rút gọn hoặc tên miền lạ có thể bị chặn để bảo vệ người dùng.
           </span>
-        </div>
-      ) : linkInspection === 'safe_ref' ? (
-        <div className="mb-2 flex items-center gap-2 rounded-xl bg-[#ECFDF5] px-3 py-1.5 text-xs font-medium text-[#047857]">
-          <Link2 className="h-3.5 w-3.5 shrink-0" />
-          <span>Link Google Maps / Shopee / Tiki an toàn.</span>
         </div>
       ) : null}
 
-      <form onSubmit={handleSubmit} className="flex items-center gap-2">
+      <form onSubmit={(e) => void handleSubmit(e)} className="flex items-center gap-2">
         <input
           ref={fileInputRef}
           type="file"
@@ -191,7 +184,7 @@ export function ChatComposerBar({
             stagedAttachments.length >= MAX_CHAT_ATTACHMENTS
           }
           onClick={() => fileInputRef.current?.click()}
-          className="h-9 w-9 shrink-0 rounded-full p-0"
+          className="h-11 w-11 shrink-0 rounded-full p-0 sm:h-10 sm:w-10"
         >
           {isUploadingImage ? (
             <Loader2 className="h-4 w-4 animate-spin text-[#047857]" />

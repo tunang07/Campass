@@ -1,17 +1,8 @@
 import type { MetadataRoute } from 'next';
-import { DOMAIN_TOPOLOGY } from '@/lib/domain';
-
-function resolveOrigin(): string {
-  const raw = (process.env.NEXT_PUBLIC_APP_URL ?? DOMAIN_TOPOLOGY.productionUrl).trim();
-  try {
-    return new URL(raw).origin;
-  } catch {
-    return DOMAIN_TOPOLOGY.productionUrl;
-  }
-}
+import { resolveCanonicalOrigin } from '@/lib/domain';
 
 export default function robots(): MetadataRoute.Robots {
-  const origin = resolveOrigin();
+  const origin = resolveCanonicalOrigin();
   return {
     rules: [
       {
@@ -24,11 +15,12 @@ export default function robots(): MetadataRoute.Robots {
           '/book-swap',
           '/wanted',
           '/u/',
-          '/about',
+          '/safety',
           '/privacy',
           '/terms',
         ],
         disallow: [
+          '/login',
           '/admin',
           '/admin/',
           '/dashboard',

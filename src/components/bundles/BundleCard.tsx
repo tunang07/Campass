@@ -108,9 +108,7 @@ export function BundleCard({
     const ok = await copyUrlToClipboard(shareUrl);
     if (ok) {
       setCopied(true);
-      toast.success(
-        'Đã sao chép link combo — dán ngay vào nhóm Zalo/lớp!'
-      );
+      toast.success('Đã sao chép liên kết combo.');
       window.setTimeout(() => setCopied(false), 2400);
     } else {
       toast.info(

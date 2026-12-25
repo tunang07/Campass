@@ -1,8 +1,16 @@
 import React, { Suspense } from 'react';
+import type { Metadata } from 'next';
 import {
   HANOI_DISTRICTS,
   type HanoiDistrict,
 } from '@/lib/constants/locations';
+
+export const metadata: Metadata = {
+  title: 'Bảng tin Cần tìm gấp quanh trường Hà Nội',
+  description:
+    'Đăng nhu cầu mua giáo trình, đồ dùng trọ hoặc chào món có sẵn trong 1 chạm tới sinh viên cùng khu vực Hà Nội.',
+  alternates: { canonical: '/wanted' },
+};
 import { getOptionalUser } from '@/lib/dal/auth';
 import { getCachedOpenWantedRequests } from '@/lib/dal/cached-storefront';
 import {

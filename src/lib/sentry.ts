@@ -14,13 +14,16 @@ const SENSITIVE_HEADER_KEYS = new Set([
   'api-key',
   'x-goog-api-key',
   'x-health-secret',
+  'x-cron-secret',
+  'x-telegram-bot-api-secret-token',
+  'x-vercel-oidc-token',
   'cf-connecting-ip',
   'x-forwarded-for',
   'x-real-ip',
 ]);
 
-const SENSITIVE_EXTRA_KEY_PATTERN =
-  /phone|email|otp|pin|token|secret|cookie|password|encrypted|authorization|apikey|api_key/i;
+export const SENSITIVE_EXTRA_KEY_PATTERN =
+  /phone|email|otp|pin|token|secret|cookie|password|encrypted|authorization|apikey|api_key|bank|account_?number|stk/i;
 
 const VN_PHONE_PATTERN = /(?:\+84|84|0)(?:3|5|7|8|9)\d{8}\b/g;
 const EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
@@ -39,6 +42,52 @@ export function scrubPiiText(input: string): string {
     .replace(ENCRYPTED_BLOB_PATTERN, '[REDACTED_CIPHER]')
     .replace(EMAIL_PATTERN, '[REDACTED_EMAIL]')
     .replace(VN_PHONE_PATTERN, '[REDACTED_PHONE]');
+}
+
+export function scrubUnknownValue(
+  value: unknown,
+  depth = 0,
+  seen = new WeakSet<object>()
+): unknown {
+  if (value === null || value === undefined) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    return scrubPiiText(value);
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return value;
+  }
+  if (value instanceof Error) {
+    return {
+      name: value.name,
+      message: scrubPiiText(value.message),
+    };
+  }
+  if (depth > 5) {
+    return '[TRUNCATED]';
+  }
+  if (Array.isArray(value)) {
+    return value
+      .slice(0, 50)
+      .map((item) => scrubUnknownValue(item, depth + 1, seen));
+  }
+  if (typeof value === 'object') {
+    if (seen.has(value)) {
+      return '[CIRCULAR]';
+    }
+    seen.add(value);
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (SENSITIVE_EXTRA_KEY_PATTERN.test(k)) {
+        out[k] = '[REDACTED]';
+      } else {
+        out[k] = scrubUnknownValue(v, depth + 1, seen);
+      }
+    }
+    return out;
+  }
+  return scrubPiiText(String(value));
 }
 
 /**
@@ -71,18 +120,38 @@ export function scrubSentryEvent(event: SentryErrorEvent): SentryErrorEvent {
     event.user = event.user.id ? { id: String(event.user.id) } : undefined;
   }
 
-  if (event.extra) {
-    const cleanedExtra: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(event.extra)) {
+  if (event.tags) {
+    const cleanedTags: Record<string, string | number | boolean> = {};
+    for (const [key, value] of Object.entries(event.tags)) {
       if (SENSITIVE_EXTRA_KEY_PATTERN.test(key)) {
-        cleanedExtra[key] = '[REDACTED]';
+        cleanedTags[key] = '[REDACTED]';
       } else if (typeof value === 'string') {
-        cleanedExtra[key] = scrubPiiText(value);
-      } else {
-        cleanedExtra[key] = value;
+        cleanedTags[key] = scrubPiiText(value);
+      } else if (typeof value === 'number' || typeof value === 'boolean') {
+        cleanedTags[key] = value;
       }
     }
-    event.extra = cleanedExtra;
+    event.tags = cleanedTags;
+  }
+
+  if (Array.isArray(event.breadcrumbs)) {
+    event.breadcrumbs = event.breadcrumbs.map((crumb) => ({
+      ...crumb,
+      ...(typeof crumb.message === 'string'
+        ? { message: scrubPiiText(crumb.message) }
+        : {}),
+      ...(crumb.data
+        ? { data: scrubUnknownValue(crumb.data, 1) as Record<string, unknown> }
+        : {}),
+    }));
+  }
+
+  if (event.contexts) {
+    event.contexts = scrubUnknownValue(event.contexts, 1) as typeof event.contexts;
+  }
+
+  if (event.extra) {
+    event.extra = scrubUnknownValue(event.extra, 0) as Record<string, unknown>;
   }
 
   return event;

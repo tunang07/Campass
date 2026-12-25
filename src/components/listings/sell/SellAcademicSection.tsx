@@ -42,7 +42,7 @@ export function SellAcademicSection({
     <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
       <div className="flex flex-wrap items-center justify-between gap-1">
         <p className="text-xs font-semibold text-slate-900">
-          Ngữ cảnh học thuật (tùy chọn — giúp khóa dưới gom sách theo mã môn)
+          Thông tin học phần (tùy chọn)
         </p>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
@@ -69,7 +69,7 @@ export function SellAcademicSection({
 
         <div className="space-y-1">
           <Label htmlFor="sell-course" className="text-xs">
-            Mã môn học (tự chuẩn hóa in hoa)
+            Mã môn học
           </Label>
           <Input
             id="sell-course"

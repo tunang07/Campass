@@ -30,6 +30,7 @@ import {
 } from '@/lib/age-guard';
 import type { HanoiUniversityCode } from '@/lib/constants/academics';
 import type { HanoiDistrict } from '@/lib/constants/locations';
+import { toVnDatetimeLocalInput } from '@/lib/datetime-vn';
 import { moderateListingContent } from '@/lib/moderation';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -74,7 +75,7 @@ export function SellListingForm({
   >(initialListing?.listingLane ?? 'COMMUNITY_PASS');
   const [flashDropStartsAtLocal, setFlashDropStartsAtLocal] = useState(() =>
     initialListing?.flashDropStartsAtIso
-      ? initialListing.flashDropStartsAtIso.slice(0, 16)
+      ? toVnDatetimeLocalInput(initialListing.flashDropStartsAtIso)
       : ''
   );
   const [priceVnd, setPriceVnd] = useState<string>(
@@ -214,21 +215,12 @@ export function SellListingForm({
   return (
     <div className="space-y-6">
       <div className="space-y-1.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="default">Đăng tin nhanh • Gặp trực tiếp tại trường</Badge>
-          {isMinor ? (
-            <Badge variant="warning">Bảo vệ 16–17 tuổi • Tối đa 3.000.000đ</Badge>
-          ) : null}
-        </div>
+        {isMinor ? (
+          <Badge variant="warning">Tài khoản 16–17 tuổi • Tối đa 3.000.000đ</Badge>
+        ) : null}
         <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-          {mode === 'edit'
-            ? 'Chỉnh sửa tin đăng (Giữ nguyên lượt lưu & phòng chat)'
-            : 'Pass đồ cũ hoặc tặng 0đ cho khóa dưới'}
+          {mode === 'edit' ? 'Chỉnh sửa tin đăng' : 'Đăng tin mới'}
         </h1>
-        <p className="text-xs leading-relaxed text-slate-600">
-          Mọi mức giá là <strong>giá tham khảo</strong> — hai bên hẹn gặp trực tiếp tại điểm hẹn an
-          toàn.
-        </p>
       </div>
 
       <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[minmax(0,1fr)_300px]">
@@ -281,7 +273,7 @@ export function SellListingForm({
                 2
               </span>
               <h2 className="text-sm font-semibold text-slate-900">
-                Thông tin món đồ và điểm hẹn an toàn
+                Thông tin món đồ
               </h2>
             </div>
 
@@ -357,9 +349,7 @@ export function SellListingForm({
               disabled={isPending || moderationPreview?.verdict === 'HARD_BLOCK'}
             >
               <Send className="h-4 w-4" />
-              {mode === 'edit'
-                ? 'Lưu cập nhật tin đăng'
-                : 'Đăng tin lên cộng đồng Hà Nội'}
+              {mode === 'edit' ? 'Lưu thay đổi' : 'Đăng tin'}
             </Button>
           </section>
         </form>

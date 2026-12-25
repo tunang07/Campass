@@ -43,6 +43,7 @@ import {
   OUTBOX_TOPICS,
   type ClaimedOutboxEvent,
 } from '@/lib/outbox';
+import { applyTrustScoreForRevealedReviewsInTx } from '@/modules/trust';
 import {
   notifyMatchingWishlistsForNewListing,
   WISHLIST_MATCH_BATCH_LIMIT,
@@ -101,6 +102,7 @@ const appointmentNotifyPayloadSchema = z.object({
     'RESCHEDULE_PROPOSED',
     'RESCHEDULE_ACCEPTED',
     'NO_SHOW_APPEALED',
+    'MET_NO_DEAL',
   ]),
   absentUserId: z.string().uuid().optional(),
   reporterUserId: z.string().uuid().optional(),
@@ -201,8 +203,10 @@ type NormalizedAppointmentNotifyEventType =
   | 'CONFIRMED_RESERVED'
   | 'CANCELLED_EARLY'
   | 'NO_SHOW'
+  | 'NO_SHOW_APPEALED'
   | 'RESCHEDULE_PROPOSED'
-  | 'RESCHEDULE_ACCEPTED';
+  | 'RESCHEDULE_ACCEPTED'
+  | 'MET_NO_DEAL';
 
 function buildAppointmentNotifySubject(
   eventType: NormalizedAppointmentNotifyEventType,
@@ -215,10 +219,14 @@ function buildAppointmentNotifySubject(
       return `[CamPass] Thông báo hủy lịch hẹn #${appointmentCode}`;
     case 'NO_SHOW':
       return `[CamPass] Ghi nhận không đến điểm hẹn #${appointmentCode}`;
+    case 'NO_SHOW_APPEALED':
+      return `[CamPass] Phản biện ghi nhận bùng hẹn #${appointmentCode}`;
     case 'RESCHEDULE_PROPOSED':
       return `[CamPass] Đề xuất dời giờ lịch hẹn #${appointmentCode}`;
     case 'RESCHEDULE_ACCEPTED':
       return `[CamPass] Đã thống nhất giờ hẹn mới #${appointmentCode}`;
+    case 'MET_NO_DEAL':
+      return `[CamPass] Cập nhật lịch hẹn #${appointmentCode} (Đã gặp — không chốt)`;
     case 'CREATED':
     default:
       return `[CamPass] Yêu cầu hẹn xem đồ mới #${appointmentCode}`;
@@ -239,6 +247,14 @@ function buildAppointmentNotifyTelegramText(params: {
       return `[CamPass] Thông báo hủy lịch hẹn #${params.appointmentCode}:\n• Món đồ: ${params.listingTitle}\n• Điểm hẹn dự kiến: ${params.landmarkName} (${params.scheduledAtText})\nLịch hẹn đã được hủy nên bạn không cần di chuyển tới điểm hẹn nữa nhé.`;
     case 'NO_SHOW':
       return `[CamPass] Ghi nhận không đến điểm hẹn #${params.appointmentCode}:\n• Món đồ: ${params.listingTitle}\n• Điểm hẹn: ${params.landmarkName} (${params.scheduledAtText})\nĐối tác đã ghi nhận bạn không có mặt tại điểm hẹn sau giờ hẹn. Nhiệt độ uy tín (-2.5°C) và cọc CamCoin (nếu có) đã được điều chỉnh theo quy định cộng đồng.`;
+    case 'NO_SHOW_APPEALED':
+      return `[CamPass] Phản biện lịch hẹn #${params.appointmentCode}:\n• Món đồ: ${params.listingTitle}\nĐối tác vừa gửi phản biện đối với ghi nhận không đến điểm hẹn. Đội ngũ CamPass sẽ đối chiếu dữ liệu check-in và phản hồi sớm.`;
+    case 'RESCHEDULE_PROPOSED':
+      return `[CamPass] Đề xuất dời giờ lịch hẹn #${params.appointmentCode}:\n• Món đồ: ${params.listingTitle}\n• Điểm hẹn: ${params.landmarkName}\nĐối tác vừa gửi phiếu đề xuất dời giờ hẹn (0 phạt). Mở CamPass để Đồng ý hoặc Từ chối nhé!`;
+    case 'RESCHEDULE_ACCEPTED':
+      return `[CamPass] Đã thống nhất giờ hẹn mới cho lịch #${params.appointmentCode}:\n• Món đồ: ${params.listingTitle}\n• Điểm hẹn: ${params.landmarkName}\n• Thời gian mới: ${params.scheduledAtText}`;
+    case 'MET_NO_DEAL':
+      return `[CamPass] Cập nhật lịch hẹn #${params.appointmentCode}:\n• Món đồ: ${params.listingTitle}\nLịch hẹn đã được đóng với trạng thái "Đã gặp nhưng không chốt". Tin đăng đã mở lại và cọc CamCoin (nếu có) đã được hoàn trả.`;
     case 'CREATED':
     default:
       return `[CamPass] Yêu cầu hẹn xem đồ mới #${params.appointmentCode}:\n• Món đồ: ${params.listingTitle}\n• Điểm hẹn: ${params.landmarkName}\n• Thời gian: ${params.scheduledAtText}\nMở CamPass để xác nhận giữ chỗ cho bạn ấy nhé!`;
@@ -266,14 +282,30 @@ function buildAppointmentNotifyEmailHtml(params: {
         ? `Thông báo hủy lịch hẹn #${safeCode}`
         : params.eventType === 'NO_SHOW'
           ? `Ghi nhận không đến điểm hẹn #${safeCode}`
-          : `Bạn có yêu cầu hẹn xem đồ mới #${safeCode}`;
+          : params.eventType === 'NO_SHOW_APPEALED'
+            ? `Phản biện ghi nhận bùng hẹn #${safeCode}`
+            : params.eventType === 'RESCHEDULE_PROPOSED'
+              ? `Đề xuất dời giờ lịch hẹn #${safeCode}`
+              : params.eventType === 'RESCHEDULE_ACCEPTED'
+                ? `Đã thống nhất giờ hẹn mới #${safeCode}`
+                : params.eventType === 'MET_NO_DEAL'
+                  ? `Cập nhật lịch hẹn #${safeCode} — Đã gặp nhưng không chốt`
+                  : `Bạn có yêu cầu hẹn xem đồ mới #${safeCode}`;
 
   const extraGuidance =
     params.eventType === 'CANCELLED_EARLY'
       ? '<p style="font-size:13px;color:#334155;background:#f8fafc;padding:10px;border-radius:8px;">Lịch hẹn này đã được hủy nên bạn không cần di chuyển tới điểm hẹn. Mọi khoản cọc CamCoin (nếu có) đã được hoàn giải theo quy định.</p>'
       : params.eventType === 'NO_SHOW'
         ? '<p style="font-size:13px;color:#991b1b;background:#fef2f2;padding:10px;border-radius:8px;">Đối tác đã ghi nhận bạn không có mặt tại điểm hẹn sau giờ hẹn. Hệ thống đã áp dụng mức điều chỉnh nhiệt độ uy tín (-2.5°C) và quyết toán cọc CamCoin theo quy định cộng đồng CamPass.</p>'
-        : '';
+        : params.eventType === 'NO_SHOW_APPEALED'
+          ? '<p style="font-size:13px;color:#334155;background:#f8fafc;padding:10px;border-radius:8px;">Đối tác đã gửi phản biện trong cửa sổ 24 giờ. Đội ngũ CamPass sẽ rà soát lịch sử check-in tại điểm hẹn.</p>'
+          : params.eventType === 'RESCHEDULE_PROPOSED'
+            ? '<p style="font-size:13px;color:#065f46;background:#ecfdf5;padding:10px;border-radius:8px;">Đối tác đề xuất dời giờ hẹn đồng thuận (miễn phạt). Vui lòng mở CamPass để xác nhận hoặc giữ nguyên giờ cũ.</p>'
+            : params.eventType === 'RESCHEDULE_ACCEPTED'
+              ? '<p style="font-size:13px;color:#065f46;background:#ecfdf5;padding:10px;border-radius:8px;">Hai bên đã thống nhất giờ hẹn mới. Hệ thống đã tự động cập nhật lịch nhắc trước 2 giờ.</p>'
+              : params.eventType === 'MET_NO_DEAL'
+                ? '<p style="font-size:13px;color:#334155;background:#f8fafc;padding:10px;border-radius:8px;">Lịch hẹn đã đóng với trạng thái không chốt giao dịch. Mọi khoản cọc CamCoin (nếu có) đã được hoàn về ví.</p>'
+                : '';
 
   return `
     <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
@@ -440,8 +472,7 @@ export function createDefaultOutboxHandlers(deps?: {
       const payload = appointmentNotifyPayloadSchema.parse(event.payload);
       const { appointmentId } = payload;
       const normalizedEventType: NormalizedAppointmentNotifyEventType =
-        payload.eventType === 'NO_SHOW_FLAGGED' ||
-        payload.eventType === 'NO_SHOW_APPEALED'
+        payload.eventType === 'NO_SHOW_FLAGGED'
           ? 'NO_SHOW'
           : payload.eventType;
 
@@ -481,7 +512,11 @@ export function createDefaultOutboxHandlers(deps?: {
           appt.status !== 'PENDING_ACCEPT') ||
         (normalizedEventType === 'CANCELLED_EARLY' &&
           appt.status !== 'CANCELLED_EARLY') ||
-        (normalizedEventType === 'NO_SHOW' && appt.status !== 'NO_SHOW_FLAGGED')
+        (normalizedEventType === 'MET_NO_DEAL' &&
+          appt.status !== 'MET_NO_DEAL') ||
+        ((normalizedEventType === 'NO_SHOW' ||
+          normalizedEventType === 'NO_SHOW_APPEALED') &&
+          appt.status !== 'NO_SHOW_FLAGGED')
       ) {
         return;
       }
@@ -657,29 +692,38 @@ export function createDefaultOutboxHandlers(deps?: {
       const row = offerRows[0];
       if (
         !row ||
-        row.status !== 'PENDING' ||
+        (row.status !== 'PENDING' && row.status !== 'AUTO_ACCEPTED') ||
         row.sellerIsBanned ||
         row.sellerDeletedAt !== null
       ) {
         return;
       }
 
+      const isAutoAccepted = row.status === 'AUTO_ACCEPTED';
       const formattedOffer = `${new Intl.NumberFormat('vi-VN').format(payload.offeredPriceVnd)}đ`;
       await routeUserNotification(
         {
           recipientUserId: row.sellerId,
           topic: OUTBOX_TOPICS.PRICE_OFFER_RECEIVED,
-          telegramText: `[CamPass] Đề nghị trả giá mới (-${payload.discountPercent}%):\n• Món: ${row.listingTitle}\n• Giá đề xuất: ${formattedOffer}\nMở CamPass để Đồng ý hoặc Từ chối 1 chạm!`,
+          telegramText: isAutoAccepted
+            ? `[CamPass] Đề nghị trả giá (-${payload.discountPercent}%) đã tự động chốt theo giá sàn:\n• Món: ${row.listingTitle}\n• Giá đã chốt: ${formattedOffer}\nMở CamPass để theo dõi lịch hẹn của người mua!`
+            : `[CamPass] Đề nghị trả giá mới (-${payload.discountPercent}%):\n• Món: ${row.listingTitle}\n• Giá đề xuất: ${formattedOffer}\nMở CamPass để Đồng ý hoặc Từ chối 1 chạm!`,
           email: {
             to: row.sellerEmail,
             tag: 'NEW_CHAT_INQUIRY',
-            subject: `[CamPass] Có đề nghị trả giá văn minh -${payload.discountPercent}% (${formattedOffer})`,
+            subject: isAutoAccepted
+              ? `[CamPass] Đã tự chốt trả giá -${payload.discountPercent}% (${formattedOffer})`
+              : `[CamPass] Có đề nghị trả giá văn minh -${payload.discountPercent}% (${formattedOffer})`,
             html: `
             <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
-              <h2 style="color:#065f46;margin:0 0 12px;">Đề nghị trả giá mới (-${payload.discountPercent}%)</h2>
+              <h2 style="color:#065f46;margin:0 0 12px;">${isAutoAccepted ? `Đã tự động chốt giá (-${payload.discountPercent}%)` : `Đề nghị trả giá mới (-${payload.discountPercent}%)`}</h2>
               <p>Chào <strong>${escapeHtml(row.sellerFullName)}</strong>,</p>
-              <p>Một thành viên vừa gửi đề nghị mức giá <strong>${escapeHtml(formattedOffer)}</strong> cho món <strong>${escapeHtml(row.listingTitle)}</strong>.</p>
-              <p>Mở CamPass để Đồng ý hoặc Từ chối 1 chạm ngay!</p>
+              <p>${
+                isAutoAccepted
+                  ? `Hệ thống đã tự động chốt đề nghị mức giá <strong>${escapeHtml(formattedOffer)}</strong> theo giá sàn bạn cài cho món <strong>${escapeHtml(row.listingTitle)}</strong>.`
+                  : `Một thành viên vừa gửi đề nghị mức giá <strong>${escapeHtml(formattedOffer)}</strong> cho món <strong>${escapeHtml(row.listingTitle)}</strong>.`
+              }</p>
+              <p>${isAutoAccepted ? 'Mở CamPass để chuẩn bị đón lịch hẹn từ người mua nhé!' : 'Mở CamPass để Đồng ý hoặc Từ chối 1 chạm ngay!'}</p>
             </div>
           `.trim(),
           },
@@ -785,18 +829,35 @@ export function createDefaultOutboxHandlers(deps?: {
         event.payload
       );
 
-      const publishedRows = await database
-        .update(reviews)
-        .set({
-          publishedAt: sql`NOW()`,
-        })
-        .where(
-          and(
-            eq(reviews.appointmentId, appointmentId),
-            isNull(reviews.publishedAt)
+      const publishedRows = await database.transaction(async (tx) => {
+        const revealed = await tx
+          .update(reviews)
+          .set({
+            publishedAt: sql`NOW()`,
+          })
+          .where(
+            and(
+              eq(reviews.appointmentId, appointmentId),
+              isNull(reviews.publishedAt)
+            )
           )
-        )
-        .returning({ revieweeId: reviews.revieweeId });
+          .returning({
+            reviewerId: reviews.reviewerId,
+            revieweeId: reviews.revieweeId,
+            rating: reviews.rating,
+            isOnTime: reviews.isOnTime,
+          });
+
+        if (revealed.length > 0) {
+          await applyTrustScoreForRevealedReviewsInTx(tx, {
+            appointmentId,
+            revealedReviews: revealed,
+            now: referenceNow ?? new Date(),
+          });
+        }
+
+        return revealed;
+      });
 
       if (publishedRows.length > 0) {
         const revieweeIds = Array.from(
@@ -940,7 +1001,7 @@ export function createDefaultOutboxHandlers(deps?: {
       }
 
       const env = getEnv();
-      const conversationUrl = `${env.NEXT_PUBLIC_APP_URL}/messages?conversationId=${payload.conversationId}`;
+      const conversationUrl = `${env.NEXT_PUBLIC_APP_URL}/messages?c=${payload.conversationId}`;
       const preview = payload.messagePreview.slice(0, 180);
 
       await routeUserNotification(

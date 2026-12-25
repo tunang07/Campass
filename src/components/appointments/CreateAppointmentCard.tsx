@@ -125,21 +125,16 @@ export function CreateAppointmentCard({
   return (
     <Card className="border-emerald-300 bg-emerald-50/30">
       <CardHeader>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Badge variant="default">
-            Đặt lịch hẹn xem đồ • Không cọc tiền trước
+        {minorProtectionActive ? (
+          <Badge variant="warning" className="w-fit">
+            Thành viên 16–17 tuổi: 07:00 – 19:00 tại điểm công cộng
           </Badge>
-          {minorProtectionActive ? (
-            <Badge variant="warning">
-              Bảo vệ 16–17 tuổi: 07:00 – 19:00 tại điểm hẹn công cộng an toàn
-            </Badge>
-          ) : null}
-        </div>
+        ) : null}
         <CardTitle className="mt-1 text-lg">
-          Đặt Lịch Hẹn Xem Trực Tiếp: {listing.title}
+          Đặt lịch hẹn: {listing.title}
         </CardTitle>
         <CardDescription>
-          Giá pass tham khảo hiện tại:{' '}
+          Giá hiện tại:{' '}
           <strong>
             {formatReferencePriceVnd(listing.priceVnd, listing.isGiveaway)}
           </strong>
@@ -149,10 +144,10 @@ export function CreateAppointmentCard({
       <CardContent>
         <form onSubmit={handleSubmit} className="space-y-4">
           {safeMidpoints.length > 0 ? (
-            <div className="space-y-2 rounded-2xl border border-indigo-200 bg-indigo-50/60 p-3.5">
-              <p className="flex items-center gap-1.5 text-xs font-bold text-indigo-950">
-                <TrainFront className="h-4 w-4 text-indigo-600" />
-                Gợi ý 3 điểm hẹn thuận tiện giữa hai bên (Ga Metro 2A/3 &amp; cổng trường):
+            <div className="space-y-2 rounded-2xl border border-[#E7E5E0] bg-[#FAF9F6] p-3.5">
+              <p className="flex items-center gap-1.5 text-xs font-bold text-[#1C1917]">
+                <TrainFront className="h-4 w-4 text-[#065F46]" />
+                Điểm hẹn gợi ý ở giữa hai bên:
               </p>
               <div className="grid gap-2 sm:grid-cols-3">
                 {safeMidpoints.map((spot) => (
@@ -162,13 +157,13 @@ export function CreateAppointmentCard({
                     onClick={() => setLandmarkId(spot.id)}
                     className={`rounded-xl border p-2.5 text-left text-xs transition-all cursor-pointer ${
                       landmarkId === spot.id
-                        ? 'border-indigo-600 bg-white font-bold text-indigo-900 shadow-xs'
-                        : 'border-indigo-100 bg-white/70 text-slate-700 hover:bg-white'
+                        ? 'border-[#065F46] bg-white font-bold text-[#065F46] shadow-xs'
+                        : 'border-[#E7E5E0] bg-white/70 text-[#57534E] hover:bg-white'
                     }`}
                   >
                     <p className="line-clamp-1">{spot.name}</p>
                     {spot.distanceLabel ? (
-                      <p className="mt-0.5 text-[10px] text-indigo-700">
+                      <p className="mt-0.5 text-[10px] text-[#065F46]">
                         {spot.distanceLabel}
                       </p>
                     ) : null}
@@ -235,7 +230,7 @@ export function CreateAppointmentCard({
             disabled={isPending || (turnstileRequired && !turnstileToken)}
           >
             <CalendarPlus className="h-5 w-5" />
-            Gửi Lời Mời Đặt Lịch Hẹn Xem Đồ
+            Gửi lời mời đặt lịch hẹn
           </Button>
         </form>
       </CardContent>

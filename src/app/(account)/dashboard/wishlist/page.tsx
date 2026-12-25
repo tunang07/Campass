@@ -1,9 +1,5 @@
-import { redirect } from 'next/navigation';
 import { WishlistManager } from '@/components/wishlist/WishlistManager';
-import {
-  getAuthenticatedIdentity,
-  getCurrentUserProfile,
-} from '@/lib/auth/session';
+import { requireAccountPageUser } from '@/lib/dal/page-guard';
 import {
   HANOI_DISTRICTS,
   type HanoiDistrict,
@@ -63,26 +59,19 @@ export default async function DashboardWishlistPage({
           ? 'alerts'
           : 'hunt';
 
-  const identity = await getAuthenticatedIdentity();
-  if (!identity) {
-    const qs = new URLSearchParams();
-    if (validatedDistrict) qs.set('district', validatedDistrict);
-    if (initialKeyword) qs.set('q', initialKeyword);
-    if (initialCourseCode) qs.set('courseCode', initialCourseCode);
-    if (initialMaxPrice) qs.set('maxPrice', initialMaxPrice);
-    if (params.tab === 'alerts' || params.tab === 'hunt') {
-      qs.set('tab', params.tab);
-    }
-    const nextPath = qs.toString()
-      ? `/dashboard/wishlist?${qs.toString()}`
-      : '/dashboard/wishlist';
-    redirect(`/login?next=${encodeURIComponent(nextPath)}`);
+  const qs = new URLSearchParams();
+  if (validatedDistrict) qs.set('district', validatedDistrict);
+  if (initialKeyword) qs.set('q', initialKeyword);
+  if (initialCourseCode) qs.set('courseCode', initialCourseCode);
+  if (initialMaxPrice) qs.set('maxPrice', initialMaxPrice);
+  if (params.tab === 'alerts' || params.tab === 'hunt') {
+    qs.set('tab', params.tab);
   }
+  const nextPath = qs.toString()
+    ? `/dashboard/wishlist?${qs.toString()}`
+    : '/dashboard/wishlist';
 
-  const profile = await getCurrentUserProfile();
-  if (!profile) {
-    redirect('/onboarding');
-  }
+  const profile = await requireAccountPageUser(nextPath);
 
   const rows = await listWishlistAlertsForUser(profile.id);
 

@@ -1,19 +1,30 @@
 import { createBrowserClient } from '@supabase/ssr';
 
-function readNonEmptyEnv(value: string | undefined, fallback: string): string {
-  const trimmed = (value ?? '').trim();
-  return trimmed.length > 0 ? trimmed : fallback;
+function readConfiguredPublicEnv(value: string | undefined): string {
+  return (value ?? '').trim();
+}
+
+export function isSupabaseBrowserConfigured(): boolean {
+  const url = readConfiguredPublicEnv(process.env.NEXT_PUBLIC_SUPABASE_URL);
+  const anonKey = readConfiguredPublicEnv(
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+  );
+  return url.length > 0 && anonKey.length > 0;
 }
 
 export function createSupabaseBrowserClient() {
-  const supabaseUrl = readNonEmptyEnv(
-    process.env.NEXT_PUBLIC_SUPABASE_URL,
-    'https://campass-demo.supabase.co'
+  const supabaseUrl = readConfiguredPublicEnv(
+    process.env.NEXT_PUBLIC_SUPABASE_URL
   );
-  const supabaseAnonKey = readNonEmptyEnv(
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
-    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.campass-local-dev-anon-key'
+  const supabaseAnonKey = readConfiguredPublicEnv(
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
   );
+
+  if (supabaseUrl.length === 0 || supabaseAnonKey.length === 0) {
+    throw new Error(
+      'Supabase browser client chưa được cấu hình (thiếu NEXT_PUBLIC_SUPABASE_URL hoặc NEXT_PUBLIC_SUPABASE_ANON_KEY).'
+    );
+  }
 
   return createBrowserClient(supabaseUrl, supabaseAnonKey);
 }

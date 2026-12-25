@@ -7,9 +7,7 @@ import { toast } from 'sonner';
 import {
   AlertTriangle,
   CalendarCheck,
-  Lock,
   MapPin,
-  ShieldCheck,
   TrainFront,
 } from 'lucide-react';
 import { createMeetupAppointmentAction } from '@/actions/appointment.actions';
@@ -125,23 +123,17 @@ export function MeetupProposalSheet({
     <ResponsiveSheet
       open={open}
       onOpenChange={onOpenChange}
-      title="Đặt lịch hẹn xem đồ trực tiếp"
-      description="Gặp trực tiếp tại điểm hẹn công cộng an toàn, không đặt cọc tiền trước."
+      title="Đặt lịch hẹn xem đồ"
+      description="Chọn điểm hẹn và khung giờ phù hợp."
     >
       {!isLoggedIn ? (
         <div className="space-y-4 py-2">
-          <div className="rounded-2xl border border-emerald-200 bg-[#ECFDF5] p-4 text-xs leading-relaxed text-[#065F46]">
-            <p className="font-bold">
-              Đăng nhập để đặt lịch hẹn và giữ quyền riêng tư SĐT
-            </p>
-            <p className="mt-1">
-              CamPass giữ quyền xem công khai cho mọi người và chỉ cần đăng nhập khi bạn gửi lời
-              mời hẹn xem đồ để mở khóa SĐT an toàn cho cả hai bên.
-            </p>
-          </div>
+          <p className="text-xs leading-relaxed text-slate-600">
+            Đăng nhập để gửi lời mời đặt lịch hẹn với người bán.
+          </p>
           <Button asChild size="lg" className="w-full">
             <Link href={`/login?next=/items/${listing.slug}`}>
-              Đăng nhập &amp; Tiếp tục đặt lịch hẹn
+              Đăng nhập để tiếp tục
             </Link>
           </Button>
         </div>
@@ -218,7 +210,7 @@ export function MeetupProposalSheet({
                     <MapPin className="h-4 w-4 text-[#059669]" />
                     {sellerSpot.name}
                   </span>
-                  <Badge variant="default">Safe Spot có bảo vệ</Badge>
+                  <Badge variant="default">Điểm công cộng</Badge>
                 </div>
                 <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
                   {sellerSpot.safeSpotHint}
@@ -273,14 +265,6 @@ export function MeetupProposalSheet({
             involvesMinor1617={involvesMinor1617}
             onTurnstileTokenChange={setTurnstileToken}
             turnstileResetKey={turnstileResetKey}
-            extraRow={
-              <div className="flex items-center gap-2 rounded-xl bg-[#ECFDF5]/80 px-3 py-2.5 text-[11px] font-medium text-[#065F46]">
-                <Lock className="h-3.5 w-3.5 shrink-0 text-[#059669]" />
-                <span>
-                  SĐT cả 2 bên tự động mở khóa ngay khi người đăng chấp nhận lịch hẹn.
-                </span>
-              </div>
-            }
           />
 
           <Button
@@ -290,13 +274,8 @@ export function MeetupProposalSheet({
             disabled={isPending || (turnstileRequired && !turnstileToken)}
           >
             <CalendarCheck className="h-4 w-4" />
-            Gửi lời mời đặt lịch hẹn xem đồ
+            Gửi lời mời đặt lịch hẹn
           </Button>
-
-          <p className="flex items-center justify-center gap-1 text-[11px] text-slate-500">
-            <ShieldCheck className="h-3.5 w-3.5 text-[#059669]" />
-            Hai bên tự kiểm tra tình trạng đồ khi gặp trực tiếp tại điểm hẹn
-          </p>
         </form>
       )}
     </ResponsiveSheet>

@@ -38,17 +38,11 @@ export function BookSwapCoursePackSection({
       {featuredSeniors.length > 0 ? (
         <section className="space-y-3.5">
           <div className="flex flex-wrap items-end justify-between gap-2">
-            <div className="space-y-0.5">
-              <h2 className="text-base font-bold tracking-tight text-[#1C1917] sm:text-lg">
-                Sinh viên đang mở tủ giáo trình tại{' '}
-                {getUniversityLabel(universityCode)}
-              </h2>
-              <p className="text-xs text-[#57534E]">
-                Các tài khoản thực tế trên CamPass đang có sẵn nhiều giáo trình cùng trường.
-              </p>
-            </div>
+            <h2 className="text-base font-bold tracking-tight text-[#1C1917] sm:text-lg">
+              Tủ giáo trình tại {getUniversityLabel(universityCode)}
+            </h2>
             <span className="text-[11px] font-medium text-[#78716C] tabular-nums">
-              {featuredSeniors.length} tủ sách đang mở
+              {featuredSeniors.length} tủ sách
             </span>
           </div>
 
@@ -174,19 +168,9 @@ export function BookSwapCoursePackSection({
 
       <section className="space-y-3.5">
         <div className="flex flex-wrap items-end justify-between gap-2">
-          <div className="space-y-0.5">
-            <h2 className="text-base font-bold tracking-tight text-[#1C1917] sm:text-lg">
-              Gợi ý Học phần Đại cương &amp; Chuyên ngành Phổ biến theo Trường
-            </h2>
-            <p className="text-xs text-[#57534E]">
-              Chọn nhanh mã môn thực tế tại{' '}
-              <strong className="font-semibold text-[#1C1917]">
-                {getUniversityLabel(universityCode)}
-              </strong>{' '}
-              để lọc ngay giáo trình đang mở bán hoặc gom trọn bộ theo kỳ học.
-            </p>
-          </div>
-          <Badge variant="neutral">Danh mục mã môn chính thức</Badge>
+          <h2 className="text-base font-bold tracking-tight text-[#1C1917] sm:text-lg">
+            Bộ môn phổ biến tại {getUniversityLabel(universityCode)}
+          </h2>
         </div>
 
         <div className="grid gap-3.5 sm:grid-cols-2">

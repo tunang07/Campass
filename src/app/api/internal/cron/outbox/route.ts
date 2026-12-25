@@ -1,82 +1,91 @@
 import 'server-only';
 
-import crypto from 'node:crypto';
-import { metric } from '@/lib/telemetry';
 import { NextResponse, type NextRequest } from 'next/server';
 import { getEnv } from '@/lib/env';
+import {
+  extractCronSecretFromHeaders,
+  NO_STORE_HEADERS,
+  verifySecretTimingSafe,
+} from '@/lib/http/api-response';
+import { logStructured, resolveRequestId } from '@/lib/logger';
+import { captureServerException, metric } from '@/lib/telemetry';
 import { enqueuePendingAndStaleMediaPurgeToOutbox } from '@/modules/media';
 import { dispatchPendingOutboxBatch } from '@/modules/outbox';
 
 const CRON_BATCH_LIMIT = 50;
 
-function extractCronSecret(request: NextRequest): string {
-  const authHeader = request.headers.get('authorization') ?? '';
-  if (/^Bearer\s+/i.test(authHeader)) {
-    return authHeader.replace(/^Bearer\s+/i, '').trim();
-  }
-  return (request.headers.get('x-cron-secret') ?? '').trim();
-}
-
-function verifyCronSecretTimingSafe(
-  provided: string,
-  expected: string
-): boolean {
-  const trimmedExpected = expected.trim();
-  if (trimmedExpected.length === 0 || provided.length === 0) {
-    return false;
-  }
-
-  const providedBuf = Buffer.from(provided, 'utf8');
-  const expectedBuf = Buffer.from(trimmedExpected, 'utf8');
-  if (providedBuf.length !== expectedBuf.length) {
-    return false;
-  }
-
-  return crypto.timingSafeEqual(providedBuf, expectedBuf);
-}
-
 async function handleOutboxCronRequest(
   request: NextRequest
 ): Promise<NextResponse> {
+  const startedAt = performance.now();
+  const requestId = resolveRequestId(request.headers);
+  const headers = { ...NO_STORE_HEADERS, 'x-request-id': requestId };
   const env = getEnv();
-  const providedSecret = extractCronSecret(request);
+  const providedSecret = extractCronSecretFromHeaders(request);
 
-  if (!verifyCronSecretTimingSafe(providedSecret, env.CRON_SECRET)) {
+  if (!verifySecretTimingSafe(providedSecret, env.CRON_SECRET)) {
     metric('campass.cron.outbox.requests', 1, { outcome: 'unauthorized' });
+    logStructured({
+      level: 'warn',
+      event: 'cron.outbox.unauthorized',
+      requestId,
+      durationMs: performance.now() - startedAt,
+    });
     return NextResponse.json(
-      { ok: false, error: 'UNAUTHORIZED' },
-      {
-        status: 401,
-        headers: {
-          'Cache-Control': 'no-store, max-age=0',
-        },
-      }
+      { ok: false, code: 'UNAUTHORIZED', error: 'UNAUTHORIZED' },
+      { status: 401, headers }
     );
   }
 
-  const sweepResult = await enqueuePendingAndStaleMediaPurgeToOutbox({
-    limit: CRON_BATCH_LIMIT,
-  });
+  try {
+    const sweepResult = await enqueuePendingAndStaleMediaPurgeToOutbox({
+      limit: CRON_BATCH_LIMIT,
+    });
 
-  const stats = await dispatchPendingOutboxBatch(undefined, {
-    limit: CRON_BATCH_LIMIT,
-  });
+    const stats = await dispatchPendingOutboxBatch(undefined, {
+      limit: CRON_BATCH_LIMIT,
+    });
 
-  metric('campass.cron.outbox.requests', 1, { outcome: 'success' });
+    metric('campass.cron.outbox.requests', 1, { outcome: 'success' });
+    logStructured({
+      level: 'info',
+      event: 'cron.outbox.completed',
+      requestId,
+      durationMs: performance.now() - startedAt,
+      meta: { sweptMedia: sweepResult.enqueuedCount, stats },
+    });
 
-  return NextResponse.json(
-    {
-      ok: true,
-      sweptMedia: sweepResult.enqueuedCount,
-      stats,
-    },
-    {
-      status: 200,
-      headers: {
-        'Cache-Control': 'no-store, max-age=0',
+    return NextResponse.json(
+      {
+        ok: true,
+        sweptMedia: sweepResult.enqueuedCount,
+        stats,
       },
-    }
-  );
+      { status: 200, headers }
+    );
+  } catch (error) {
+    metric('campass.cron.outbox.requests', 1, { outcome: 'error' });
+    captureServerException(error, {
+      route: '/api/internal/cron/outbox',
+      stage: 'dispatch',
+    });
+    logStructured({
+      level: 'error',
+      event: 'cron.outbox.failed',
+      requestId,
+      durationMs: performance.now() - startedAt,
+      meta: { errorName: error instanceof Error ? error.name : 'UnknownError' },
+    });
+
+    return NextResponse.json(
+      {
+        ok: false,
+        code: 'OUTBOX_DISPATCH_FAILED',
+        error: 'OUTBOX_DISPATCH_FAILED',
+      },
+      { status: 500, headers }
+    );
+  }
 }
 
 export async function GET(request: NextRequest): Promise<NextResponse> {

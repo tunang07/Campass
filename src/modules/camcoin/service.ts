@@ -1,5 +1,6 @@
 import 'server-only';
 
+import crypto from 'node:crypto';
 import { and, desc, eq, gte, inArray, or } from 'drizzle-orm';
 import { db, type AppDatabase } from '@/db';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
@@ -23,8 +24,35 @@ export const CAMCOIN_AMOUNTS = {
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+const BOOST_IDEMPOTENCY_MIN_LEN = 8;
+const BOOST_IDEMPOTENCY_MAX_LEN = 128;
+
+export function buildScopedBoostIdempotencyKey(
+  userId: string,
+  listingId: string,
+  clientKey: string
+): string {
+  const hash = crypto
+    .createHash('sha256')
+    .update(clientKey.trim(), 'utf8')
+    .digest('hex')
+    .slice(0, 32);
+  return `boost:v2:${userId}:${listingId}:${hash}`;
+}
 
 type TxLike = Parameters<Parameters<AppDatabase['transaction']>[0]>[0];
+
+const CAMCOIN_USER_COLUMNS = {
+  id: users.id,
+  camcoinBalance: users.camcoinBalance,
+  camcoinStaked: users.camcoinStaked,
+} as const;
+
+type CamCoinUserRow = {
+  id: string;
+  camcoinBalance: number;
+  camcoinStaked: number;
+};
 
 /**
  * Thưởng +150 CamCoin bên trong transaction hiện có khi xác thực email sinh viên .edu.vn
@@ -39,7 +67,7 @@ export async function grantEduVerifiedBonusInTx(
   const idemKey = `edu_verified_bonus:${userId}`;
 
   const lockedUsers = await tx
-    .select()
+    .select(CAMCOIN_USER_COLUMNS)
     .from(users)
     .where(eq(users.id, userId))
     .for('update');
@@ -123,8 +151,25 @@ export async function boostListingWithCamCoin(
   }>
 > {
   const now = params.now ?? new Date();
+  const trimmedClientKey = params.idempotencyKey.trim();
+  if (
+    trimmedClientKey.length < BOOST_IDEMPOTENCY_MIN_LEN ||
+    trimmedClientKey.length > BOOST_IDEMPOTENCY_MAX_LEN
+  ) {
+    return actionErr(
+      'VALIDATION_ERROR',
+      `Idempotency key phải có độ dài từ ${BOOST_IDEMPOTENCY_MIN_LEN} đến ${BOOST_IDEMPOTENCY_MAX_LEN} ký tự.`
+    );
+  }
 
-  return database.transaction(async (tx) => {
+  const scopedIdemKey = buildScopedBoostIdempotencyKey(
+    params.userId,
+    params.listingId,
+    trimmedClientKey
+  );
+  let slugToInvalidateAfterCommit: string | null = null;
+
+  const txOutcome = await database.transaction(async (tx) => {
     // 1. Tuân thủ Hiến pháp Thứ tự Khóa Toàn cục (listings -> users) chống Deadlock 40P01:
     //    Khóa dòng listings FOR UPDATE và kiểm tra quyền sở hữu / trạng thái ACTIVE TRƯỚC,
     //    sau đó mới khóa dòng users FOR UPDATE.
@@ -154,7 +199,7 @@ export async function boostListingWithCamCoin(
     }
 
     const lockedUserRows = await tx
-      .select()
+      .select(CAMCOIN_USER_COLUMNS)
       .from(users)
       .where(eq(users.id, params.userId))
       .for('update');
@@ -164,14 +209,23 @@ export async function boostListingWithCamCoin(
       return actionErr('UNAUTHORIZED', 'Tài khoản không tồn tại.');
     }
 
-    // 2. Kiểm tra Idempotency Key
+    // 2. Kiểm tra Idempotency Key gắn cứng namespace (userId + listingId + hash) — chống xung đột toàn cục (HIGH-06)
     const existingIdem = await tx
-      .select()
+      .select({
+        id: camcoinLedgerEntries.id,
+        userId: camcoinLedgerEntries.userId,
+        listingId: camcoinLedgerEntries.listingId,
+      })
       .from(camcoinLedgerEntries)
-      .where(eq(camcoinLedgerEntries.idempotencyKey, params.idempotencyKey))
+      .where(eq(camcoinLedgerEntries.idempotencyKey, scopedIdemKey))
       .limit(1);
 
-    if (existingIdem[0]) {
+    const matchedIdem = existingIdem[0];
+    if (
+      matchedIdem &&
+      matchedIdem.userId === params.userId &&
+      matchedIdem.listingId === params.listingId
+    ) {
       return actionOk({
         boostedUntil: (item.boostedUntil ?? now).toISOString(),
         balanceAfter: user.camcoinBalance,
@@ -220,12 +274,11 @@ export async function boostListingWithCamCoin(
       deltaAvailable: -CAMCOIN_AMOUNTS.BOOST_24H_COST,
       deltaStaked: 0,
       balanceAfter: nextBalance,
-      idempotencyKey: params.idempotencyKey,
+      idempotencyKey: scopedIdemKey,
       note: `Đẩy tin "${item.title.slice(0, 60)}" lên đầu Quận trong 24 giờ (-20 CamCoin)`,
     });
 
-    invalidateListingCaches(item.slug);
-    recordTelemetryEvent('listing.boosted');
+    slugToInvalidateAfterCommit = item.slug;
 
     return actionOk({
       boostedUntil: boostedUntil.toISOString(),
@@ -233,6 +286,13 @@ export async function boostListingWithCamCoin(
       alreadyProcessed: false,
     });
   });
+
+  if (txOutcome.ok && slugToInvalidateAfterCommit) {
+    invalidateListingCaches(slugToInvalidateAfterCommit);
+    recordTelemetryEvent('listing.boosted');
+  }
+
+  return txOutcome;
 }
 
 /**
@@ -253,19 +313,19 @@ export async function lockAppointmentStakeInTx(
   const orderedIds = [params.buyerId, params.sellerId].sort();
 
   const firstRows = await tx
-    .select()
+    .select(CAMCOIN_USER_COLUMNS)
     .from(users)
     .where(eq(users.id, orderedIds[0]!))
     .for('update');
   const secondRows = await tx
-    .select()
+    .select(CAMCOIN_USER_COLUMNS)
     .from(users)
     .where(eq(users.id, orderedIds[1]!))
     .for('update');
 
   const userMap = new Map(
     [firstRows[0], secondRows[0]]
-      .filter((u): u is typeof users.$inferSelect => Boolean(u))
+      .filter((u): u is CamCoinUserRow => Boolean(u))
       .map((u) => [u.id, u])
   );
 
@@ -357,7 +417,7 @@ export async function refundAppointmentStakeIfAnyInTx(
     if (already.length > 0) continue;
 
     const uRows = await tx
-      .select()
+      .select(CAMCOIN_USER_COLUMNS)
       .from(users)
       .where(eq(users.id, uid))
       .for('update');
@@ -422,10 +482,10 @@ export async function settleNoShowAppointmentStakeInTx(
     new Set([params.reporterUserId, params.offenderUserId])
   ).sort();
 
-  const lockedUsers = new Map<string, typeof users.$inferSelect>();
+  const lockedUsers = new Map<string, CamCoinUserRow>();
   for (const uid of orderedIds) {
     const rows = await tx
-      .select()
+      .select(CAMCOIN_USER_COLUMNS)
       .from(users)
       .where(eq(users.id, uid))
       .for('update');
@@ -544,10 +604,10 @@ export async function settleLateCancelSlashedStakeInTx(
     new Set([params.cancellerUserId, params.counterpartyUserId])
   ).sort();
 
-  const lockedUsers = new Map<string, typeof users.$inferSelect>();
+  const lockedUsers = new Map<string, CamCoinUserRow>();
   for (const uid of orderedIds) {
     const rows = await tx
-      .select()
+      .select(CAMCOIN_USER_COLUMNS)
       .from(users)
       .where(eq(users.id, uid))
       .for('update');
@@ -757,7 +817,7 @@ export async function settleCompletedAppointmentCamCoinInTx(
     if (existing.length > 0) continue;
 
     const uRows = await tx
-      .select()
+      .select(CAMCOIN_USER_COLUMNS)
       .from(users)
       .where(eq(users.id, uid))
       .for('update');
@@ -802,7 +862,11 @@ export async function getUserCamCoinStatement(
   }
 
   const [userRows, entries] = await Promise.all([
-    database.select().from(users).where(eq(users.id, userId)).limit(1),
+    database
+      .select(CAMCOIN_USER_COLUMNS)
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1),
     database
       .select()
       .from(camcoinLedgerEntries)

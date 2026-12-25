@@ -176,11 +176,7 @@ export function RealtimeChatRoom({
                     <GraduationCap className="h-3 w-3" />
                     <span>.edu.vn</span>
                   </Badge>
-                ) : (
-                  <Badge variant="neutral" className="shrink-0">
-                    Tài khoản chưa xác thực
-                  </Badge>
-                )}
+                ) : null}
                 <Badge
                   variant={
                     listing.status === 'RESERVED'
@@ -237,10 +233,10 @@ export function RealtimeChatRoom({
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2 border-b border-amber-200/80 bg-amber-50/90 px-3.5 py-2 text-[11px] font-medium text-amber-950">
+        <div className="flex shrink-0 items-center gap-2 border-b border-amber-200/80 bg-amber-50/90 px-3.5 py-1.5 text-[11px] font-medium text-amber-950">
           <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-700" />
           <span>
-            <strong>Nguyên tắc an toàn CamPass:</strong> Tuyệt đối không chuyển khoản đặt cọc trước — Chỉ thanh toán khi trực tiếp kiểm tra món đồ tại điểm hẹn công cộng.
+            Không chuyển khoản cọc trước — kiểm tra đồ trực tiếp tại điểm hẹn.
           </span>
         </div>
 
@@ -310,7 +306,7 @@ export function RealtimeChatRoom({
           showQuickReplies={showQuickReplies}
           isSending={isSending}
           onSendMessage={(text, attachments) =>
-            void sendTextMessage(text, attachments)
+            sendTextMessage(text, attachments)
           }
         />
       </div>

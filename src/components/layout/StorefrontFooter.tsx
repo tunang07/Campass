@@ -22,12 +22,11 @@ export function StorefrontFooter(): React.JSX.Element {
               <span>CamPass Hà Nội</span>
             </div>
             <p className="leading-relaxed text-[#57534E]">
-              Nền tảng kết nối trao đổi giáo trình, đồ học tập và đồ phòng trọ
-              trực tiếp cho sinh viên Hà Nội. Miễn phí đăng tin cơ bản, hẹn gặp
-              tại điểm an toàn.
+              Chợ trao đổi giáo trình, đồ học tập và đồ phòng trọ dành cho sinh
+              viên Hà Nội.
             </p>
             <p className="text-xs text-[#57534E]">
-              Liên hệ hỗ trợ:{' '}
+              Hỗ trợ:{' '}
               <a
                 href={`mailto:${supportEmail}`}
                 className="font-medium text-[#1C1917] transition-colors hover:text-[#065F46] hover:underline"
@@ -63,7 +62,7 @@ export function StorefrontFooter(): React.JSX.Element {
                   href="/privacy"
                   className="transition-colors hover:text-[#1C1917] hover:underline"
                 >
-                  Chính sách bảo mật dữ liệu cá nhân (BVDLCN 2025)
+                  Chính sách bảo mật
                 </Link>
               </li>
               <li>
@@ -71,7 +70,7 @@ export function StorefrontFooter(): React.JSX.Element {
                   href="/dashboard/privacy"
                   className="transition-colors hover:text-[#1C1917] hover:underline"
                 >
-                  Trung tâm Quyền riêng tư &amp; Trích xuất JSON
+                  Quyền riêng tư
                 </Link>
               </li>
             </ul>
@@ -111,7 +110,7 @@ export function StorefrontFooter(): React.JSX.Element {
                   href="/search?lane=NEW_DORM_ESSENTIALS"
                   className="transition-colors hover:text-[#1C1917] hover:underline"
                 >
-                  Tiện ích trọ mới &amp; Hỗ trợ chuyển trọ
+                  Tiện ích trọ mới
                 </Link>
               </li>
               <li>
@@ -126,18 +125,9 @@ export function StorefrontFooter(): React.JSX.Element {
           </div>
         </div>
 
-        <div className="mt-8 space-y-2 border-t border-[#E7E5E0] pt-4 text-xs leading-relaxed text-[#78716C]">
-          <p>
-            <strong>Minh bạch pháp lý &amp; Tự chủ giao dịch:</strong> CamPass hiện vận hành ở giai
-            đoạn Thử nghiệm Cộng đồng Phi thương mại (Non-Commercial Community Beta) — không thu phí
-            hoa hồng, không trung gian thanh toán/giữ hộ tiền pháp định. Mọi giao dịch được thực hiện
-            trực tiếp giữa hai bên tại điểm hẹn công cộng an toàn; hai bên tự kiểm tra hiện trạng món
-            đồ trước khi hoàn tất bàn giao và tuyệt đối không chuyển khoản đặt cọc trước.
-          </p>
-          <p className="text-[11px] text-[#A8A29E]">
-            Tuân thủ Luật Bảo vệ Dữ liệu Cá nhân 2025 &amp; Luật Trẻ em 2016 (Khung bảo vệ thành viên
-            16–17 tuổi) • Sẵn sàng mở rộng cụm trường Làng ĐH Thủ Đức (TP.HCM) &amp; Đà Nẵng.
-          </p>
+        <div className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-[#E7E5E0] pt-4 text-xs text-[#78716C]">
+          <p>© CamPass Hà Nội</p>
+          <p>Gặp mặt trực tiếp, kiểm tra đồ trước khi thanh toán.</p>
         </div>
       </div>
     </footer>

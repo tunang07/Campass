@@ -34,7 +34,6 @@ import {
   invalidateListingCaches,
   updateStorefrontCacheTags,
 } from '@/lib/cache';
-import { emitRealtimePgNotify } from '@/lib/realtime/pg-notify';
 import {
   HANOI_DISTRICTS,
   HANOI_DISTRICT_LABELS,
@@ -44,21 +43,22 @@ import {
   optionalIdempotencyKeySchema,
   runWithTransactionalIdempotency,
 } from '@/lib/idempotency';
+import { resolveVerifiedAssetMediaUrl } from '@/lib/media/safe-media-url';
 import { moderateListingContent } from '@/lib/moderation';
 import { buildNormalizedListingSearchText } from '@/lib/search/normalize-vi';
 import { recordTelemetryEvent } from '@/lib/telemetry';
 import { slugifyVietnamese } from '@/lib/utils';
 import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/lib/outbox';
 import {
+  enforceSellerListingPolicyInTx,
   imageItemSchema,
-  isAllowedListingImageUrl,
+  loadSellerBehavioralPolicy,
 } from '@/modules/catalog';
 import {
   normalizeMediaReference,
   verifyAndAttachMediaAssetsInTx,
   type MediaAssetReference,
 } from '@/modules/media';
-import { searchListings, type ListingCardDto } from '@/modules/search';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
 export const createBundleSchema = z.object({
@@ -444,13 +444,14 @@ export async function createQuickBundleWithItemsForUser(
     );
   }
 
-  const [allCats, lmRows] = await Promise.all([
+  const [allCats, lmRows, sellerPolicy] = await Promise.all([
     database.select().from(categories).limit(50),
     database
       .select()
       .from(hanoiLandmarks)
       .where(eq(hanoiLandmarks.id, input.landmarkId))
       .limit(1),
+    loadSellerBehavioralPolicy(database, seller.id, now),
   ]);
 
   const landmark = lmRows[0];
@@ -461,6 +462,13 @@ export async function createQuickBundleWithItemsForUser(
     );
   }
 
+  const sanitizedBundleDescription = sellerPolicy.sanitizeText(
+    input.description
+  );
+  const sanitizedBundleDiscountNote = sellerPolicy.sanitizeText(
+    input.bundleDiscountNote
+  );
+
   const defaultCat =
     allCats.find((c) => c.slug === 'noi-that-phong-tro') ??
     allCats.find((c) => !c.requiresAdult18Plus) ??
@@ -468,7 +476,7 @@ export async function createQuickBundleWithItemsForUser(
 
   const bundleMod = moderateListingContent({
     title: input.title,
-    description: `${input.description} ${input.bundleDiscountNote}`,
+    description: `${sanitizedBundleDescription} ${sanitizedBundleDiscountNote}`,
   });
   if (bundleMod.verdict === 'HARD_BLOCK') {
     recordTelemetryEvent('moderation.blocked', {
@@ -532,9 +540,12 @@ export async function createQuickBundleWithItemsForUser(
       );
     }
 
+    const sanitizedShortDesc = draft.shortDescription
+      ? sellerPolicy.sanitizeText(draft.shortDescription)
+      : '';
     const itemMod = moderateListingContent({
       title: draft.title,
-      description: input.description,
+      description: `${sanitizedBundleDescription} ${sanitizedShortDesc}`.trim(),
     });
     if (itemMod.verdict === 'HARD_BLOCK') {
       recordTelemetryEvent('moderation.blocked', {
@@ -552,8 +563,8 @@ export async function createQuickBundleWithItemsForUser(
         ? 'PENDING_REVIEW'
         : 'ACTIVE';
 
-    const itemDesc = draft.shortDescription
-      ? `${draft.shortDescription} — Thuộc Combo "${input.title}". Hẹn xem trực tiếp tại ${landmark.shortName} (${HANOI_DISTRICT_LABELS[input.hanoiDistrict]}).`
+    const itemDesc = sanitizedShortDesc
+      ? `${sanitizedShortDesc} — Thuộc Combo "${input.title}". Hẹn xem trực tiếp tại ${landmark.shortName} (${HANOI_DISTRICT_LABELS[input.hanoiDistrict]}).`
       : `${draft.title} — thuộc Combo "${input.title}". Hẹn xem trực tiếp tại ${landmark.shortName} (${HANOI_DISTRICT_LABELS[input.hanoiDistrict]}).`;
     const itemSlug = slugifyVietnamese(
       draft.title,
@@ -571,7 +582,7 @@ export async function createQuickBundleWithItemsForUser(
         landmarkShortName: landmark.shortName,
         districtLabel: HANOI_DISTRICT_LABELS[input.hanoiDistrict],
         categoryName: matchedCat.name,
-        description: `${input.title} ${input.description} ${draft.shortDescription ?? ''}`,
+        description: `${input.title} ${sanitizedBundleDescription} ${sanitizedShortDesc}`,
       }),
       categoryId: matchedCat.id,
       priceVnd: effectivePrice,
@@ -610,17 +621,28 @@ export async function createQuickBundleWithItemsForUser(
       now,
     },
     async (tx) => {
+      // HIGH-03: Kiểm tra hạn mức tin đang mở nguyên tử trong transaction trước khi tạo Combo 2-15 món
+      const policyCheck = await enforceSellerListingPolicyInTx(tx, {
+        sellerId: seller.id,
+        incomingListingCount: preparedItems.length,
+        lockUserRow: true,
+        now,
+      });
+      if (!policyCheck.ok) {
+        return policyCheck.result;
+      }
+
       const insertedBundle = await tx
         .insert(listingBundles)
         .values({
           sellerId: seller.id,
           title: input.title,
           slug: bundleSlug,
-          description: input.description,
+          description: sanitizedBundleDescription,
           hanoiDistrict: input.hanoiDistrict,
           landmarkId: landmark.id,
           moveOutDeadline: deadline,
-          bundleDiscountNote: input.bundleDiscountNote || null,
+          bundleDiscountNote: sanitizedBundleDiscountNote || null,
           status: 'ACTIVE',
         })
         .returning({ id: listingBundles.id, slug: listingBundles.slug });
@@ -646,15 +668,8 @@ export async function createQuickBundleWithItemsForUser(
           return coverAttachRes;
         }
         const coverAsset = coverAttachRes.data.assets[0]!;
-        const resolvedCoverUrl =
-          coverAsset.publicUrl && isAllowedListingImageUrl(coverAsset.publicUrl)
-            ? coverAsset.publicUrl
-            : input.roomScanCoverImage.url &&
-                isAllowedListingImageUrl(input.roomScanCoverImage.url)
-              ? input.roomScanCoverImage.url
-              : `https://ik.imagekit.io/campass/${coverAsset.storageKey}`;
         verifiedRoomCoverImage = {
-          url: resolvedCoverUrl,
+          url: resolveVerifiedAssetMediaUrl(coverAsset),
           fileId: coverAsset.id,
           assetId: coverAsset.id,
           storageKey: coverAsset.storageKey,
@@ -695,14 +710,8 @@ export async function createQuickBundleWithItemsForUser(
         const verifiedImgs: ListingImageItem[] = attachRes.data.assets.map(
           (asset, idx) => {
             const requested = it.requestedImages[idx];
-            const resolvedUrl =
-              asset.publicUrl && isAllowedListingImageUrl(asset.publicUrl)
-                ? asset.publicUrl
-                : requested?.url && isAllowedListingImageUrl(requested.url)
-                  ? requested.url
-                  : `https://ik.imagekit.io/campass/${asset.storageKey}`;
             return {
-              url: resolvedUrl,
+              url: resolveVerifiedAssetMediaUrl(asset),
               fileId: asset.id,
               assetId: asset.id,
               storageKey: asset.storageKey,
@@ -730,7 +739,7 @@ export async function createQuickBundleWithItemsForUser(
           condition: it.condition,
           hanoiDistrict: input.hanoiDistrict,
           landmarkId: landmark.id,
-          meetupNote: input.bundleDiscountNote || null,
+          meetupNote: sanitizedBundleDiscountNote || null,
           images: resolvedImagesByItemId.get(it.id) ?? [],
           status: it.status,
         }))
@@ -962,14 +971,6 @@ export async function toggleBundleItemPassedForSeller(
         .set({ updatedAt: now })
         .where(eq(listingBundles.id, bundle.id));
 
-      await emitRealtimePgNotify(tx, {
-        type: 'BUNDLE_ITEM_TOGGLED',
-        broadcastRoom: `bundle:${bundle.slug}`,
-        bundleSlug: bundle.slug,
-        listingId: item.id,
-        newStatus: nextStatus,
-      });
-
       return {
         ok: true,
         listingId: item.id,
@@ -1075,8 +1076,40 @@ export async function getBundleDetailBySlug(
     return null;
   }
 
+  // Explicit safe projection: TUYỆT ĐỐI loại trừ `autoAcceptFloorPriceVnd` (bí mật) & `searchText` khỏi public DTO
   const itemRows = await database
-    .select()
+    .select({
+      id: listings.id,
+      sellerId: listings.sellerId,
+      categoryId: listings.categoryId,
+      bundleId: listings.bundleId,
+      title: listings.title,
+      slug: listings.slug,
+      description: listings.description,
+      priceVnd: listings.priceVnd,
+      originalPriceVnd: listings.originalPriceVnd,
+      isGiveaway: listings.isGiveaway,
+      flashDropStartsAt: listings.flashDropStartsAt,
+      isNegotiable: listings.isNegotiable,
+      listingLane: listings.listingLane,
+      passGeneration: listings.passGeneration,
+      condition: listings.condition,
+      academicMeta: listings.academicMeta,
+      universityCode: listings.universityCode,
+      courseCode: listings.courseCode,
+      academicTerm: listings.academicTerm,
+      hanoiDistrict: listings.hanoiDistrict,
+      landmarkId: listings.landmarkId,
+      preferredMetroStationId: listings.preferredMetroStationId,
+      meetupNote: listings.meetupNote,
+      images: listings.images,
+      status: listings.status,
+      viewsCount: listings.viewsCount,
+      favoritesCount: listings.favoritesCount,
+      boostedUntil: listings.boostedUntil,
+      createdAt: listings.createdAt,
+      updatedAt: listings.updatedAt,
+    })
     .from(listings)
     .where(
       and(
@@ -1422,36 +1455,6 @@ export async function listActiveBundles(
     previewImages: b.previewImages,
     items: b.previewItems,
   }));
-}
-
-export async function getNearbyListingsForBundle(params: {
-  district: HanoiDistrict;
-  excludeBundleId: string;
-  limit?: number;
-}): Promise<ListingCardDto[]> {
-  const limit = params.limit ?? 4;
-  const local = await searchListings({
-    district: params.district,
-    limit: limit + 6,
-  });
-  const filteredLocal = local.items.filter(
-    (it) => it.bundleId !== params.excludeBundleId
-  );
-  if (filteredLocal.length >= limit) {
-    return filteredLocal.slice(0, limit);
-  }
-
-  const broader = await searchListings({ limit: limit + 8 });
-  const seen = new Set(filteredLocal.map((i) => i.id));
-  const combined = [...filteredLocal];
-  for (const item of broader.items) {
-    if (item.bundleId !== params.excludeBundleId && !seen.has(item.id)) {
-      seen.add(item.id);
-      combined.push(item);
-      if (combined.length >= limit) break;
-    }
-  }
-  return combined;
 }
 
 export async function countMyActiveListingsNotInBundle(

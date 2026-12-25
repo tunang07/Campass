@@ -4,7 +4,7 @@ import { headers } from 'next/headers';
 import { z } from 'zod';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { db } from '@/db';
-import { users } from '@/db/schema';
+import { authAccounts, users } from '@/db/schema';
 import { eq } from 'drizzle-orm';
 import { extractClientIp, toRateLimitIpBucket } from '@/lib/client-ip';
 import {
@@ -17,6 +17,7 @@ import {
   type VerifiedSession,
 } from '@/lib/dal/auth';
 import { isDirectVercelOriginBypass } from '@/lib/domain';
+import { logStructured, resolveRequestId } from '@/lib/logger';
 import {
   consumeRateLimit,
   peekRateLimitMemoryShield,
@@ -95,10 +96,11 @@ export function buildActionIpRateLimitKey(
 }
 
 async function resolveRequestEdgeSecurity(): Promise<
-  | { ok: true; clientIp: string }
+  | { ok: true; clientIp: string; requestId: string }
   | { ok: false; error: ActionResult<never> }
 > {
   const reqHeaders = await headers();
+  const requestId = resolveRequestId(reqHeaders);
   if (
     process.env.VERCEL_ENV === 'production' &&
     isDirectVercelOriginBypass({
@@ -107,6 +109,11 @@ async function resolveRequestEdgeSecurity(): Promise<
       vercelEnv: process.env.VERCEL_ENV,
     })
   ) {
+    logStructured({
+      level: 'warn',
+      event: 'action_gateway.direct_origin_blocked',
+      requestId,
+    });
     return {
       ok: false,
       error: actionErr(
@@ -117,7 +124,7 @@ async function resolveRequestEdgeSecurity(): Promise<
   }
 
   const clientIp = extractClientIp(reqHeaders);
-  return { ok: true, clientIp };
+  return { ok: true, clientIp, requestId };
 }
 
 /**
@@ -139,11 +146,12 @@ export async function executeAuthenticatedAction<
 ): Promise<ActionResult<TOutput>> {
   try {
     // 1. Origin & Verified IP
+    const startedAt = performance.now();
     const edge = await resolveRequestEdgeSecurity();
     if (!edge.ok) {
       return edge.error;
     }
-    const { clientIp } = edge;
+    const { clientIp, requestId } = edge;
 
     // 2. Tầng 1 RAM IP Flood Shield (0ms, 0 kết nối DB khi IP đang bị chặn sẵn)
     const ipRlKey = config.ipRateLimit
@@ -265,14 +273,36 @@ export async function executeAuthenticatedAction<
     }
 
     // 7. Domain Service Execution
-    return await handler({
+    const result = await handler({
       user,
       clientIp,
       idempotencyKey,
       input: validInput,
     });
+    if (!result.ok && result.code !== 'VALIDATION_ERROR') {
+      logStructured({
+        level: result.code === 'INTERNAL_ERROR' ? 'error' : 'warn',
+        event: 'action_gateway.rejected',
+        requestId,
+        durationMs: performance.now() - startedAt,
+        meta: {
+          action: config.actionName,
+          code: result.code,
+          userId: user.id,
+        },
+      });
+    }
+    return result;
   } catch (error) {
     captureServerException(error, { action: config.actionName });
+    logStructured({
+      level: 'error',
+      event: 'action_gateway.unhandled_exception',
+      meta: {
+        action: config.actionName,
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+      },
+    });
     return actionErr(
       'INTERNAL_ERROR',
       'Không thể thực hiện yêu cầu lúc này. Vui lòng thử lại sau.'
@@ -329,16 +359,55 @@ export async function executePreOnboardingAction<
 
     let identity: VerifiedSession | null;
     let isBanned = false;
+    let isDeleted = false;
+    let isRevokedSession = false;
     try {
       identity = await verifySession();
       if (identity) {
         await ensureDatabaseReady();
         const existingRows = await db
-          .select({ isBanned: users.isBanned })
+          .select({
+            isBanned: users.isBanned,
+            deletedAt: users.deletedAt,
+            sessionVersion: users.sessionVersion,
+          })
           .from(users)
           .where(eq(users.id, identity.userId))
           .limit(1);
-        isBanned = Boolean(existingRows[0]?.isBanned);
+
+        const existingUser = existingRows[0];
+        if (existingUser) {
+          isBanned = Boolean(existingUser.isBanned);
+          isDeleted = existingUser.deletedAt !== null;
+          if (
+            identity.source === 'native_pg' &&
+            identity.sessionVersion !== undefined &&
+            existingUser.sessionVersion !== identity.sessionVersion
+          ) {
+            isRevokedSession = true;
+          }
+        } else if (
+          identity.source === 'native_pg' &&
+          identity.sessionVersion !== undefined
+        ) {
+          const authRows = await db
+            .select({
+              sessionVersion: authAccounts.sessionVersion,
+              deletedAt: authAccounts.deletedAt,
+            })
+            .from(authAccounts)
+            .where(eq(authAccounts.id, identity.userId))
+            .limit(1);
+          const authRow = authRows[0];
+          if (authRow?.deletedAt != null) {
+            isDeleted = true;
+          } else if (
+            authRow &&
+            authRow.sessionVersion !== identity.sessionVersion
+          ) {
+            isRevokedSession = true;
+          }
+        }
       }
     } catch (authErr) {
       if (isDalAuthorizationError(authErr)) {
@@ -354,10 +423,17 @@ export async function executePreOnboardingAction<
       return actionErr('INTERNAL_ERROR', AUTH_INFRA_UNAVAILABLE_MESSAGE);
     }
 
-    if (!identity) {
+    if (!identity || isRevokedSession) {
       return actionErr(
         'UNAUTHORIZED',
-        'Bạn cần đăng nhập trước khi thực hiện thao tác này.'
+        'Phiên đăng nhập đã hết hạn hoặc bị thu hồi. Vui lòng đăng nhập lại.'
+      );
+    }
+
+    if (isDeleted) {
+      return actionErr(
+        'FORBIDDEN',
+        'Tài khoản này đã được xóa vĩnh viễn và không còn hoạt động.'
       );
     }
 

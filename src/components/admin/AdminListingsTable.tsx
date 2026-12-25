@@ -51,14 +51,18 @@ export function AdminListingsTable({
     reason?: string
   ) => {
     startTransition(async () => {
-      const res = await adminModerateListingAction({ listingId, decision, reason });
-      if (!res.ok) {
-        toast.error(res.message);
-        return;
+      try {
+        const res = await adminModerateListingAction({ listingId, decision, reason });
+        if (!res.ok) {
+          toast.error(res.message);
+          return;
+        }
+        setDialog(null);
+        toast.success(`Đã cập nhật tin → ${res.data.newStatus}`);
+        router.refresh();
+      } catch {
+        toast.error('Mất kết nối máy chủ khi cập nhật trạng thái tin.');
       }
-      setDialog(null);
-      toast.success(`Đã cập nhật tin → ${res.data.newStatus}`);
-      router.refresh();
     });
   };
 
@@ -98,6 +102,7 @@ export function AdminListingsTable({
                     <Link
                       href={`/items/${row.slug}`}
                       target="_blank"
+                      prefetch={false}
                       className="line-clamp-1 font-medium text-zinc-900 hover:underline"
                     >
                       {row.title}
@@ -193,13 +198,17 @@ export function AdminBundlesTable({
   const toggle = (row: AdminBundleRow) => {
     const nextStatus = row.status === 'ACTIVE' ? 'CLOSED' : 'ACTIVE';
     startTransition(async () => {
-      const res = await adminSetBundleStatusAction({ bundleId: row.id, nextStatus });
-      if (!res.ok) {
-        toast.error(res.message);
-        return;
+      try {
+        const res = await adminSetBundleStatusAction({ bundleId: row.id, nextStatus });
+        if (!res.ok) {
+          toast.error(res.message);
+          return;
+        }
+        toast.success(nextStatus === 'CLOSED' ? 'Đã đóng Combo.' : 'Đã mở lại Combo.');
+        router.refresh();
+      } catch {
+        toast.error('Mất kết nối máy chủ khi cập nhật trạng thái Combo.');
       }
-      toast.success(nextStatus === 'CLOSED' ? 'Đã đóng Combo.' : 'Đã mở lại Combo.');
-      router.refresh();
     });
   };
 
@@ -231,6 +240,7 @@ export function AdminBundlesTable({
                 <Link
                   href={`/bundles/${row.slug}`}
                   target="_blank"
+                  prefetch={false}
                   className="line-clamp-1 font-medium text-zinc-900 hover:underline"
                 >
                   {row.title}

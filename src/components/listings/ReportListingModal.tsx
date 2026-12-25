@@ -2,7 +2,7 @@
 
 import React, { useState, useTransition } from 'react';
 import { toast } from 'sonner';
-import { Flag, ShieldAlert } from 'lucide-react';
+import { Flag } from 'lucide-react';
 import { reportListingAction } from '@/actions/listing.actions';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -24,8 +24,8 @@ const REPORT_REASONS: Array<{ value: ReportReason; label: string; hint: string }
   },
   {
     value: 'PROHIBITED_ITEM',
-    label: 'Hàng cấm học đường (Vape/Pod, pháo, scan lậu...)',
-    hint: 'Gỡ bài & xóa ảnh khỏi hệ thống ngay sau khi duyệt',
+    label: 'Hàng cấm (Vape/Pod, pháo, tài liệu lậu...)',
+    hint: 'Mặt hàng không được phép đăng tải',
   },
   {
     value: 'SCAM_SUSPECTED',
@@ -92,8 +92,8 @@ export function ReportListingModal({
       <ResponsiveSheet
         open={open}
         onOpenChange={setOpen}
-        title="Báo cáo tin đăng vi phạm"
-        description="Ban điều hành CamPass sẽ xem xét ưu tiên để giữ cộng đồng học đường an toàn."
+        title="Báo cáo tin đăng"
+        description="Chọn lý do để đội ngũ CamPass kiểm tra và xử lý."
       >
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-1.5">
@@ -135,14 +135,6 @@ export function ReportListingModal({
               placeholder="Ghi rõ dấu hiệu vi phạm để Ban điều hành xử lý nhanh..."
               className="min-h-20 text-xs"
             />
-          </div>
-
-          <div className="flex items-center gap-2 rounded-xl bg-slate-50 p-3 text-[11px] text-slate-600">
-            <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600" />
-            <span>
-              Báo cáo sai sự thật hoặc phối hợp dìm tin người khác sẽ bị hệ thống chống lạm dụng bỏ
-              qua.
-            </span>
           </div>
 
           <div className="flex gap-2">

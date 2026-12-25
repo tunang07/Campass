@@ -130,6 +130,7 @@ describe('Phase 9 DoD — pg_cron Stored Procedures, Analytical Views, /admin RB
           meetupLandmarkId: 1,
           meetupScheduledAt: new Date('2026-12-10T04:00:00.000Z'),
           idempotencyKey: 'phase9-confirmed-stale',
+          stakeCamCoin: true,
         },
         testDb,
         baseNow

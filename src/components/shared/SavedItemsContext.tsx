@@ -1,19 +1,8 @@
 'use client';
 
-import React, {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
-import {
-  syncGuestFavoritesAction,
-  toggleFavoriteListingAction,
-} from '@/actions/wishlist.actions';
+import { syncGuestFavoritesAction, toggleFavoriteListingAction } from '@/actions/wishlist.actions';
 
 export const GUEST_SAVED_KEY = 'campass:saved-listings:v2';
 
@@ -30,14 +19,28 @@ interface SavedItemsContextValue {
   hydrateAuthState: (authenticated: boolean, serverSavedIds: string[]) => void;
 }
 
+interface SavedItemsStore {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => ReadonlySet<string>;
+  toggleSave: (listingId: string, title?: string) => void;
+}
+
+const EMPTY_SET: ReadonlySet<string> = new Set<string>();
+
 const SavedItemsContext = createContext<SavedItemsContextValue>({
   isAuthenticated: false,
   isAuthHydrated: false,
-  savedIds: new Set<string>(),
+  savedIds: EMPTY_SET,
   savedCount: 0,
   isSaved: () => false,
   toggleSave: () => undefined,
   hydrateAuthState: () => undefined,
+});
+
+const SavedItemsStoreContext = createContext<SavedItemsStore>({
+  subscribe: () => () => undefined,
+  getSnapshot: () => EMPTY_SET,
+  toggleSave: () => undefined,
 });
 
 function readGuestSavedUuids(): string[] {
@@ -65,11 +68,8 @@ function mergeServerSavedIdsPreservingInFlight(
 ): Set<string> {
   const merged = new Set(serverIds);
   for (const inFlightId of inFlightIds) {
-    if (currentOptimistic.has(inFlightId)) {
-      merged.add(inFlightId);
-    } else {
-      merged.delete(inFlightId);
-    }
+    if (currentOptimistic.has(inFlightId)) merged.add(inFlightId);
+    else merged.delete(inFlightId);
   }
   return merged;
 }
@@ -83,42 +83,50 @@ export function SavedItemsProvider({
   isAuthenticated?: boolean;
   children: React.ReactNode;
 }): React.JSX.Element {
-  const [isAuthenticated, setIsAuthenticated] =
-    useState<boolean>(initialAuthenticated);
-  const [isAuthHydrated, setIsAuthHydrated] =
-    useState<boolean>(initialAuthenticated);
-  const [serverSavedIds, setServerSavedIds] =
-    useState<string[]>(initialSavedIds);
-  const [savedIds, setSavedIds] = useState<Set<string>>(
+  const [isAuthenticated, setIsAuthenticated] = useState(initialAuthenticated);
+  const [isAuthHydrated, setIsAuthHydrated] = useState(initialAuthenticated);
+  const [serverSavedIds, setServerSavedIds] = useState<string[]>(initialSavedIds);
+  const [savedIds, setSavedIdsState] = useState<Set<string>>(
     () => new Set(initialAuthenticated ? initialSavedIds : [])
   );
 
+  const savedIdsRef = useRef<Set<string>>(savedIds);
+  const isAuthenticatedRef = useRef<boolean>(initialAuthenticated);
+  const listenersRef = useRef<Set<() => void>>(new Set());
   const inFlightIdsRef = useRef<Set<string>>(new Set());
   const hasSyncedGuestRef = useRef(false);
   const preAuthGuestIdsRef = useRef<string[] | null>(null);
 
-  const hydrateAuthState = useCallback(
-    (authenticated: boolean, nextSavedIds: string[]) => {
-      if (authenticated && preAuthGuestIdsRef.current === null) {
-        preAuthGuestIdsRef.current = readGuestSavedUuids();
-      } else if (!authenticated) {
-        preAuthGuestIdsRef.current = null;
-      }
+  useEffect(() => {
+    isAuthenticatedRef.current = isAuthenticated;
+  }, [isAuthenticated]);
 
-      setIsAuthHydrated(true);
-      setIsAuthenticated(authenticated);
-      setServerSavedIds((prev) => {
-        if (
-          prev.length === nextSavedIds.length &&
-          prev.every((id, idx) => id === nextSavedIds[idx])
-        ) {
-          return prev;
-        }
-        return nextSavedIds;
+  const setSavedIds = useCallback(
+    (updater: Set<string> | ((curr: Set<string>) => Set<string>)) => {
+      setSavedIdsState((curr) => {
+        const next = typeof updater === 'function' ? updater(curr) : updater;
+        savedIdsRef.current = next;
+        for (const listener of listenersRef.current) listener();
+        return next;
       });
     },
     []
   );
+
+  const hydrateAuthState = useCallback((authenticated: boolean, nextSavedIds: string[]) => {
+    if (authenticated && preAuthGuestIdsRef.current === null) {
+      preAuthGuestIdsRef.current = readGuestSavedUuids();
+    } else if (!authenticated) {
+      preAuthGuestIdsRef.current = null;
+    }
+    setIsAuthHydrated(true);
+    setIsAuthenticated(authenticated);
+    setServerSavedIds((prev) =>
+      prev.length === nextSavedIds.length && prev.every((id, idx) => id === nextSavedIds[idx])
+        ? prev
+        : nextSavedIds
+    );
+  }, []);
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -173,42 +181,54 @@ export function SavedItemsProvider({
       )
     );
 
-    void syncGuestFavoritesAction(genuineGuestIds).then((res) => {
-      if (!res.ok) {
+    void syncGuestFavoritesAction(genuineGuestIds)
+      .then((res) => {
+        if (!res.ok) {
+          hasSyncedGuestRef.current = false;
+          preAuthGuestIdsRef.current = genuineGuestIds;
+          toast.error(
+            res.message || 'Chưa thể đồng bộ danh sách tin đã lưu lúc này.'
+          );
+          return;
+        }
+        try {
+          window.localStorage.removeItem(GUEST_SAVED_KEY);
+        } catch {
+          // Ignore storage errors
+        }
+        setSavedIds((curr) =>
+          mergeServerSavedIdsPreservingInFlight(
+            res.data.totalSavedIds,
+            curr,
+            inFlightIdsRef.current
+          )
+        );
+        if (res.data.syncedCount > 0) {
+          toast.success(
+            `Đã đồng bộ tự động ${res.data.syncedCount} tin bạn đã lưu vào tài khoản.`
+          );
+        }
+      })
+      .catch(() => {
         hasSyncedGuestRef.current = false;
         preAuthGuestIdsRef.current = genuineGuestIds;
-        return;
-      }
-      try {
-        window.localStorage.removeItem(GUEST_SAVED_KEY);
-      } catch {
-        // Ignore storage errors
-      }
-      setSavedIds((curr) =>
-        mergeServerSavedIdsPreservingInFlight(
-          res.data.totalSavedIds,
-          curr,
-          inFlightIdsRef.current
-        )
-      );
-      if (res.data.syncedCount > 0) {
-        toast.success(
-          `Đã đồng bộ tự động ${res.data.syncedCount} tin bạn đã thả tim vào tài khoản!`
+        toast.error(
+          'Mất kết nối khi đồng bộ tin đã lưu. Danh sách tạm trên máy vẫn được giữ nguyên.'
         );
-      }
-    });
-  }, [isAuthenticated, serverSavedIds]);
+      });
+  }, [isAuthenticated, serverSavedIds, setSavedIds]);
 
   const toggleSave = useCallback(
     (listingId: string, _title?: string) => {
       void _title;
-      const wasSaved = savedIds.has(listingId);
-      const next = new Set(savedIds);
+      const currentSet = savedIdsRef.current;
+      const wasSaved = currentSet.has(listingId);
+      const next = new Set(currentSet);
       if (wasSaved) next.delete(listingId);
       else next.add(listingId);
       setSavedIds(next);
 
-      if (!isAuthenticated) {
+      if (!isAuthenticatedRef.current) {
         const guestArr = Array.from(next)
           .filter((id) => UUID_REGEX.test(id))
           .slice(0, 50);
@@ -227,16 +247,20 @@ export function SavedItemsProvider({
         return;
       }
 
+      const rollback = () => {
+        setSavedIds((curr) => {
+          const rb = new Set(curr);
+          if (wasSaved) rb.add(listingId);
+          else rb.delete(listingId);
+          return rb;
+        });
+      };
+
       inFlightIdsRef.current.add(listingId);
       void toggleFavoriteListingAction(listingId)
         .then((res) => {
           if (!res.ok) {
-            setSavedIds((curr) => {
-              const rb = new Set(curr);
-              if (wasSaved) rb.add(listingId);
-              else rb.delete(listingId);
-              return rb;
-            });
+            rollback();
             toast.error(res.message);
             return;
           }
@@ -255,11 +279,29 @@ export function SavedItemsProvider({
               : 'Đã bỏ lưu tin'
           );
         })
+        .catch(() => {
+          rollback();
+          toast.error('Mất kết nối mạng — chưa thể cập nhật danh sách tin đã lưu.');
+        })
         .finally(() => {
           inFlightIdsRef.current.delete(listingId);
         });
     },
-    [isAuthenticated, savedIds]
+    [setSavedIds]
+  );
+
+  const store = useMemo<SavedItemsStore>(
+    () => ({
+      subscribe: (listener) => {
+        listenersRef.current.add(listener);
+        return () => {
+          listenersRef.current.delete(listener);
+        };
+      },
+      getSnapshot: () => savedIdsRef.current,
+      toggleSave,
+    }),
+    [toggleSave]
   );
 
   const value = useMemo<SavedItemsContextValue>(
@@ -282,12 +324,30 @@ export function SavedItemsProvider({
   );
 
   return (
-    <SavedItemsContext.Provider value={value}>
-      {children}
-    </SavedItemsContext.Provider>
+    <SavedItemsStoreContext.Provider value={store}>
+      <SavedItemsContext.Provider value={value}>
+        {children}
+      </SavedItemsContext.Provider>
+    </SavedItemsStoreContext.Provider>
   );
 }
 
 export function useSavedItems(): SavedItemsContextValue {
   return useContext(SavedItemsContext);
+}
+
+export function useIsListingSaved(listingId: string): boolean {
+  const store = useContext(SavedItemsStoreContext);
+  return useSyncExternalStore(
+    store.subscribe,
+    () => store.getSnapshot().has(listingId),
+    () => false
+  );
+}
+
+export function useSavedItemsToggle(): (
+  listingId: string,
+  title?: string
+) => void {
+  return useContext(SavedItemsStoreContext).toggleSave;
 }

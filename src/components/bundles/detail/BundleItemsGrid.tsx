@@ -6,12 +6,12 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   CalendarCheck,
   CheckCircle2,
-  Copy,
   MessageSquare,
   PackageOpen,
   RotateCcw,
 } from 'lucide-react';
 import type { ListingImageItem } from '@/db/schema';
+import { SafeImage } from '@/components/shared/SafeImage';
 import { getOptimizedImageKitUrl } from '@/lib/imagekit-url';
 import {
   cn,
@@ -46,7 +46,6 @@ export function BundleItemsGrid({
   isOwner,
   pendingItemId,
   onToggleItemPassed,
-  onCopyCleanCaption,
 }: {
   orderedItems: readonly BundleItemView[];
   filterMode: BundleFilterMode;
@@ -57,7 +56,7 @@ export function BundleItemsGrid({
   isOwner: boolean;
   pendingItemId: string | null;
   onToggleItemPassed: (item: BundleItemView, markAsPassed: boolean) => void;
-  onCopyCleanCaption: () => void;
+  onCopyCleanCaption?: () => void;
 }): React.JSX.Element {
   return (
     <section className="space-y-4">
@@ -137,9 +136,10 @@ export function BundleItemsGrid({
                           className="relative h-20 w-24 shrink-0 overflow-hidden rounded-xl bg-[#EEF2F6]"
                         >
                           {thumbUrl ? (
-                            <img
+                            <SafeImage
                               src={thumbUrl}
                               alt={item.title}
+                              fallbackText="Ảnh món"
                               loading="lazy"
                               decoding="async"
                               className={cn(
@@ -256,25 +256,6 @@ export function BundleItemsGrid({
           )}
         </TabsContent>
       </Tabs>
-
-      {isOwner ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-200/80 bg-[#EEF2FF]/70 p-4 text-xs text-indigo-950">
-          <p className="leading-relaxed">
-            <strong>Mẹo kéo khách nhanh:</strong> Dán 1 link Combo này lên nhóm sinh viên trường.
-            Pass xong món nào chỉ cần bấm <strong>&ldquo;Đánh dấu đã pass&rdquo;</strong> — bạn
-            không cần phải trả lời &ldquo;món này còn không?&rdquo; nữa!
-          </p>
-          <Button
-            type="button"
-            size="sm"
-            variant="edu"
-            onClick={onCopyCleanCaption}
-          >
-            <Copy className="h-3.5 w-3.5" />
-            Copy Caption sạch đăng Facebook
-          </Button>
-        </div>
-      ) : null}
     </section>
   );
 }

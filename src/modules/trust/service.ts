@@ -35,10 +35,57 @@ export const submitReviewSchema = z.object({
 
 export type SubmitAppointmentReviewInput = z.input<typeof submitReviewSchema>;
 
+export function computeReviewTrustDelta(
+  rating: number,
+  isOnTime: boolean
+): number {
+  return rating >= 4 && isOnTime ? 3 : rating <= 2 ? -4 : 1;
+}
+
+export async function applyTrustScoreForRevealedReviewsInTx(
+  tx: Parameters<Parameters<AppDatabase['transaction']>[0]>[0],
+  params: {
+    appointmentId: string;
+    revealedReviews: Array<{
+      reviewerId: string;
+      revieweeId: string;
+      rating: number;
+      isOnTime: boolean;
+    }>;
+    now: Date;
+  }
+): Promise<void> {
+  for (const rev of params.revealedReviews) {
+    let effectiveTrustDelta = computeReviewTrustDelta(rev.rating, rev.isOnTime);
+    if (effectiveTrustDelta > 0) {
+      const sybilCheck = await detectSybilRingInDb(tx, {
+        userU: rev.reviewerId,
+        userV: rev.revieweeId,
+        excludeAppointmentId: params.appointmentId,
+        now: params.now,
+      });
+      if (sybilCheck.isSybilRing) {
+        effectiveTrustDelta = 0;
+      }
+    }
+
+    if (effectiveTrustDelta !== 0) {
+      await tx
+        .update(users)
+        .set({
+          trustScore: sql`GREATEST(0, ${users.trustScore} + ${effectiveTrustDelta})`,
+          updatedAt: params.now,
+        })
+        .where(eq(users.id, rev.revieweeId));
+    }
+  }
+}
+
 /**
  * Đánh giá mù hai chiều 7 ngày (Double-Blind Review) — CHỈ MỞ SAU HẸN ĐÃ GẶP (COMPLETED_PASSED hoặc MET_NO_DEAL).
- * - Chèn review với `published_at = NULL`.
- * - Nếu đối phương đã đánh giá cho cùng `appointment_id`: mở công khai đồng thời cả 2 (`published_at = NOW()`).
+ * - Chèn review với `published_at = NULL` và TRÌ HOÃN cộng/trừ `trustScore` cho tới khi mở công khai
+ *   (chống lộ sớm đối phương đã chấm tốt/xấu thông qua biến động `trustScore` trên trang cá nhân).
+ * - Nếu đối phương đã đánh giá cho cùng `appointment_id`: mở công khai đồng thời cả 2 (`published_at = NOW()`) & cộng/trừ `trustScore`.
  * - Nếu đối phương chưa đánh giá: ghi sự kiện `REVIEW_BLIND_WINDOW_PUBLISH` vào `outbox_events` sau 7 ngày.
  */
 export async function submitAppointmentReviewForUser(
@@ -82,110 +129,107 @@ export async function submitAppointmentReviewForUser(
 
   const revieweeId = appt.buyerId === reviewerId ? appt.sellerId : appt.buyerId;
 
-  const existing = await database
-    .select({ id: reviews.id })
-    .from(reviews)
-    .where(
-      and(
-        eq(reviews.appointmentId, appt.id),
-        eq(reviews.reviewerId, reviewerId)
-      )
-    )
-    .limit(1);
-
-  if (existing.length > 0) {
-    return actionErr('CONFLICT', 'Bạn đã gửi đánh giá cho lịch hẹn này rồi.');
-  }
-
-  const trustDelta =
-    parsed.data.rating >= 4 && parsed.data.isOnTime
-      ? 3
-      : parsed.data.rating <= 2
-        ? -4
-        : 1;
-
-  const created = await database.transaction(async (tx) => {
-    // Khóa lịch hẹn để tránh race condition khi cả 2 bên gửi đánh giá cùng thời điểm
-    await tx
-      .select({ id: meetupAppointments.id })
-      .from(meetupAppointments)
-      .where(eq(meetupAppointments.id, appt.id))
-      .limit(1)
-      .for('update');
-
-    const inserted = await tx
-      .insert(reviews)
-      .values({
-        appointmentId: appt.id,
-        reviewerId,
-        revieweeId,
-        rating: parsed.data.rating,
-        isOnTime: parsed.data.isOnTime,
-        comment: parsed.data.comment,
-        publishedAt: null,
-      })
-      .returning({ id: reviews.id });
-
-    let effectiveTrustDelta = trustDelta;
-    if (trustDelta > 0) {
-      const sybilCheck = await detectSybilRingInDb(tx, {
-        userU: reviewerId,
-        userV: revieweeId,
-        excludeAppointmentId: appt.id,
-        now,
-      });
-      if (sybilCheck.isSybilRing) {
-        effectiveTrustDelta = 0;
-      }
-    }
-
-    if (effectiveTrustDelta !== 0) {
+  let txOutcome: ActionResult<{ reviewId: string; published: boolean }>;
+  try {
+    txOutcome = await database.transaction(async (tx) => {
+      // Khóa lịch hẹn để tránh race condition khi cả 2 bên hoặc cùng 1 bên gửi đánh giá song song (MED-02)
       await tx
-        .update(users)
-        .set({
-          trustScore: sql`GREATEST(0, ${users.trustScore} + ${effectiveTrustDelta})`,
-          updatedAt: now,
-        })
-        .where(eq(users.id, revieweeId));
-    }
+        .select({ id: meetupAppointments.id })
+        .from(meetupAppointments)
+        .where(eq(meetupAppointments.id, appt.id))
+        .limit(1)
+        .for('update');
 
-    const counterpartyReviews = await tx
-      .select({ id: reviews.id })
-      .from(reviews)
-      .where(
-        and(
-          eq(reviews.appointmentId, appt.id),
-          eq(reviews.reviewerId, revieweeId)
-        )
-      )
-      .limit(1);
-
-    let published = false;
-    if (counterpartyReviews.length > 0) {
-      await tx
-        .update(reviews)
-        .set({ publishedAt: sql`NOW()` })
+      const existing = await tx
+        .select({ id: reviews.id })
+        .from(reviews)
         .where(
           and(
             eq(reviews.appointmentId, appt.id),
-            isNull(reviews.publishedAt)
+            eq(reviews.reviewerId, reviewerId)
           )
-        );
-      published = true;
-    } else {
-      await enqueueOutboxEvent(tx, {
-        topic: OUTBOX_TOPICS.REVIEW_BLIND_WINDOW_PUBLISH,
-        aggregateId: appt.id,
-        idempotencyKey: `review-reveal:${appt.id}`,
-        nextRetryAt: new Date(now.getTime() + REVIEW_BLIND_WINDOW_MS),
-        payload: { appointmentId: appt.id },
-      });
+        )
+        .limit(1);
+
+      if (existing.length > 0) {
+        return actionErr('CONFLICT', 'Bạn đã gửi đánh giá cho lịch hẹn này rồi.');
+      }
+
+      const inserted = await tx
+        .insert(reviews)
+        .values({
+          appointmentId: appt.id,
+          reviewerId,
+          revieweeId,
+          rating: parsed.data.rating,
+          isOnTime: parsed.data.isOnTime,
+          comment: parsed.data.comment,
+          publishedAt: null,
+        })
+        .returning({ id: reviews.id });
+
+      const counterpartyReviews = await tx
+        .select({ id: reviews.id })
+        .from(reviews)
+        .where(
+          and(
+            eq(reviews.appointmentId, appt.id),
+            eq(reviews.reviewerId, revieweeId)
+          )
+        )
+        .limit(1);
+
+      let published = false;
+      if (counterpartyReviews.length > 0) {
+        const newlyPublished = await tx
+          .update(reviews)
+          .set({ publishedAt: sql`NOW()` })
+          .where(
+            and(
+              eq(reviews.appointmentId, appt.id),
+              isNull(reviews.publishedAt)
+            )
+          )
+          .returning({
+            reviewerId: reviews.reviewerId,
+            revieweeId: reviews.revieweeId,
+            rating: reviews.rating,
+            isOnTime: reviews.isOnTime,
+          });
+
+        await applyTrustScoreForRevealedReviewsInTx(tx, {
+          appointmentId: appt.id,
+          revealedReviews: newlyPublished,
+          now,
+        });
+        published = true;
+      } else {
+        await enqueueOutboxEvent(tx, {
+          topic: OUTBOX_TOPICS.REVIEW_BLIND_WINDOW_PUBLISH,
+          aggregateId: appt.id,
+          idempotencyKey: `review-reveal:${appt.id}`,
+          nextRetryAt: new Date(now.getTime() + REVIEW_BLIND_WINDOW_MS),
+          payload: { appointmentId: appt.id },
+        });
+      }
+
+      return actionOk({ reviewId: inserted[0]!.id, published });
+    });
+  } catch (error) {
+    const pgErr = error as { code?: unknown; cause?: { code?: unknown } } | null;
+    const pgCode =
+      typeof pgErr?.code === 'string'
+        ? pgErr.code
+        : typeof pgErr?.cause?.code === 'string'
+          ? pgErr.cause.code
+          : '';
+    if (pgCode === '23505') {
+      return actionErr('CONFLICT', 'Bạn đã gửi đánh giá cho lịch hẹn này rồi.');
     }
+    throw error;
+  }
 
-    return { id: inserted[0]!.id, published };
-  });
-
-  return actionOk({ reviewId: created.id, published: created.published });
+  return txOutcome;
 }
 
 export async function getTrustPassportByUsername(
@@ -198,7 +242,19 @@ export async function getTrustPassportByUsername(
 
   const userRows = await database
     .select({
-      user: users,
+      user: {
+        id: users.id,
+        username: users.username,
+        fullName: users.fullName,
+        avatarUrl: users.avatarUrl,
+        isEduVerified: users.isEduVerified,
+        hanoiDistrict: users.hanoiDistrict,
+        trustScore: users.trustScore,
+        mannerTempCelsius: users.mannerTempCelsius,
+        completedPassesCount: users.completedPassesCount,
+        noShowFlags: users.noShowFlags,
+        createdAt: users.createdAt,
+      },
       landmarkName: hanoiLandmarks.shortName,
     })
     .from(users)
@@ -349,19 +405,15 @@ export async function hasUserReviewedAppointment(
   if (database === db) {
     await ensureDatabaseReady();
   }
-  try {
-    const existing = await database
-      .select({ id: reviews.id })
-      .from(reviews)
-      .where(
-        and(
-          eq(reviews.appointmentId, appointmentId),
-          eq(reviews.reviewerId, reviewerId)
-        )
+  const existing = await database
+    .select({ id: reviews.id })
+    .from(reviews)
+    .where(
+      and(
+        eq(reviews.appointmentId, appointmentId),
+        eq(reviews.reviewerId, reviewerId)
       )
-      .limit(1);
-    return existing.length > 0;
-  } catch {
-    return false;
-  }
+    )
+    .limit(1);
+  return existing.length > 0;
 }

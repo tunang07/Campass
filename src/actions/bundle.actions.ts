@@ -10,7 +10,6 @@ import {
 } from '@/lib/security/action-gateway';
 import {
   evaluateBehavioralDailyAiQuota,
-  SNAP_TO_BUNDLE_DAILY_RATE_LIMIT,
   snapRoomPhotoToBundleItemsForUser,
   snapToBundleInputSchema,
   type SnapBundleItem,
@@ -208,13 +207,8 @@ export async function toggleMyBundleStatusAction(
 
 const analyzeRoomPhotoForBundleGateway = createAuthenticatedAction(
   {
+    // MED-07: Gateway giữ tầng IP/burst; business quota hành vi (2 hoặc 5 lượt/ngày) chạy 1 lần duy nhất bên dưới
     actionName: 'ai.snap_to_bundle',
-    rateLimit: {
-      limit: SNAP_TO_BUNDLE_DAILY_RATE_LIMIT,
-      windowSeconds: 86_400,
-      message:
-        'Bạn đã dùng hết 15 lượt quét ảnh góc phòng bằng AI trong ngày hôm nay. Bạn vẫn có thể thêm nhanh thủ công nhé!',
-    },
     ipRateLimit: { limit: 150, windowSeconds: 86_400 },
   },
   snapToBundleInputSchema,

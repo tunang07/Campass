@@ -103,14 +103,16 @@ describe('Task 3 — Book Swap Autocomplete/Cold-Start & Room-Clearing Bundles U
     expect(noDeal.hasAllInDeal).toBe(false);
     expect(noDeal.allInPriceVnd).toBeNull();
 
-    // 5. Đủ 6 chip khu vực chuẩn & lọc chính xác
+    // 5. Đủ 8 chip khu vực chuẩn đồng bộ SSOT Campus Clusters & lọc chính xác
     expect(BUNDLE_AREA_FILTER_OPTIONS.map((o) => o.label)).toEqual([
       'Tất cả',
       'Bách - Kinh - Xây',
       'Cầu Giấy',
       'FPT Hòa Lạc',
-      'Chùa Láng',
+      'Chùa Láng – Đống Đa',
+      'Thanh Xuân',
       'Hà Đông',
+      'Gia Lâm',
     ]);
 
     const mockBundles = [
@@ -121,8 +123,8 @@ describe('Task 3 — Book Swap Autocomplete/Cold-Start & Room-Clearing Bundles U
     expect(filterBundlesByArea(mockBundles, 'all')).toHaveLength(3);
     expect(filterBundlesByArea(mockBundles, 'bach-kinh-xay')).toHaveLength(1);
     expect(filterBundlesByArea(mockBundles, 'cau-giay')).toHaveLength(1);
-    expect(filterBundlesByArea(mockBundles, 'fpt-hoa-lac')).toHaveLength(1);
-    expect(filterBundlesByArea(mockBundles, 'chua-lang')).toHaveLength(0);
+    expect(filterBundlesByArea(mockBundles, 'hoa-lac')).toHaveLength(1);
+    expect(filterBundlesByArea(mockBundles, 'dong-da')).toHaveLength(0);
     expect(filterBundlesByArea(mockBundles, 'ha-dong')).toHaveLength(0);
   });
 

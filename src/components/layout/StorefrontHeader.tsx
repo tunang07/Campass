@@ -54,7 +54,7 @@ function StaticLocationAndSearchFallback(): React.JSX.Element {
             readOnly
             placeholder={HEADER_SEARCH_PLACEHOLDER}
             aria-label="Tìm kiếm tin đăng trên CamPass"
-            className="h-10 w-full rounded-lg border border-[#E7E5E0] bg-white pl-9 pr-8 text-sm text-[#1C1917] shadow-[0_1px_2px_rgba(28,25,23,0.04)] placeholder:text-[#78716C]"
+            className="h-11 sm:h-10 w-full rounded-lg border border-[#E7E5E0] bg-white pl-9 pr-8 text-base sm:text-sm text-[#1C1917] shadow-[0_1px_2px_rgba(28,25,23,0.04)] placeholder:text-[#78716C]"
           />
         </div>
       </div>
@@ -148,12 +148,13 @@ export function StorefrontHeader({
     <div className="mx-auto flex h-full max-w-7xl items-center gap-2.5 px-3.5 sm:gap-3.5 sm:px-6">
       <Link
         href="/"
+        aria-label="Trang chủ CamPass Hà Nội"
         className="flex shrink-0 items-center gap-2 focus-visible:outline-none"
       >
-        <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#065F46] text-sm font-bold text-white shadow-[0_1px_2px_rgba(28,25,23,0.06)]">
+        <span className="flex h-9 w-9 sm:h-8 sm:w-8 items-center justify-center rounded-lg bg-[#065F46] text-sm font-bold text-white shadow-[0_1px_2px_rgba(28,25,23,0.06)]">
           C
         </span>
-        <span className="text-[16px] font-bold tracking-tight text-[#1C1917]">
+        <span className="hidden text-[16px] font-bold tracking-tight text-[#1C1917] sm:inline">
           CamPass
         </span>
       </Link>
@@ -176,7 +177,7 @@ export function StorefrontHeader({
 
         <Link
           href="/sell"
-          className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[#065F46] px-3.5 text-xs font-semibold text-white shadow-[0_1px_2px_rgba(28,25,23,0.06)] transition-colors hover:bg-[#047857]"
+          className="hidden h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[#065F46] px-3.5 text-xs font-semibold text-white shadow-[0_1px_2px_rgba(28,25,23,0.06)] transition-colors hover:bg-[#047857] lg:inline-flex"
         >
           <Plus className="h-4 w-4" strokeWidth={2} />
           <span>Đăng tin</span>

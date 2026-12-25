@@ -16,7 +16,11 @@ import {
 } from '@/lib/security/action-gateway';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import {
+  changeNativePasswordInDatabase,
+  changeNativePasswordSchema,
   completeOnboardingForIdentity,
+  confirmNativePasswordResetInDatabase,
+  confirmNativePasswordResetSchema,
   eraseAccountPiiInDatabase,
   exportUserPersonalDataJsonForUser,
   LastActiveAdminDeletionError,
@@ -24,6 +28,8 @@ import {
   onboardingSchema,
   registerNativeAccountInDatabase,
   requestEduVerificationOtpForUser,
+  requestPasswordResetForEmail,
+  requestPasswordResetSchema,
   revokeAllUserSessionsInDatabase,
   signInLocalDemoAccount,
   signInLocalDemoSchema,
@@ -32,9 +38,12 @@ import {
   updateProfileSchema,
   updateUserProfileForUser,
   verifyEduVerificationOtpForUser,
+  type ChangeNativePasswordInput,
+  type ConfirmNativePasswordResetInput,
   type NativeAuthCredentialsInput,
   type OnboardingInput,
   type PdplPersonalDataExportDto,
+  type RequestPasswordResetInput,
   type SignInLocalDemoInput,
   type UpdateProfileInput,
 } from '@/modules/identity';
@@ -47,10 +56,13 @@ import {
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
 export type {
+  ChangeNativePasswordInput,
+  ConfirmNativePasswordResetInput,
   NativeAuthCredentialsInput,
   OnboardingInput,
   PayoutBankSummaryDto,
   PdplPersonalDataExportDto,
+  RequestPasswordResetInput,
   SignInLocalDemoInput,
   UpdateMyPayoutBankInput,
   UpdateProfileInput,
@@ -203,7 +215,7 @@ export async function requestEduVerificationOtpAction(
 ): Promise<
   ActionResult<{
     sentTo: string;
-    mode: 'console' | 'brevo_live' | 'resend_live' | 'oci_smtp_live';
+    mode: 'console' | 'brevo_live' | 'resend_live';
     devPreviewOtp?: string;
   }>
 > {
@@ -246,13 +258,8 @@ export async function verifyEduVerificationOtpAction(
 ): Promise<ActionResult<{ eduEmail: string }>> {
   return executeAuthenticatedAction(
     {
+      // MED-07: Gateway giữ tầng IP/burst; Service `verifyEduVerificationOtpForUser` giữ tầng business rate-limit + khóa 5 lần sai
       actionName: 'auth.verify_edu_otp',
-      rateLimit: {
-        limit: 15,
-        windowSeconds: 900,
-        message:
-          'Bạn đã thử xác thực OTP quá nhiều lần. Vui lòng chờ 15 phút rồi thử lại.',
-      },
       ipRateLimit: { limit: 120, windowSeconds: 900 },
     },
     verifyEduOtpSchema,
@@ -367,6 +374,68 @@ export async function signInNativeAccountAction(
       }
       return actionOk({ redirectTo: res.data.redirectTo });
     }
+  );
+}
+
+export async function requestPasswordResetAction(
+  rawInput: RequestPasswordResetInput
+): Promise<ActionResult<{ message: string }>> {
+  return executePublicRateLimitedAction(
+    {
+      actionName: 'auth.request_password_reset',
+      ipRateLimit: {
+        limit: 10,
+        windowSeconds: 900,
+        message:
+          'Mạng khu vực vừa gửi quá nhiều yêu cầu khôi phục mật khẩu. Vui lòng thử lại sau ít phút.',
+      },
+      requireTurnstile: true,
+      extractTurnstileToken: (parsed) => parsed.turnstileToken,
+    },
+    requestPasswordResetSchema,
+    rawInput,
+    async ({ input }) => requestPasswordResetForEmail(input, db)
+  );
+}
+
+export async function confirmNativePasswordResetAction(
+  rawInput: ConfirmNativePasswordResetInput
+): Promise<ActionResult<{ reset: true; nextSessionVersion: number }>> {
+  return executePublicRateLimitedAction(
+    {
+      actionName: 'auth.confirm_password_reset',
+      ipRateLimit: {
+        limit: 15,
+        windowSeconds: 900,
+        message:
+          'Mạng khu vực vừa thử đặt lại mật khẩu quá nhiều lần. Vui lòng thử lại sau ít phút.',
+      },
+      requireTurnstile: true,
+      extractTurnstileToken: (parsed) => parsed.turnstileToken,
+    },
+    confirmNativePasswordResetSchema,
+    rawInput,
+    async ({ input }) => confirmNativePasswordResetInDatabase(input, db)
+  );
+}
+
+export async function changeNativePasswordAction(
+  rawInput: ChangeNativePasswordInput
+): Promise<ActionResult<{ changed: true; nextSessionVersion: number }>> {
+  return executeAuthenticatedAction(
+    {
+      actionName: 'auth.change_native_password',
+      rateLimit: {
+        limit: 5,
+        windowSeconds: 900,
+        message:
+          'Bạn đã thử đổi mật khẩu quá nhiều lần. Vui lòng chờ 15 phút rồi thử lại.',
+      },
+      ipRateLimit: { limit: 30, windowSeconds: 900 },
+    },
+    changeNativePasswordSchema,
+    rawInput,
+    async ({ user, input }) => changeNativePasswordInDatabase(user.id, input, db)
   );
 }
 

@@ -415,25 +415,44 @@ describe('Prompt 01 Regression — 2-Tier Atomic Rate-Limit, ActionGateway Harde
       expect(resolved.ip).toBe('unknown');
     }
 
-    // 4. Chuẩn hóa đúng IPv4 kèm port hợp lệ và IPv6 kèm zone index / port khi đi kèm cf-ray
-    const validIpv4WithPort = resolveClientIp(
-      new Headers({
-        'cf-connecting-ip': '  203.0.113.77:8443 ',
-        'cf-ray': '8f9a1b2c3d4e5f60-HAN',
-      })
-    );
-    expect(validIpv4WithPort.ip).toBe('203.0.113.77');
-    expect(isIP(validIpv4WithPort.ip)).toBe(4);
-    expect(validIpv4WithPort.source).toBe('cf-connecting-ip');
+    // 4. Chuẩn hóa đúng IPv4 kèm port hợp lệ và IPv6 kèm zone index / port khi đi kèm cf-ray + origin secret hợp lệ
+    const prevCfSecret = process.env.CLOUDFLARE_ORIGIN_SECRET;
+    try {
+      // Thiếu secret header -> từ chối tin cf-connecting-ip (chống IP spoofing)
+      const missingSecretRes = resolveClientIp(
+        new Headers({
+          'cf-connecting-ip': '203.0.113.77',
+          'cf-ray': '8f9a1b2c3d4e5f60-HAN',
+        })
+      );
+      expect(missingSecretRes.ip).toBe('unknown');
 
-    const validIpv6WithZoneAndPort = resolveClientIp(
-      new Headers({
-        'cf-connecting-ip': '[FE80::1%eth0]:443',
-        'cf-ray': '8f9a1b2c3d4e5f60-HAN',
-      })
-    );
-    expect(validIpv6WithZoneAndPort.ip).toBe('fe80::1');
-    expect(isIP(validIpv6WithZoneAndPort.ip)).toBe(6);
+      process.env.CLOUDFLARE_ORIGIN_SECRET = 'cf-origin-shared-secret-test-v1';
+
+      const validIpv4WithPort = resolveClientIp(
+        new Headers({
+          'cf-connecting-ip': '  203.0.113.77:8443 ',
+          'cf-ray': '8f9a1b2c3d4e5f60-HAN',
+          'x-campass-cf-origin-secret': 'cf-origin-shared-secret-test-v1',
+        })
+      );
+      expect(validIpv4WithPort.ip).toBe('203.0.113.77');
+      expect(isIP(validIpv4WithPort.ip)).toBe(4);
+      expect(validIpv4WithPort.source).toBe('cf-connecting-ip');
+
+      const validIpv6WithZoneAndPort = resolveClientIp(
+        new Headers({
+          'cf-connecting-ip': '[FE80::1%eth0]:443',
+          'cf-ray': '8f9a1b2c3d4e5f60-HAN',
+          'x-campass-cf-origin-secret': 'cf-origin-shared-secret-test-v1',
+        })
+      );
+      expect(validIpv6WithZoneAndPort.ip).toBe('fe80::1');
+      expect(isIP(validIpv6WithZoneAndPort.ip)).toBe(6);
+    } finally {
+      if (prevCfSecret === undefined) delete process.env.CLOUDFLARE_ORIGIN_SECRET;
+      else process.env.CLOUDFLARE_ORIGIN_SECRET = prevCfSecret;
+    }
   });
 
   it('Test D: atomically marks ATTACHED media_assets PENDING_DELETE, enqueues MEDIA_STORAGE_PURGE outbox event, and records immutable audit log on REMOVE_VIOLATION', async () => {
@@ -590,7 +609,7 @@ describe('Prompt 01 Regression — 2-Tier Atomic Rate-Limit, ActionGateway Harde
       const deletedKeysOnOci: string[] = [];
       const mockOciAdapter: MediaStorageAdapter = {
         uploadWebp: async () => ({
-          provider: 'oci_s3',
+          provider: 'cf_r2',
           storageKey,
           url: publicUrl,
         }),
@@ -598,7 +617,7 @@ describe('Prompt 01 Regression — 2-Tier Atomic Rate-Limit, ActionGateway Harde
           deletedKeysOnOci.push(...keys);
           return {
             deletedCount: keys.length,
-            mode: 'oci_s3_live',
+            mode: 'cf_r2_live',
           };
         },
       };

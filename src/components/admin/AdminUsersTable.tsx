@@ -9,6 +9,7 @@ import {
   adminWarnUserAction,
 } from '@/actions/admin.actions';
 import { ReasonDialog } from '@/components/admin/ReasonDialog';
+import { ConfirmActionDialog } from '@/components/shared/ConfirmActionDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import type { AdminStaffRole, AdminUserRow } from '@/lib/dal/admin-types';
@@ -42,41 +43,49 @@ export function AdminUsersTable({
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [dialog, setDialog] = useState<UserDialog>(null);
+  const [roleDialog, setRoleDialog] = useState<{
+    row: AdminUserRow;
+    nextRole: 'USER' | 'MODERATOR';
+  } | null>(null);
   const [penaltyPoints, setPenaltyPoints] = useState(15);
 
   const handleConfirm = (reason: string) => {
     if (!dialog) return;
     const { kind, row } = dialog;
     startTransition(async () => {
-      if (kind === 'WARN') {
-        const res = await adminWarnUserAction({
-          targetUserId: row.id,
-          penaltyPoints,
-          reason,
-        });
-        if (!res.ok) {
-          toast.error(res.message);
-          return;
+      try {
+        if (kind === 'WARN') {
+          const res = await adminWarnUserAction({
+            targetUserId: row.id,
+            penaltyPoints,
+            reason,
+          });
+          if (!res.ok) {
+            toast.error(res.message);
+            return;
+          }
+          toast.success(
+            `Đã cảnh cáo @${row.username}: ${res.data.previousTrustScore} → ${res.data.newTrustScore}`
+          );
+        } else {
+          const res = await adminSetUserBanStatusAction({
+            targetUserId: row.id,
+            isBanned: kind === 'BAN',
+            reason,
+          });
+          if (!res.ok) {
+            toast.error(res.message);
+            return;
+          }
+          toast.success(
+            kind === 'BAN' ? 'Đã khóa tài khoản.' : 'Đã mở khóa tài khoản.'
+          );
         }
-        toast.success(
-          `Đã cảnh cáo @${row.username}: ${res.data.previousTrustScore} → ${res.data.newTrustScore}`
-        );
-      } else {
-        const res = await adminSetUserBanStatusAction({
-          targetUserId: row.id,
-          isBanned: kind === 'BAN',
-          reason,
-        });
-        if (!res.ok) {
-          toast.error(res.message);
-          return;
-        }
-        toast.success(
-          kind === 'BAN' ? 'Đã khóa tài khoản.' : 'Đã mở khóa tài khoản.'
-        );
+        setDialog(null);
+        router.refresh();
+      } catch {
+        toast.error('Mất kết nối máy chủ khi thực hiện thao tác quản trị.');
       }
-      setDialog(null);
-      router.refresh();
     });
   };
 
@@ -85,24 +94,28 @@ export function AdminUsersTable({
     nextRole: 'USER' | 'MODERATOR'
   ) => {
     if (nextRole === row.role) return;
-    if (
-      !window.confirm(
-        `Đổi vai trò của @${row.username} từ ${row.role} sang ${nextRole}?`
-      )
-    ) {
-      return;
-    }
+    setRoleDialog({ row, nextRole });
+  };
+
+  const handleConfirmRoleChange = () => {
+    if (!roleDialog) return;
+    const { row, nextRole } = roleDialog;
     startTransition(async () => {
-      const res = await adminChangeUserRoleAction({
-        targetUserId: row.id,
-        newRole: nextRole,
-      });
-      if (!res.ok) {
-        toast.error(res.message);
-        return;
+      try {
+        const res = await adminChangeUserRoleAction({
+          targetUserId: row.id,
+          newRole: nextRole,
+        });
+        if (!res.ok) {
+          toast.error(res.message);
+          return;
+        }
+        setRoleDialog(null);
+        toast.success(`Đã đổi vai trò @${row.username} → ${nextRole}`);
+        router.refresh();
+      } catch {
+        toast.error('Mất kết nối máy chủ khi cập nhật vai trò.');
       }
-      toast.success(`Đã đổi vai trò @${row.username} → ${nextRole}`);
-      router.refresh();
     });
   };
 
@@ -288,6 +301,28 @@ export function AdminUsersTable({
           </div>
         ) : null}
       </ReasonDialog>
+
+      <ConfirmActionDialog
+        open={roleDialog !== null}
+        onOpenChange={(open) => {
+          if (!open) setRoleDialog(null);
+        }}
+        title={
+          roleDialog
+            ? `Đổi vai trò @${roleDialog.row.username}?`
+            : 'Đổi vai trò tài khoản'
+        }
+        description={
+          roleDialog
+            ? `Tài khoản @${roleDialog.row.username} sẽ chuyển từ ${roleDialog.row.role} sang ${roleDialog.nextRole}. Thay đổi áp dụng ngay lập tức trên hệ thống.`
+            : ''
+        }
+        confirmLabel="Xác nhận đổi vai trò"
+        cancelLabel="Hủy"
+        variant="primary"
+        pending={isPending}
+        onConfirm={handleConfirmRoleChange}
+      />
     </>
   );
 }

@@ -1,5 +1,4 @@
 import Link from 'next/link';
-import { redirect } from 'next/navigation';
 import {
   ArrowRight,
   BadgeCheck,
@@ -14,8 +13,8 @@ import {
   Settings,
   User,
 } from 'lucide-react';
-import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
 import { getDashboardHubCountsForUser } from '@/lib/dal/dashboard';
+import { requireAccountPageUser } from '@/lib/dal/page-guard';
 import { HANOI_DISTRICT_LABELS } from '@/lib/constants/locations';
 import { formatUsernameHandle, getInitials } from '@/lib/utils';
 import { getNotificationStatusForUser } from '@/modules/notifications';
@@ -25,15 +24,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 
 export default async function DashboardHubPage(): Promise<React.JSX.Element> {
-  let profile: Awaited<ReturnType<typeof requireUser>>;
-  try {
-    profile = await requireUser();
-  } catch (error) {
-    if (isDalAuthorizationError(error) && error.code === 'ONBOARDING_REQUIRED') {
-      redirect('/onboarding');
-    }
-    redirect('/login?next=/dashboard');
-  }
+  const profile = await requireAccountPageUser('/dashboard');
 
   const [counts, notificationStatus] = await Promise.all([
     getDashboardHubCountsForUser(profile.id),
@@ -103,12 +94,11 @@ export default async function DashboardHubPage(): Promise<React.JSX.Element> {
             <div className="flex items-center gap-2.5">
               <GraduationCap className="h-4 w-4 shrink-0 text-[#047857]" />
               <span>
-                <strong>Xác thực email sinh viên .edu.vn (tự nguyện):</strong> Tăng độ tin cậy khi
-                hẹn gặp, không yêu cầu CCCD hay thẻ sinh viên.
+                Xác thực email sinh viên <strong>.edu.vn</strong> để nhận huy hiệu uy tín trên hồ sơ.
               </span>
             </div>
             <Button asChild size="sm" variant="outline">
-              <Link href="/dashboard/verification">Xác thực .edu.vn →</Link>
+              <Link href="/dashboard/verification">Xác thực ngay →</Link>
             </Button>
           </div>
         ) : null}

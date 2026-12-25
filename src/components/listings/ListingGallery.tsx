@@ -2,12 +2,14 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import useEmblaCarousel from 'embla-carousel-react';
-import { ChevronLeft, ChevronRight, Expand, ImageOff } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Expand, ImageOff, X } from 'lucide-react';
 import type { ListingImageItem } from '@/db/schema';
+import { SafeImage } from '@/components/shared/SafeImage';
 import { getOptimizedImageKitUrl } from '@/lib/imagekit-url';
 import { cn } from '@/lib/utils';
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogTitle,
@@ -93,9 +95,10 @@ export function ListingGallery({
                     isBookCategory && 'p-4'
                   )}
                 >
-                  <img
+                  <SafeImage
                     src={getOptimizedImageKitUrl(img.url, 'detail1080')}
                     alt={`${title} - ảnh ${idx + 1}`}
+                    fallbackText="Ảnh không tải được"
                     loading={idx === 0 ? 'eager' : 'lazy'}
                     fetchPriority={idx === 0 ? 'high' : 'auto'}
                     decoding={idx === 0 ? 'sync' : 'async'}
@@ -162,9 +165,10 @@ export function ListingGallery({
                   : 'border-zinc-200 opacity-70 hover:opacity-100'
               )}
             >
-              <img
+              <SafeImage
                 src={getOptimizedImageKitUrl(img.url, 'thumb')}
                 alt={`${title} thu nhỏ ${idx + 1}`}
+                fallbackText=""
                 loading="lazy"
                 className={cn(
                   'h-full w-full',
@@ -177,15 +181,25 @@ export function ListingGallery({
       ) : null}
 
       <Dialog open={lightboxOpen} onOpenChange={setLightboxOpen}>
-        <DialogContent className="max-w-4xl border-zinc-800 bg-zinc-950 p-3 text-white sm:p-4">
+        <DialogContent
+          hideCloseButton
+          className="max-w-4xl border-[#292524] bg-[#1C1917] p-3 text-white sm:p-4"
+        >
           <DialogTitle className="sr-only">Xem ảnh phóng to: {title}</DialogTitle>
           <DialogDescription className="sr-only">
             Ảnh {selectedIndex + 1} trên {images.length}
           </DialogDescription>
-          <div className="relative flex flex-col items-center justify-center gap-3">
-            <img
+          <DialogClose
+            aria-label="Đóng ảnh phóng to"
+            className="absolute right-3 top-3 z-10 inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+          >
+            <X className="h-5 w-5" />
+          </DialogClose>
+          <div className="relative flex flex-col items-center justify-center gap-3 pt-2">
+            <SafeImage
               src={getOptimizedImageKitUrl(activeImage.url, 'detail')}
               alt={title}
+              fallbackText="Không tải được ảnh gốc"
               className="max-h-[78dvh] w-auto rounded-lg object-contain"
             />
             {images.length > 1 ? (

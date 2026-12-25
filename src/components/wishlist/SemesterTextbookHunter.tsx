@@ -52,8 +52,7 @@ export function SemesterTextbookHunter(): React.JSX.Element {
       >
         <div className="space-y-1.5">
           <Label htmlFor="hunt-input" className="text-xs">
-            Danh sách mã học phần / tên giáo trình kỳ tới (mỗi dòng hoặc cách nhau bằng dấu phẩy,
-            tối đa 20)
+            Nhập mã học phần hoặc tên giáo trình (mỗi dòng 1 môn)
           </Label>
           <textarea
             id="hunt-input"

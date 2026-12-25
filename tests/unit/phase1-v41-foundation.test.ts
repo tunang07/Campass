@@ -31,62 +31,97 @@ describe('Phase 1 v4.1 Foundation — Domain, Env, Cloudflare IP, CSP, Brevo Ret
     resetEnvCacheForTesting();
   });
 
-  it('validates the 15-variable v4.1 env contract including Cloudflare domain & Brevo live guard', () => {
-    const parsed = parseEnvFromSource({
+  it('validates strict production env fail-fast contract (blocks console email, placeholder media keys, missing secrets & Turnstile)', () => {
+    const validProdEnv = {
       NODE_ENV: 'production',
-      NEXT_PUBLIC_APP_URL: 'https://campass.doantunanghy.dpdns.org',
-      NEXT_PUBLIC_SUPPORT_EMAIL: 'support@doantunanghy.dpdns.org',
+      NEXT_PUBLIC_APP_URL: 'https://campass.vn',
+      NEXT_PUBLIC_SUPPORT_EMAIL: 'support@campass.vn',
       ENCRYPTION_KEY_V1_HEX:
         '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      HMAC_SECRET_HEX:
+        'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
       DATABASE_URL:
         'postgresql://postgres.ref:pw@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres',
       DIRECT_URL:
         'postgresql://postgres.ref:pw@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres',
       NEXT_PUBLIC_SUPABASE_URL: 'https://ref.supabase.co',
       NEXT_PUBLIC_SUPABASE_ANON_KEY: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.valid-key',
-      NEXT_PUBLIC_IMAGEKIT_PUBLIC_KEY: 'public_live_123',
       NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT: 'https://ik.imagekit.io/campass',
       IMAGEKIT_PRIVATE_KEY: 'private_live_123',
       EMAIL_MODE: 'brevo_live',
       BREVO_API_KEY: 'xkeysib-test-live-key',
-      BREVO_SENDER_EMAIL: 'noreply@doantunanghy.dpdns.org',
-      BREVO_SENDER_NAME: 'CamPass Cong Dong Sinh Vien Ha Noi',
+      BREVO_SENDER_EMAIL: 'noreply@campass.vn',
+      BREVO_SENDER_NAME: 'CamPass Ha Noi',
+      NEXT_PUBLIC_TURNSTILE_SITE_KEY: '0x4AAAAAA_valid_site_key',
+      TURNSTILE_SECRET_KEY: '0x4AAAAAA_valid_secret_key',
+      CRON_SECRET: 'cron-prod-secret-at-least-16-chars',
+      HEALTHCHECK_SECRET: 'health-prod-secret-at-least-16-chars',
       NEXT_PUBLIC_SENTRY_DSN: 'https://public@o123.ingest.sentry.io/456',
+    };
+
+    const parsed = parseEnvFromSource(validProdEnv, {
+      enforceRuntimeGuards: true,
     });
 
     expect(parsed.NEXT_PUBLIC_APP_URL).toBe(DOMAIN_TOPOLOGY.productionUrl);
     expect(parsed.NEXT_PUBLIC_SUPPORT_EMAIL).toBe(DOMAIN_TOPOLOGY.supportEmail);
     expect(parsed.BREVO_SENDER_EMAIL).toBe(DOMAIN_TOPOLOGY.transactionalSenderEmail);
-    expect(parsed.HMAC_SECRET_HEX).toBe('');
+    expect(parsed.HMAC_SECRET_HEX).toHaveLength(64);
 
     // Reject brevo_live without BREVO_API_KEY
     expect(() =>
-      parseEnvFromSource({
-        NODE_ENV: 'production',
-        NEXT_PUBLIC_APP_URL: 'https://campass.doantunanghy.dpdns.org',
-        ENCRYPTION_KEY_V1_HEX:
-          '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-        DATABASE_URL: 'postgresql://postgres:pw@localhost:5432/postgres',
-        NEXT_PUBLIC_SUPABASE_URL: 'https://ref.supabase.co',
-        NEXT_PUBLIC_SUPABASE_ANON_KEY: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.valid-key',
-        EMAIL_MODE: 'brevo_live',
-        BREVO_API_KEY: '',
+      parseEnvFromSource({ ...validProdEnv, BREVO_API_KEY: '' }, {
+        enforceRuntimeGuards: true,
       })
     ).toThrow(/BREVO_API_KEY/);
 
-    expect(isTrustedCamPassOrigin('https://campass.doantunanghy.dpdns.org')).toBe(true);
-    expect(isTrustedCamPassOrigin('https://staging.campass.doantunanghy.dpdns.org')).toBe(true);
+    // Reject EMAIL_MODE=console in production runtime (prevents plaintext OTP stdout leak)
+    expect(() =>
+      parseEnvFromSource({ ...validProdEnv, EMAIL_MODE: 'console' }, {
+        enforceRuntimeGuards: true,
+      })
+    ).toThrow(/EMAIL_MODE/);
+
+    // Reject omitted EMAIL_MODE in production runtime
+    expect(() =>
+      parseEnvFromSource({ ...validProdEnv, EMAIL_MODE: undefined }, {
+        enforceRuntimeGuards: true,
+      })
+    ).toThrow(/EMAIL_MODE/);
+
+    // Reject placeholder IMAGEKIT_PRIVATE_KEY in production (prevents Base64-in-DB stub mode)
+    expect(() =>
+      parseEnvFromSource(
+        { ...validProdEnv, IMAGEKIT_PRIVATE_KEY: 'private_local_dev_key' },
+        { enforceRuntimeGuards: true }
+      )
+    ).toThrow(/IMAGEKIT_PRIVATE_KEY/);
+
+    // Reject missing CRON_SECRET / HEALTHCHECK_SECRET / HMAC_SECRET_HEX in production
+    expect(() =>
+      parseEnvFromSource(
+        { ...validProdEnv, CRON_SECRET: '', HMAC_SECRET_HEX: '' },
+        { enforceRuntimeGuards: true }
+      )
+    ).toThrow(/CRON_SECRET.*HMAC_SECRET_HEX/);
+
+    expect(isTrustedCamPassOrigin('https://campass.vn')).toBe(true);
+    expect(isTrustedCamPassOrigin('https://staging.campass.vn')).toBe(true);
     expect(isTrustedCamPassOrigin('https://evil.example.com')).toBe(false);
   });
 
-  it('enforces all mandatory v4.1 CSP origins and strict image domains', () => {
-    const prodCsp = buildContentSecurityPolicy({ isProduction: true });
+  it('enforces all mandatory CSP origins including R2 media CDN and strict image domains', () => {
+    const prodCsp = buildContentSecurityPolicy({
+      isProduction: true,
+      r2MediaCdnUrl: 'https://media.campass.vn',
+    });
     expect(prodCsp).toContain('wss://*.supabase.co');
     expect(prodCsp).toContain('https://ik.imagekit.io');
     expect(prodCsp).toContain('https://upload.imagekit.io');
     expect(prodCsp).toContain('https://*.sentry.io');
     expect(prodCsp).toContain('https://*.ingest.sentry.io');
-    expect(prodCsp).toContain('https://*.doantunanghy.dpdns.org');
+    expect(prodCsp).toContain(`https://*.${DOMAIN_TOPOLOGY.rootDomain}`);
+    expect(prodCsp).toContain('https://media.campass.vn');
     expect(prodCsp).toContain("frame-ancestors 'none'");
     expect(prodCsp).toContain('upgrade-insecure-requests');
     expect(prodCsp).not.toContain("'unsafe-eval'");
@@ -99,7 +134,7 @@ describe('Phase 1 v4.1 Foundation — Domain, Env, Cloudflare IP, CSP, Brevo Ret
     expect(headers.find((h) => h.key === 'X-Content-Type-Options')?.value).toBe('nosniff');
     expect(STRICT_IMAGE_REMOTE_PATTERNS.map((p) => p.hostname)).toContain('ik.imagekit.io');
     expect(STRICT_IMAGE_REMOTE_PATTERNS.map((p) => p.hostname)).toContain(
-      '**.doantunanghy.dpdns.org'
+      `**.${DOMAIN_TOPOLOGY.rootDomain}`
     );
   });
 
@@ -161,7 +196,7 @@ describe('Phase 1 v4.1 Foundation — Domain, Env, Cloudflare IP, CSP, Brevo Ret
     try {
       process.env.EMAIL_MODE = 'brevo_live';
       process.env.BREVO_API_KEY = 'xkeysib-unit-test-key';
-      process.env.BREVO_SENDER_EMAIL = 'noreply@doantunanghy.dpdns.org';
+      process.env.BREVO_SENDER_EMAIL = 'noreply@campass.vn';
       resetEnvCacheForTesting();
 
       const backoffCalls: number[] = [];

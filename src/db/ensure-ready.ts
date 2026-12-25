@@ -61,8 +61,18 @@ async function bootstrapPgliteOnce(): Promise<void> {
     }
   }
 
+  const skipAutoSeed =
+    process.env.NEXT_PHASE === 'phase-production-build' ||
+    process.env.NODE_ENV === 'production';
+
   if (result.applied.length > 0) {
-    await seedDatabase();
+    if (!skipAutoSeed) {
+      await seedDatabase();
+    }
+    return;
+  }
+
+  if (skipAutoSeed) {
     return;
   }
 

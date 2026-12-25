@@ -1,12 +1,12 @@
 import 'server-only';
 
-import { getEnv } from '@/lib/env';
+import { getEnv, isLocalDemoAuthEnabled } from '@/lib/env';
 import {
-  buildOciPublicMediaUrl,
-  deleteObjectFromOciS3,
-  putObjectToOciS3,
-  type OciS3Config,
-} from '@/lib/oci/s3-sigv4';
+  buildS3PublicMediaUrl,
+  deleteObjectFromS3,
+  putObjectToS3,
+  type S3StorageConfig,
+} from '@/lib/storage/s3-sigv4';
 import {
   getPairedCardVariantStorageKey,
   toDualVariantFullStorageKey,
@@ -21,14 +21,14 @@ export interface MediaStorageUploadInput {
 }
 
 export interface MediaStorageUploadResult {
-  provider: 'imagekit' | 'imagekit_stub' | 'oci_s3' | 'cf_r2';
+  provider: 'imagekit' | 'imagekit_stub' | 'cf_r2';
   url: string;
   storageKey: string;
 }
 
 export interface MediaStorageDeleteResult {
   deletedCount: number;
-  mode: 'local_stub' | 'imagekit_live' | 'oci_s3_live' | 'cf_r2_live' | 'dual_s3_live';
+  mode: 'local_stub' | 'imagekit_live' | 'cf_r2_live';
 }
 
 export interface MediaStorageAdapter {
@@ -36,8 +36,19 @@ export interface MediaStorageAdapter {
   deleteByStorageKeys(storageKeys: string[]): Promise<MediaStorageDeleteResult>;
 }
 
+const MAX_TEST_AUDIT_ENTRIES = 500;
 const deletedStorageKeyAuditLog: string[] = [];
 const deletedImageKitFileAuditLog: string[] = [];
+
+function recordTestAuditKeys(target: string[], keys: string[]): void {
+  if (process.env.NODE_ENV !== 'test') {
+    return;
+  }
+  target.push(...keys);
+  if (target.length > MAX_TEST_AUDIT_ENTRIES) {
+    target.splice(0, target.length - MAX_TEST_AUDIT_ENTRIES);
+  }
+}
 
 export function getDeletedMediaStorageKeysForTesting(): readonly string[] {
   return deletedStorageKeyAuditLog;
@@ -71,7 +82,7 @@ export async function deleteImageKitFiles(fileIds: string[]): Promise<{
   }
 
   const env = getEnv();
-  deletedImageKitFileAuditLog.push(...uniqueIds);
+  recordTestAuditKeys(deletedImageKitFileAuditLog, uniqueIds);
 
   if (
     env.IMAGEKIT_PRIVATE_KEY === 'private_local_dev_key' ||
@@ -117,24 +128,10 @@ export function buildUserMediaStorageKey(
   return `users/${ownerId}/${assetId}${suffix}`;
 }
 
-export function isOciObjectStorageEnabled(): boolean {
-  const env = getEnv();
-  return (
-    (env.MEDIA_STORAGE_PROVIDER === 'oci_s3' ||
-      env.MEDIA_STORAGE_PROVIDER === 'dual_s3') &&
-    env.OCI_S3_ENDPOINT.trim().length > 0 &&
-    env.OCI_S3_BUCKET.trim().length > 0 &&
-    env.OCI_S3_ACCESS_KEY_ID.trim().length > 0 &&
-    env.OCI_S3_SECRET_ACCESS_KEY.trim().length > 0 &&
-    env.NEXT_PUBLIC_OCI_MEDIA_CDN_URL.trim().length > 0
-  );
-}
-
 export function isCloudflareR2StorageEnabled(): boolean {
   const env = getEnv();
   return (
-    (env.MEDIA_STORAGE_PROVIDER === 'cf_r2' ||
-      env.MEDIA_STORAGE_PROVIDER === 'dual_s3') &&
+    env.MEDIA_STORAGE_PROVIDER === 'cf_r2' &&
     env.R2_S3_ENDPOINT.trim().length > 0 &&
     env.R2_S3_BUCKET.trim().length > 0 &&
     env.R2_S3_ACCESS_KEY_ID.trim().length > 0 &&
@@ -144,28 +141,20 @@ export function isCloudflareR2StorageEnabled(): boolean {
 }
 
 export function isLocalMediaStubMode(): boolean {
-  if (isOciObjectStorageEnabled() || isCloudflareR2StorageEnabled()) {
+  if (isCloudflareR2StorageEnabled()) {
     return false;
   }
   const env = getEnv();
+  if (env.NODE_ENV === 'production' && !isLocalDemoAuthEnabled(env)) {
+    return false;
+  }
   return (
     env.IMAGEKIT_PRIVATE_KEY === 'private_local_dev_key' ||
     env.IMAGEKIT_PRIVATE_KEY === 'private_example_key'
   );
 }
 
-function getOciMediaS3Config(): OciS3Config {
-  const env = getEnv();
-  return {
-    endpoint: env.OCI_S3_ENDPOINT,
-    region: env.OCI_S3_REGION,
-    bucket: env.OCI_S3_BUCKET,
-    accessKeyId: env.OCI_S3_ACCESS_KEY_ID,
-    secretAccessKey: env.OCI_S3_SECRET_ACCESS_KEY,
-  };
-}
-
-function getCloudflareR2S3Config(): OciS3Config {
+function getCloudflareR2S3Config(): S3StorageConfig {
   const env = getEnv();
   return {
     endpoint: env.R2_S3_ENDPOINT,
@@ -240,8 +229,8 @@ async function resolveImageKitFileIdsByStorageKeys(
   return Array.from(new Set(resolvedIds));
 }
 
-export function createOciObjectStorageAdapter(options?: {
-  config?: OciS3Config;
+export function createCloudflareR2StorageAdapter(options?: {
+  config?: S3StorageConfig;
   publicCdnUrl?: string;
   fetchImpl?: typeof fetch;
 }): MediaStorageAdapter {
@@ -250,9 +239,9 @@ export function createOciObjectStorageAdapter(options?: {
       input: MediaStorageUploadInput
     ): Promise<MediaStorageUploadResult> {
       const env = getEnv();
-      const config = options?.config ?? getOciMediaS3Config();
+      const config = options?.config ?? getCloudflareR2S3Config();
       const publicCdnUrl =
-        options?.publicCdnUrl ?? env.NEXT_PUBLIC_OCI_MEDIA_CDN_URL;
+        options?.publicCdnUrl ?? env.NEXT_PUBLIC_R2_MEDIA_CDN_URL;
 
       const hasCardVariant = Boolean(
         input.cardVariantBuffer && input.cardVariantBuffer.byteLength > 0
@@ -264,11 +253,9 @@ export function createOciObjectStorageAdapter(options?: {
         ? getPairedCardVariantStorageKey(effectiveFullKey)
         : null;
 
-      // Lưu ảnh WebP sạch EXIF với Cache-Control 1 năm (immutable) để Cloudflare CDN
-      // cache 99%+ lượt xem, bảo vệ quota 50.000 API requests/tháng của OCI Object Storage Free.
       if (hasCardVariant && pairedCardKey && input.cardVariantBuffer) {
         await Promise.all([
-          putObjectToOciS3({
+          putObjectToS3({
             config,
             objectKey: effectiveFullKey,
             body: input.buffer,
@@ -276,7 +263,7 @@ export function createOciObjectStorageAdapter(options?: {
             cacheControl: 'public, max-age=31536000, immutable',
             fetchImpl: options?.fetchImpl,
           }),
-          putObjectToOciS3({
+          putObjectToS3({
             config,
             objectKey: pairedCardKey,
             body: input.cardVariantBuffer,
@@ -286,7 +273,7 @@ export function createOciObjectStorageAdapter(options?: {
           }),
         ]);
       } else {
-        await putObjectToOciS3({
+        await putObjectToS3({
           config,
           objectKey: effectiveFullKey,
           body: input.buffer,
@@ -297,8 +284,8 @@ export function createOciObjectStorageAdapter(options?: {
       }
 
       return {
-        provider: 'oci_s3',
-        url: buildOciPublicMediaUrl(publicCdnUrl, effectiveFullKey),
+        provider: 'cf_r2',
+        url: buildS3PublicMediaUrl(publicCdnUrl, effectiveFullKey),
         storageKey: effectiveFullKey,
       };
     },
@@ -310,23 +297,22 @@ export function createOciObjectStorageAdapter(options?: {
         new Set(storageKeys.map((k) => k.trim()).filter((k) => k.length > 0))
       );
       if (uniqueKeys.length === 0) {
-        return { deletedCount: 0, mode: 'oci_s3_live' };
+        return { deletedCount: 0, mode: 'cf_r2_live' };
       }
 
-      const config = options?.config ?? getOciMediaS3Config();
+      const config = options?.config ?? getCloudflareR2S3Config();
       let deletedCount = 0;
 
       for (const key of uniqueKeys) {
         const pairedCardKey = getPairedCardVariantStorageKey(key);
         if (pairedCardKey) {
-          // Xóa đồng bộ cả ảnh gốc `-dv.webp` lẫn biến thể thẻ `-dv.card.webp` (404 được coi là đã xóa sạch)
           const [fullRes] = await Promise.all([
-            deleteObjectFromOciS3({
+            deleteObjectFromS3({
               config,
               objectKey: key,
               fetchImpl: options?.fetchImpl,
             }),
-            deleteObjectFromOciS3({
+            deleteObjectFromS3({
               config,
               objectKey: pairedCardKey,
               fetchImpl: options?.fetchImpl,
@@ -336,7 +322,7 @@ export function createOciObjectStorageAdapter(options?: {
             deletedCount += 1;
           }
         } else {
-          const res = await deleteObjectFromOciS3({
+          const res = await deleteObjectFromS3({
             config,
             objectKey: key,
             fetchImpl: options?.fetchImpl,
@@ -349,84 +335,7 @@ export function createOciObjectStorageAdapter(options?: {
 
       return {
         deletedCount,
-        mode: 'oci_s3_live',
-      };
-    },
-  };
-}
-
-export function createCloudflareR2StorageAdapter(options?: {
-  config?: OciS3Config;
-  publicCdnUrl?: string;
-  fetchImpl?: typeof fetch;
-}): MediaStorageAdapter {
-  const baseAdapter = createOciObjectStorageAdapter({
-    config: options?.config ?? getCloudflareR2S3Config(),
-    publicCdnUrl:
-      options?.publicCdnUrl ?? getEnv().NEXT_PUBLIC_R2_MEDIA_CDN_URL,
-    fetchImpl: options?.fetchImpl,
-  });
-  return {
-    async uploadWebp(input) {
-      const res = await baseAdapter.uploadWebp(input);
-      return { ...res, provider: 'cf_r2' };
-    },
-    async deleteByStorageKeys(storageKeys) {
-      const res = await baseAdapter.deleteByStorageKeys(storageKeys);
-      return { ...res, mode: 'cf_r2_live' };
-    },
-  };
-}
-
-/**
- * Dual-S3 Smart Storage Router (OCI Object Storage 20GB + Cloudflare R2 10GB / 1M PUTs Free, Q12):
- * - Mặc định ưu tiên đẩy PUT lên Cloudflare R2 (1.000.000 Class A PUTs/tháng miễn phí, bảo toàn tuyệt đối
- *   hạn mức 50.000 API requests/tháng của OCI Object Storage Always Free) hoặc chia tải theo khóa,
- *   và tự động Failover sang OCI S3 trong 0ms nếu R2 gặp sự cố tạm thời!
- * - Khi xóa (deleteByStorageKeys), dọn sạch đồng thời trên cả 2 bucket để 0% tệp mồ côi.
- */
-export function createDualS3SmartRouterAdapter(options?: {
-  ociConfig?: OciS3Config;
-  ociPublicCdnUrl?: string;
-  r2Config?: OciS3Config;
-  r2PublicCdnUrl?: string;
-  preferPrimary?: 'cf_r2' | 'oci_s3';
-  fetchImpl?: typeof fetch;
-}): MediaStorageAdapter {
-  const ociAdapter = createOciObjectStorageAdapter({
-    config: options?.ociConfig,
-    publicCdnUrl: options?.ociPublicCdnUrl,
-    fetchImpl: options?.fetchImpl,
-  });
-  const r2Adapter = createCloudflareR2StorageAdapter({
-    config: options?.r2Config,
-    publicCdnUrl: options?.r2PublicCdnUrl,
-    fetchImpl: options?.fetchImpl,
-  });
-  const primary =
-    (options?.preferPrimary ?? 'cf_r2') === 'cf_r2' ? r2Adapter : ociAdapter;
-  const secondary = primary === r2Adapter ? ociAdapter : r2Adapter;
-
-  return {
-    async uploadWebp(input) {
-      try {
-        return await primary.uploadWebp(input);
-      } catch {
-        return secondary.uploadWebp(input);
-      }
-    },
-    async deleteByStorageKeys(storageKeys) {
-      const [r1, r2] = await Promise.all([
-        ociAdapter.deleteByStorageKeys(storageKeys).catch(() => ({
-          deletedCount: 0,
-        })),
-        r2Adapter.deleteByStorageKeys(storageKeys).catch(() => ({
-          deletedCount: 0,
-        })),
-      ]);
-      return {
-        deletedCount: Math.max(r1.deletedCount, r2.deletedCount),
-        mode: 'dual_s3_live',
+        mode: 'cf_r2_live',
       };
     },
   };
@@ -437,21 +346,8 @@ export const defaultMediaStorageAdapter: MediaStorageAdapter = {
     input: MediaStorageUploadInput
   ): Promise<MediaStorageUploadResult> {
     const env = getEnv();
-    if (
-      env.MEDIA_STORAGE_PROVIDER === 'dual_s3' &&
-      isOciObjectStorageEnabled() &&
-      isCloudflareR2StorageEnabled()
-    ) {
-      return createDualS3SmartRouterAdapter().uploadWebp(input);
-    }
-    if (
-      env.MEDIA_STORAGE_PROVIDER === 'cf_r2' &&
-      isCloudflareR2StorageEnabled()
-    ) {
+    if (isCloudflareR2StorageEnabled()) {
       return createCloudflareR2StorageAdapter().uploadWebp(input);
-    }
-    if (isOciObjectStorageEnabled()) {
-      return createOciObjectStorageAdapter().uploadWebp(input);
     }
 
     if (isLocalMediaStubMode()) {
@@ -466,6 +362,16 @@ export const defaultMediaStorageAdapter: MediaStorageAdapter = {
         url: `data:image/webp;base64,${base64}`,
         storageKey: input.storageKey,
       };
+    }
+
+    if (
+      !env.IMAGEKIT_PRIVATE_KEY ||
+      env.IMAGEKIT_PRIVATE_KEY === 'private_local_dev_key' ||
+      env.IMAGEKIT_PRIVATE_KEY === 'private_example_key'
+    ) {
+      throw new Error(
+        '[Media Storage Misconfigured] Thiếu cấu hình Cloudflare R2 hoặc IMAGEKIT_PRIVATE_KEY hợp lệ.'
+      );
     }
 
     const formData = new FormData();
@@ -525,24 +431,11 @@ export const defaultMediaStorageAdapter: MediaStorageAdapter = {
       return { deletedCount: 0, mode: 'local_stub' };
     }
 
-    deletedStorageKeyAuditLog.push(...uniqueKeys);
+    recordTestAuditKeys(deletedStorageKeyAuditLog, uniqueKeys);
 
     const env = getEnv();
-    if (
-      env.MEDIA_STORAGE_PROVIDER === 'dual_s3' &&
-      isOciObjectStorageEnabled() &&
-      isCloudflareR2StorageEnabled()
-    ) {
-      return createDualS3SmartRouterAdapter().deleteByStorageKeys(uniqueKeys);
-    }
-    if (
-      env.MEDIA_STORAGE_PROVIDER === 'cf_r2' &&
-      isCloudflareR2StorageEnabled()
-    ) {
+    if (isCloudflareR2StorageEnabled()) {
       return createCloudflareR2StorageAdapter().deleteByStorageKeys(uniqueKeys);
-    }
-    if (isOciObjectStorageEnabled()) {
-      return createOciObjectStorageAdapter().deleteByStorageKeys(uniqueKeys);
     }
 
     if (isLocalMediaStubMode()) {

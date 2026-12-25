@@ -3,6 +3,7 @@ import 'server-only';
 import { z } from 'zod';
 import { db, type AppDatabase } from '@/db';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
+import { VALID_CATEGORY_SLUGS } from '@/lib/constants/categories';
 import { getEnv } from '@/lib/env';
 import { validateUploadedImageBytes } from '@/lib/media/validate-upload';
 import { moderateListingContent } from '@/lib/moderation';
@@ -18,18 +19,7 @@ export const MAX_ANALYZE_PHOTO_BYTES = 500 * 1024; // 500KB strict request ceili
 export const ANALYZE_PHOTO_RATE_LIMIT_PER_HOUR = 10;
 const VISION_API_TIMEOUT_MS = 3_500;
 
-export const ALLOWED_ANALYZE_CATEGORY_SLUGS = [
-  'giao-trinh-dai-hoc',
-  'on-thi-thpt-ielts-hsa-tsa',
-  'dung-cu-hoc-tap-casio',
-  'noi-that-phong-tro',
-  'dien-gia-dung-sinh-vien',
-  'phu-kien-cong-nghe',
-  'thiet-bi-gia-tri-cao-18-plus',
-  'xe-dap-di-hoc',
-  'thoi-trang-dong-phuc',
-  'phuong-tien-dang-ky-18-plus',
-] as const;
+export const ALLOWED_ANALYZE_CATEGORY_SLUGS = VALID_CATEGORY_SLUGS;
 
 const AI_URL_SCRUB_REGEX =
   /(?:https?:\/\/[^\s]+|www\.[^\s]+|\b[a-z0-9-]+\.(?:com|vn|net|org|io|me|xyz|info|edu\.vn)(?:\/[^\s]*)?)/gi;
@@ -172,6 +162,7 @@ export async function analyzeListingPhotoForUser(params: {
   apiKeyOverride?: string;
   fetchImpl?: typeof fetch;
   now?: Date;
+  skipHourlyRateLimit?: boolean;
 }): Promise<AnalyzePhotoServiceResult> {
   const database = params.database ?? db;
   if (database === db) {
@@ -196,24 +187,28 @@ export async function analyzeListingPhotoForUser(params: {
     };
   }
 
-  // 2. Rate-limit theo userId (tối đa 10 lượt/giờ)
-  const rl = await consumeRateLimit({
-    key: `analyze_photo:${params.userId}`,
-    limit: ANALYZE_PHOTO_RATE_LIMIT_PER_HOUR,
-    windowSeconds: 3600,
-    database,
-    now,
-  });
+  // 2. Rate-limit theo userId (tối đa 10 lượt/giờ — có thể bỏ qua khi route đã áp hạn mức ngày tập trung)
+  let remainingQuotaThisHour = ANALYZE_PHOTO_RATE_LIMIT_PER_HOUR;
+  if (!params.skipHourlyRateLimit) {
+    const rl = await consumeRateLimit({
+      key: `analyze_photo:${params.userId}`,
+      limit: ANALYZE_PHOTO_RATE_LIMIT_PER_HOUR,
+      windowSeconds: 3600,
+      database,
+      now,
+    });
 
-  if (!rl.allowed) {
-    return {
-      ok: false,
-      status: 429,
-      code: 'RATE_LIMITED',
-      message:
-        'Bạn đã dùng hết 10 lượt gợi ý AI từ ảnh trong giờ này. Bạn vẫn có thể điền nhanh bằng các chip 1 chạm bên dưới!',
-      resetAt: rl.resetAt.toISOString(),
-    };
+    if (!rl.allowed) {
+      return {
+        ok: false,
+        status: 429,
+        code: 'RATE_LIMITED',
+        message:
+          'Bạn đã dùng hết 10 lượt gợi ý AI từ ảnh trong giờ này. Bạn vẫn có thể điền nhanh bằng các chip 1 chạm bên dưới!',
+        resetAt: rl.resetAt.toISOString(),
+      };
+    }
+    remainingQuotaThisHour = rl.remaining;
   }
 
   // 3. Kiểm tra Vision API key -> Graceful Degradation hoàn hảo khi không cấu hình
@@ -232,7 +227,7 @@ export async function analyzeListingPhotoForUser(params: {
       mode: 'manual_fallback',
       aiAvailable: false,
       detectedMime: validation.detectedMime,
-      remainingQuotaThisHour: rl.remaining,
+      remainingQuotaThisHour,
       suggestion: null,
       message:
         'Gợi ý tự động AI chưa kích hoạt — bạn vẫn có thể chọn nhanh danh mục & giá 1 chạm ngay bên dưới.',
@@ -249,7 +244,7 @@ export async function analyzeListingPhotoForUser(params: {
       mode: 'manual_fallback',
       aiAvailable: false,
       detectedMime: validation.detectedMime,
-      remainingQuotaThisHour: rl.remaining,
+      remainingQuotaThisHour,
       suggestion: null,
       message:
         'Dịch vụ gợi ý ảnh đang tạm nghỉ sau nhiều lỗi liên tiếp — bạn hãy điền nhanh bằng các chip bên dưới.',
@@ -305,7 +300,7 @@ export async function analyzeListingPhotoForUser(params: {
         mode: 'manual_fallback',
         aiAvailable: false,
         detectedMime: validation.detectedMime,
-        remainingQuotaThisHour: rl.remaining,
+        remainingQuotaThisHour,
         suggestion: null,
         message:
           'Dịch vụ gợi ý ảnh tạm bận — bạn vẫn có thể điền nhanh bằng các chip bên dưới.',
@@ -335,7 +330,7 @@ export async function analyzeListingPhotoForUser(params: {
       mode: suggestion ? 'ai_vision' : 'manual_fallback',
       aiAvailable: true,
       detectedMime: validation.detectedMime,
-      remainingQuotaThisHour: rl.remaining,
+      remainingQuotaThisHour,
       suggestion,
       message: suggestion
         ? 'Đã gợi ý nhanh thông tin từ ảnh — bạn hãy kiểm tra lại trước khi đăng!'
@@ -348,7 +343,7 @@ export async function analyzeListingPhotoForUser(params: {
       mode: 'manual_fallback',
       aiAvailable: false,
       detectedMime: validation.detectedMime,
-      remainingQuotaThisHour: rl.remaining,
+      remainingQuotaThisHour,
       suggestion: null,
       message:
         'Không thể kết nối gợi ý AI lúc này — form đăng tin thủ công vẫn hoạt động bình thường.',

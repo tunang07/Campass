@@ -154,8 +154,8 @@ export function ChatAppointmentBar({
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   {counterpartyConfirmedOneTap
-                    ? 'Xác nhận chéo để hoàn tất'
-                    : 'Xác nhận đã pass (2 phía)'}
+                    ? 'Xác nhận hoàn tất'
+                    : 'Xác nhận đã bàn giao'}
                 </Button>
               )}
 
@@ -175,7 +175,7 @@ export function ChatAppointmentBar({
                   className="border-red-200 bg-white text-red-700 hover:bg-red-50"
                 >
                   <AlertTriangle className="h-3.5 w-3.5 text-red-600" />
-                  Báo đối phương không đến (Bùng hẹn)
+                  Báo không đến
                 </Button>
               ) : null}
             </>

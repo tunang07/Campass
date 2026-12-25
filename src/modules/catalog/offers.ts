@@ -230,6 +230,7 @@ export async function submitPriceOfferForBuyer(params: {
       const listingRows = await tx
         .select({
           id: listings.id,
+          title: listings.title,
           sellerId: listings.sellerId,
           priceVnd: listings.priceVnd,
           autoAcceptFloorPriceVnd: listings.autoAcceptFloorPriceVnd,
@@ -281,26 +282,35 @@ export async function submitPriceOfferForBuyer(params: {
         );
       }
 
-      // Giới hạn tối đa 1 đề nghị PENDING trong 24 giờ gần nhất cho cặp (buyer, listing)
+      // Chặn dò giá sàn tự chốt (-5% -> -10% -> -15%): tối đa 1 đề nghị PENDING/ACCEPTED/AUTO_ACCEPTED trong 24 giờ cho cặp (buyer, listing)
       const since24h = new Date(now.getTime() - OFFER_PENDING_WINDOW_MS);
-      const pendingExisting = await tx
-        .select({ id: priceOffers.id })
+      const activeExisting = await tx
+        .select({ id: priceOffers.id, status: priceOffers.status })
         .from(priceOffers)
         .where(
           and(
             eq(priceOffers.listingId, listing.id),
             eq(priceOffers.buyerId, params.buyerId),
-            eq(priceOffers.status, 'PENDING'),
+            inArray(priceOffers.status, [
+              'PENDING',
+              'ACCEPTED',
+              'AUTO_ACCEPTED',
+            ]),
             gte(priceOffers.createdAt, since24h)
           )
         )
         .limit(1);
 
-      if (pendingExisting.length > 0) {
+      if (activeExisting.length > 0) {
         outcome = 'rate_limited';
+        const isAlreadyApproved =
+          activeExisting[0]!.status === 'ACCEPTED' ||
+          activeExisting[0]!.status === 'AUTO_ACCEPTED';
         return actionErr(
           'CONFLICT',
-          'Bạn đang có 1 đề nghị trả giá chờ phản hồi cho món này trong 24 giờ qua.'
+          isAlreadyApproved
+            ? 'Bạn đã có đề nghị trả giá được chấp nhận cho món này trong 24 giờ qua. Hãy tiến hành đặt lịch hẹn!'
+            : 'Bạn đang có 1 đề nghị trả giá chờ phản hồi cho món này trong 24 giờ qua.'
         );
       }
 
@@ -324,6 +334,8 @@ export async function submitPriceOfferForBuyer(params: {
           buyerId: params.buyerId,
           sellerId: listing.sellerId,
           listPriceVnd: listing.priceVnd,
+          listingTitleSnapshot: listing.title,
+          listingPriceVndSnapshot: listing.priceVnd,
           discountPercent,
           offeredPriceVnd,
           status,
@@ -379,21 +391,20 @@ export async function submitPriceOfferForBuyer(params: {
         });
       }
 
-      if (status === 'PENDING') {
-        await enqueueOutboxEvent(tx, {
-          topic: OUTBOX_TOPICS.PRICE_OFFER_RECEIVED,
-          aggregateId: offerId,
-          idempotencyKey: `price-offer-received:${offerId}`,
-          payload: {
-            offerId,
-            listingId: listing.id,
-            buyerId: params.buyerId,
-            sellerId: listing.sellerId,
-            offeredPriceVnd,
-            discountPercent,
-          },
-        });
-      }
+      // Thông báo cho người bán cả khi PENDING lẫn khi AUTO_ACCEPTED
+      await enqueueOutboxEvent(tx, {
+        topic: OUTBOX_TOPICS.PRICE_OFFER_RECEIVED,
+        aggregateId: offerId,
+        idempotencyKey: `price-offer-received:${offerId}`,
+        payload: {
+          offerId,
+          listingId: listing.id,
+          buyerId: params.buyerId,
+          sellerId: listing.sellerId,
+          offeredPriceVnd,
+          discountPercent,
+        },
+      });
 
       outcome = hitsAutoAcceptFloor ? 'auto_accepted' : 'pending';
       return actionOk<SubmitPriceOfferResult>({

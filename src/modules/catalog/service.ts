@@ -1,16 +1,30 @@
 import 'server-only';
 
 import crypto from 'node:crypto';
-import { and, desc, eq, gte, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNull,
+  lte,
+  ne,
+  or,
+  sql,
+} from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type AppDatabase } from '@/db';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
 import {
   categories,
+  giveawayClaims,
   hanoiLandmarks,
   listingBundles,
   listings,
   meetupAppointments,
+  priceOffers,
   reports,
   users,
   type ListingImageItem,
@@ -25,7 +39,11 @@ import {
   HANOI_DISTRICTS,
   HANOI_DISTRICT_LABELS,
 } from '@/lib/constants/hanoi';
-import { getEnv } from '@/lib/env';
+import {
+  isSafeCdnMediaUrl,
+  MAX_DEV_DATA_IMAGE_URL_LENGTH,
+  resolveVerifiedAssetMediaUrl,
+} from '@/lib/media/safe-media-url';
 import { moderateListingContent } from '@/lib/moderation';
 import { buildNormalizedListingSearchText } from '@/lib/search/normalize-vi';
 import { recordTelemetryEvent } from '@/lib/telemetry';
@@ -41,68 +59,31 @@ import {
   type MediaAssetReference,
 } from '@/modules/media';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
+import {
+  enforceSellerListingPolicyInTx,
+  evaluateSellerBehavioralQuota,
+  loadSellerBehavioralPolicy,
+  stripExternalLinksForNewSeller,
+  type BehavioralQuotaPolicy,
+  type BehavioralTrustTier,
+} from './listing-policy';
 
-const MAX_LISTING_IMAGE_URL_LENGTH = 720_000;
-const SAFE_DATA_IMAGE_PREFIX_REGEX =
-  /^data:image\/(webp|jpeg|png|svg\+xml)(;charset=utf-8)?;(base64|utf8),/i;
+export {
+  enforceSellerListingPolicyInTx,
+  evaluateSellerBehavioralQuota,
+  loadSellerBehavioralPolicy,
+  stripExternalLinksForNewSeller,
+  type BehavioralQuotaPolicy,
+  type BehavioralTrustTier,
+};
 
-function getConfiguredMediaHosts(): string[] {
-  const env = getEnv();
-  const hosts: string[] = [];
-  for (const raw of [
-    env.NEXT_PUBLIC_OCI_MEDIA_CDN_URL.trim(),
-    env.NEXT_PUBLIC_R2_MEDIA_CDN_URL.trim(),
-  ]) {
-    if (!raw) continue;
-    try {
-      const parsed = new URL(raw);
-      if (parsed.protocol === 'https:') {
-        hosts.push(parsed.hostname.toLowerCase());
-      }
-    } catch {
-      // ignore invalid URL
-    }
-  }
-  return hosts;
-}
+const MAX_LISTING_IMAGE_URL_LENGTH = MAX_DEV_DATA_IMAGE_URL_LENGTH;
 
 export function isAllowedListingImageUrl(rawUrl: string): boolean {
-  const url = rawUrl.trim();
-  if (url.length === 0 || url.length > MAX_LISTING_IMAGE_URL_LENGTH) {
-    return false;
-  }
-  if (url.startsWith('/seed-items/') || url.startsWith('/images/demo/')) {
-    return /^\/(?:seed-items|images\/demo)\/[a-zA-Z0-9._/-]+$/.test(url);
-  }
-  if (SAFE_DATA_IMAGE_PREFIX_REGEX.test(url)) {
-    return true;
-  }
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'https:') {
-      return false;
-    }
-    if (parsed.username || parsed.password) {
-      return false;
-    }
-    if (parsed.port && parsed.port !== '443') {
-      return false;
-    }
-    const hostname = parsed.hostname.toLowerCase();
-    const configuredHosts = getConfiguredMediaHosts();
-    const isAllowedHost =
-      hostname === 'ik.imagekit.io' || configuredHosts.includes(hostname);
-    if (!isAllowedHost) {
-      return false;
-    }
-    // Chặn tuyệt đối file .heic / .heif thô trên CDN để không bao giờ rò rỉ tọa độ GPS gốc
-    if (/\.(heic|heif)$/i.test(parsed.pathname)) {
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
+  return isSafeCdnMediaUrl(rawUrl, {
+    allowLocalDemoPaths: true,
+    allowDevDataImage: process.env.NODE_ENV !== 'production',
+  });
 }
 
 export const imageItemSchema = z
@@ -236,79 +217,6 @@ export const createListingSchema = z
     }
   });
 
-export type BehavioralTrustTier = 'NEW_UNVERIFIED' | 'ESTABLISHED' | 'TRUSTED';
-
-export interface BehavioralQuotaPolicy {
-  tier: BehavioralTrustTier;
-  maxActiveListings: number;
-  maxActiveNewEssentialsListings: number;
-  stripExternalLinks: boolean;
-}
-
-const EXTERNAL_URL_STRIP_REGEX =
-  /\b(?:https?:\/\/|www\.|t\.me\/|zalo\.me\/|bit\.ly\/|tinyurl\.com\/)[^\s<>"]+/gi;
-
-export function stripExternalLinksForNewSeller(text: string): string {
-  return text.replace(EXTERNAL_URL_STRIP_REGEX, '[đã ẩn liên kết ngoài]').trim();
-}
-
-/**
- * Open Access & Behavioral Rate-Limiting ($0, 0 khóa cứng .edu.vn):
- * - Mọi tài khoản đều được đăng tin & tạo Combo.
- * - Tự động mở rộng trần tin đang mở dựa trên tuổi tài khoản & lịch sử hoàn tất hẹn sạch.
- * - Khóa cứng làn "Tiện Ích Trọ Mới" tối đa 3 tin đang mở cho cá nhân thường để chống tiểu thương spam ngập chợ.
- */
-export function evaluateSellerBehavioralQuota(params: {
-  createdAt: Date;
-  completedPassesCount: number;
-  isEduVerified: boolean;
-  role: 'USER' | 'MODERATOR' | 'ADMIN';
-  upheldReportsCount?: number;
-  now?: Date;
-}): BehavioralQuotaPolicy {
-  if (params.role === 'ADMIN' || params.role === 'MODERATOR') {
-    return {
-      tier: 'TRUSTED',
-      maxActiveListings: 500,
-      maxActiveNewEssentialsListings: 100,
-      stripExternalLinks: false,
-    };
-  }
-
-  const nowMs = (params.now ?? new Date()).getTime();
-  const accountAgeMs = Math.max(0, nowMs - params.createdAt.getTime());
-  const isAtLeast24hOld = accountAgeMs >= 24 * 60 * 60 * 1000;
-  const hasCleanRecord = (params.upheldReportsCount ?? 0) === 0;
-
-  if (
-    hasCleanRecord &&
-    (params.isEduVerified || params.completedPassesCount >= 3)
-  ) {
-    return {
-      tier: 'TRUSTED',
-      maxActiveListings: 60,
-      maxActiveNewEssentialsListings: 3,
-      stripExternalLinks: false,
-    };
-  }
-
-  if (hasCleanRecord && (isAtLeast24hOld || params.completedPassesCount >= 1)) {
-    return {
-      tier: 'ESTABLISHED',
-      maxActiveListings: 25,
-      maxActiveNewEssentialsListings: 3,
-      stripExternalLinks: false,
-    };
-  }
-
-  return {
-    tier: 'NEW_UNVERIFIED',
-    maxActiveListings: 10,
-    maxActiveNewEssentialsListings: 2,
-    stripExternalLinks: true,
-  };
-}
-
 function parseOptionalFlashDropStartsAt(
   isGiveaway: boolean,
   rawIso: string | null | undefined,
@@ -374,73 +282,10 @@ export async function createListingForUser(
     return actionErr('VALIDATION_ERROR', flashDropParsed.message);
   }
 
-  // 0. Kiểm tra Hạn ngạch Hành vi Mở (Open Access Behavioral Quota — 0 khóa cứng .edu.vn)
-  const sellerProfileRows = await database
-    .select({
-      createdAt: users.createdAt,
-      completedPassesCount: users.completedPassesCount,
-      isEduVerified: users.isEduVerified,
-      role: users.role,
-    })
-    .from(users)
-    .where(eq(users.id, seller.id))
-    .limit(1);
-
-  const sellerProfile = sellerProfileRows[0];
-  const quotaPolicy = sellerProfile
-    ? evaluateSellerBehavioralQuota({
-        createdAt: sellerProfile.createdAt,
-        completedPassesCount: sellerProfile.completedPassesCount,
-        isEduVerified: sellerProfile.isEduVerified,
-        role: sellerProfile.role,
-        now,
-      })
-    : {
-        tier: 'ESTABLISHED' as const,
-        maxActiveListings: 25,
-        maxActiveNewEssentialsListings: 3,
-        stripExternalLinks: false,
-      };
-
-  const activeCountsRows = await database
-    .select({
-      totalActive: sql<number>`count(*)::int`,
-      newLaneActive: sql<number>`count(*) filter (where ${listings.listingLane} = 'NEW_DORM_ESSENTIALS')::int`,
-    })
-    .from(listings)
-    .where(
-      and(
-        eq(listings.sellerId, seller.id),
-        inArray(listings.status, ['ACTIVE', 'RESERVED', 'PENDING_REVIEW']),
-        isNull(listings.deletedAt)
-      )
-    );
-
-  const totalActive = Number(activeCountsRows[0]?.totalActive ?? 0);
-  const newLaneActive = Number(activeCountsRows[0]?.newLaneActive ?? 0);
-
-  if (totalActive >= quotaPolicy.maxActiveListings) {
-    return actionErr(
-      'RATE_LIMITED',
-      `Tài khoản của bạn hiện đạt trần ${quotaPolicy.maxActiveListings} tin đang mở cùng lúc. Hãy hoàn tất hoặc đóng bớt tin cũ để tự động nâng hạn mức.`
-    );
-  }
-  if (
-    effectiveLane === 'NEW_DORM_ESSENTIALS' &&
-    newLaneActive >= quotaPolicy.maxActiveNewEssentialsListings
-  ) {
-    return actionErr(
-      'RATE_LIMITED',
-      `Để bảo vệ bảng tin sinh viên khỏi spam buôn sỉ, mỗi tài khoản cá nhân chỉ được mở tối đa ${quotaPolicy.maxActiveNewEssentialsListings} tin ở làn "Tiện Ích Trọ Mới" cùng lúc.`
-    );
-  }
-
-  const sanitizedDescription = quotaPolicy.stripExternalLinks
-    ? stripExternalLinksForNewSeller(input.description)
-    : input.description;
-  const sanitizedMeetupNote = quotaPolicy.stripExternalLinks
-    ? stripExternalLinksForNewSeller(input.meetupNote)
-    : input.meetupNote;
+  // 0. Kiểm tra Hạn ngạch Hành vi Mở (Single Source of Truth kèm upheldReportsCount)
+  const prePolicy = await loadSellerBehavioralPolicy(database, seller.id, now);
+  const sanitizedDescription = prePolicy.sanitizeText(input.description);
+  const sanitizedMeetupNote = prePolicy.sanitizeText(input.meetupNote);
 
   // Chống IDOR khi gắn tin vào Combo: Bắt buộc xác minh Combo thuộc chính seller.id
   if (input.bundleId) {
@@ -607,6 +452,19 @@ export async function createListingForUser(
       | { ok: true; id: string; slug: string }
       | { ok: false; result: ActionResult<never> }
     > => {
+      // Khóa dòng users và kiểm tra hạn ngạch nguyên tử trong cùng transaction (chống race song song)
+      const policyCheck = await enforceSellerListingPolicyInTx(tx, {
+        sellerId: seller.id,
+        incomingListingCount: 1,
+        incomingNewEssentialsCount:
+          effectiveLane === 'NEW_DORM_ESSENTIALS' ? 1 : 0,
+        lockUserRow: true,
+        now,
+      });
+      if (!policyCheck.ok) {
+        return { ok: false, result: policyCheck.result };
+      }
+
       let verifiedImages: ListingImageItem[] = [];
 
       if (mediaRefs.length > 0) {
@@ -622,15 +480,8 @@ export async function createListingForUser(
 
         verifiedImages = attachRes.data.assets.map((asset, idx) => {
           const requested = input.images[idx];
-          const resolvedUrl =
-            asset.publicUrl && isAllowedListingImageUrl(asset.publicUrl)
-              ? asset.publicUrl
-              : requested?.url && isAllowedListingImageUrl(requested.url)
-                ? requested.url
-                : `https://ik.imagekit.io/campass/${asset.storageKey}`;
-
           return {
-            url: resolvedUrl,
+            url: resolveVerifiedAssetMediaUrl(asset),
             fileId: asset.id,
             assetId: asset.id,
             storageKey: asset.storageKey,
@@ -954,7 +805,7 @@ export async function updateListingForUser(
     }
   }
 
-  const [catRows, lmRows, sellerRows] = await Promise.all([
+  const [catRows, lmRows, resolvedPolicy] = await Promise.all([
     database
       .select()
       .from(categories)
@@ -965,16 +816,7 @@ export async function updateListingForUser(
       .from(hanoiLandmarks)
       .where(eq(hanoiLandmarks.id, input.landmarkId))
       .limit(1),
-    database
-      .select({
-        createdAt: users.createdAt,
-        completedPassesCount: users.completedPassesCount,
-        isEduVerified: users.isEduVerified,
-        role: users.role,
-      })
-      .from(users)
-      .where(eq(users.id, seller.id))
-      .limit(1),
+    loadSellerBehavioralPolicy(database, seller.id, now),
   ]);
 
   const category = catRows[0];
@@ -1002,28 +844,8 @@ export async function updateListingForUser(
     );
   }
 
-  const sellerProfile = sellerRows[0];
-  const quotaPolicy = sellerProfile
-    ? evaluateSellerBehavioralQuota({
-        createdAt: sellerProfile.createdAt,
-        completedPassesCount: sellerProfile.completedPassesCount,
-        isEduVerified: sellerProfile.isEduVerified,
-        role: sellerProfile.role,
-        now,
-      })
-    : {
-        tier: 'ESTABLISHED' as const,
-        maxActiveListings: 25,
-        maxActiveNewEssentialsListings: 3,
-        stripExternalLinks: false,
-      };
-
-  const sanitizedDescription = quotaPolicy.stripExternalLinks
-    ? stripExternalLinksForNewSeller(input.description)
-    : input.description;
-  const sanitizedMeetupNote = quotaPolicy.stripExternalLinks
-    ? stripExternalLinksForNewSeller(input.meetupNote)
-    : input.meetupNote;
+  const sanitizedDescription = resolvedPolicy.sanitizeText(input.description);
+  const sanitizedMeetupNote = resolvedPolicy.sanitizeText(input.meetupNote);
 
   const modResult = moderateListingContent({
     title: input.title,
@@ -1131,32 +953,25 @@ export async function updateListingForUser(
         );
       }
 
-      if (
+      // HIGH-03: Kiểm tra hạn mức khi kích hoạt lại PAUSED_EXPIRED -> ACTIVE/PENDING_REVIEW
+      // hoặc khi chuyển sang làn NEW_DORM_ESSENTIALS (khóa listings trước users -> đúng thứ tự chống Deadlock)
+      const isReactivatingExpired = existing.status === 'PAUSED_EXPIRED';
+      const isEnteringNewEssentialsLane =
         effectiveLane === 'NEW_DORM_ESSENTIALS' &&
-        existing.listingLane !== 'NEW_DORM_ESSENTIALS'
-      ) {
-        const laneCounts = await tx
-          .select({
-            cnt: sql<number>`count(*)::int`,
-          })
-          .from(listings)
-          .where(
-            and(
-              eq(listings.sellerId, seller.id),
-              eq(listings.listingLane, 'NEW_DORM_ESSENTIALS'),
-              inArray(listings.status, ['ACTIVE', 'RESERVED', 'PENDING_REVIEW']),
-              isNull(listings.deletedAt),
-              ne(listings.id, existing.id)
-            )
-          );
-        if (
-          Number(laneCounts[0]?.cnt ?? 0) >=
-          quotaPolicy.maxActiveNewEssentialsListings
-        ) {
-          return actionErr(
-            'RATE_LIMITED',
-            `Mỗi tài khoản cá nhân chỉ được mở tối đa ${quotaPolicy.maxActiveNewEssentialsListings} tin ở làn "Tiện Ích Trọ Mới".`
-          );
+        (existing.listingLane !== 'NEW_DORM_ESSENTIALS' ||
+          isReactivatingExpired);
+
+      if (isReactivatingExpired || isEnteringNewEssentialsLane) {
+        const policyCheck = await enforceSellerListingPolicyInTx(tx, {
+          sellerId: seller.id,
+          incomingListingCount: isReactivatingExpired ? 1 : 0,
+          incomingNewEssentialsCount: isEnteringNewEssentialsLane ? 1 : 0,
+          excludeListingId: existing.id,
+          lockUserRow: true,
+          now,
+        });
+        if (!policyCheck.ok) {
+          return policyCheck.result;
         }
       }
 
@@ -1224,15 +1039,8 @@ export async function updateListingForUser(
           (reqImg.storageKey ? verifiedMap.get(reqImg.storageKey) : undefined);
 
         if (matchedAsset) {
-          const resolvedUrl =
-            matchedAsset.publicUrl &&
-            isAllowedListingImageUrl(matchedAsset.publicUrl)
-              ? matchedAsset.publicUrl
-              : reqImg.url && isAllowedListingImageUrl(reqImg.url)
-                ? reqImg.url
-                : `https://ik.imagekit.io/campass/${matchedAsset.storageKey}`;
           return {
-            url: resolvedUrl,
+            url: resolveVerifiedAssetMediaUrl(matchedAsset),
             fileId: matchedAsset.id,
             assetId: matchedAsset.id,
             storageKey: matchedAsset.storageKey,
@@ -1267,6 +1075,17 @@ export async function updateListingForUser(
         );
         if (!markRes.ok) {
           return markRes;
+        }
+        for (const asset of markRes.data.markedAssets) {
+          await enqueueOutboxEvent(tx, {
+            topic: OUTBOX_TOPICS.MEDIA_STORAGE_PURGE,
+            aggregateId: asset.id,
+            idempotencyKey: `media-purge:${asset.id}`,
+            payload: {
+              assetId: asset.id,
+              storageKey: asset.storageKey,
+            },
+          });
         }
       }
 
@@ -1391,6 +1210,23 @@ export async function deleteMyListingForUser(
         }
       | { ok: false; result: ActionResult<never> }
     > => {
+      // Thứ tự khóa chuẩn chống Deadlock 40P01: meetup_appointments (ORDER BY id ASC) -> listings -> users
+      const openAppts = await tx
+        .select()
+        .from(meetupAppointments)
+        .where(
+          and(
+            eq(meetupAppointments.listingId, parsedId.data),
+            inArray(meetupAppointments.status, [
+              'PENDING_ACCEPT',
+              'CONFIRMED_RESERVED',
+            ])
+          )
+        )
+        .orderBy(asc(meetupAppointments.id))
+        .limit(50)
+        .for('update');
+
       const rows = await tx
         .select()
         .from(listings)
@@ -1419,33 +1255,30 @@ export async function deleteMyListingForUser(
         };
       }
 
-      const now = new Date();
+      // Chặn gỡ tin khi đã có lịch hẹn chốt giữ chỗ (CONFIRMED_RESERVED) để chống né đường cong phạt hủy sát giờ
+      const confirmedAppt = openAppts.find(
+        (a) => a.status === 'CONFIRMED_RESERVED'
+      );
+      if (confirmedAppt) {
+        return {
+          ok: false,
+          result: actionErr(
+            'CONFLICT',
+            'Tin đăng đang có lịch hẹn đã chốt giữ chỗ. Vui lòng hoàn tất hoặc hủy lịch hẹn trước khi gỡ tin.'
+          ),
+        };
+      }
 
-      // Hoàn cọc CamCoin & hủy các lịch hẹn đang chờ / đang giữ chỗ trên tin này để không giam cọc của người mua
-      const openAppts = await tx
-        .select()
-        .from(meetupAppointments)
-        .where(
-          and(
-            eq(meetupAppointments.listingId, item.id),
-            inArray(meetupAppointments.status, [
-              'PENDING_ACCEPT',
-              'CONFIRMED_RESERVED',
-            ])
-          )
-        )
-        .limit(50);
+      const now = new Date();
 
       if (openAppts.length > 0) {
         const stakedAppts = openAppts.filter((a) => a.stakedCamcoinEach > 0);
-        if (stakedAppts.length > 0) {
-          for (const appt of stakedAppts) {
-            await refundAppointmentStakeIfAnyInTx(
-              tx,
-              appt.id,
-              'SELLER_LISTING_DELETED'
-            );
-          }
+        for (const appt of stakedAppts) {
+          await refundAppointmentStakeIfAnyInTx(
+            tx,
+            appt.id,
+            'SELLER_LISTING_DELETED'
+          );
         }
 
         await tx
@@ -1460,7 +1293,44 @@ export async function deleteMyListingForUser(
               openAppts.map((a) => a.id)
             )
           );
+
+        for (const appt of openAppts) {
+          await enqueueOutboxEvent(tx, {
+            topic: OUTBOX_TOPICS.APPOINTMENT_NOTIFY,
+            aggregateId: appt.id,
+            idempotencyKey: `appt-notify:cancelled:${appt.id}`,
+            payload: {
+              appointmentId: appt.id,
+              eventType: 'CANCELLED_EARLY',
+              cancelledByUserId: userId,
+              recipientUserId: appt.buyerId,
+            },
+          });
+        }
       }
+
+      await tx
+        .update(giveawayClaims)
+        .set({ status: 'CANCELLED', releasedAt: now })
+        .where(
+          and(
+            eq(giveawayClaims.listingId, item.id),
+            inArray(giveawayClaims.status, [
+              'HOLDING',
+              'CONVERTED_TO_APPOINTMENT',
+            ])
+          )
+        );
+
+      await tx
+        .update(priceOffers)
+        .set({ status: 'EXPIRED', respondedAt: now })
+        .where(
+          and(
+            eq(priceOffers.listingId, item.id),
+            eq(priceOffers.status, 'PENDING')
+          )
+        );
 
       const extraRefs = item.images.flatMap((img) =>
         [img.assetId, img.storageKey, img.fileId].filter(
@@ -1855,7 +1725,20 @@ export async function listSellerListingsForDashboard(
   }
 
   return database
-    .select()
+    .select({
+      id: listings.id,
+      slug: listings.slug,
+      title: listings.title,
+      priceVnd: listings.priceVnd,
+      isGiveaway: listings.isGiveaway,
+      status: listings.status,
+      hanoiDistrict: listings.hanoiDistrict,
+      images: listings.images,
+      viewsCount: listings.viewsCount,
+      favoritesCount: listings.favoritesCount,
+      boostedUntil: listings.boostedUntil,
+      createdAt: listings.createdAt,
+    })
     .from(listings)
     .where(and(eq(listings.sellerId, sellerId), isNull(listings.deletedAt)))
     .orderBy(desc(listings.createdAt))
@@ -2029,6 +1912,34 @@ export async function repassCompletedItemForBuyer(
       );
     }
 
+    const repassPolicy = await enforceSellerListingPolicyInTx(tx, {
+      sellerId: actor.id,
+      incomingListingCount: 1,
+      lockUserRow: false, // actor row đã được khóa FOR UPDATE ở trên theo đúng thứ tự khóa toàn cục
+      now,
+    });
+    if (!repassPolicy.ok) {
+      return repassPolicy.result;
+    }
+
+    const sanitizedRepassNote = repassPolicy
+      .sanitizeText(input.meetupNote ?? '')
+      .trim();
+
+    if (sanitizedRepassNote.length > 0) {
+      const noteMod = moderateListingContent({
+        title: sourceListing.title,
+        description: sanitizedRepassNote,
+        meetupNote: sanitizedRepassNote,
+      });
+      if (noteMod.verdict === 'HARD_BLOCK') {
+        return actionErr(
+          'VALIDATION_ERROR',
+          noteMod.reason ?? 'Ghi chú điểm hẹn chứa nội dung không hợp lệ.'
+        );
+      }
+    }
+
     const nextGeneration = Math.max(2, (sourceListing.passGeneration ?? 1) + 1);
     const cleanTitle = sourceListing.title.replace(/^\[TẶNG 0Đ\]\s*/i, '').trim();
     const newId = crypto.randomUUID();
@@ -2039,14 +1950,17 @@ export async function repassCompletedItemForBuyer(
 
     const safeInitialImages: ListingImageItem[] =
       sourceListing.images.every(
-        (img) => img.url.startsWith('/seed-items/') && !img.assetId
+        (img) =>
+          (img.url.startsWith('/images/demo/') ||
+            img.url.startsWith('/seed-items/')) &&
+          !img.assetId
       ) && sourceListing.images.length > 0
         ? sourceListing.images
         : [
             {
               url: category.isAcademic
-                ? '/seed-items/book-calc.svg'
-                : '/seed-items/desk-lamp.svg',
+                ? '/images/demo/giai-tich-bach-khoa.jpg'
+                : '/images/demo/den-hoc-rang-dong.jpg',
               fileId: `repass_gen${nextGeneration}_placeholder`,
               width: 800,
               height: 600,
@@ -2090,7 +2004,7 @@ export async function repassCompletedItemForBuyer(
       courseCode: sourceListing.courseCode,
       universityCode: sourceListing.universityCode,
       academicTerm: sourceListing.academicTerm,
-      meetupNote: input.meetupNote || null,
+      meetupNote: sanitizedRepassNote || null,
       images: safeInitialImages,
       status: 'ACTIVE',
       createdAt: now,

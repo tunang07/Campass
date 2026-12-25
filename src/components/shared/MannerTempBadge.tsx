@@ -50,10 +50,10 @@ export function MannerTempBadge({
     <span
       title={
         tier === 'low'
-          ? 'Nhiệt độ uy tín thấp (< 34.0°C) — hạn chế nhận đồ tặng 0đ'
+          ? 'Điểm tin cậy thấp'
           : tier === 'warm'
-            ? 'Thành viên giao dịch tích cực, đúng hẹn (>= 38.0°C)'
-            : 'Nhiệt độ uy tín cộng đồng CamPass (mốc chuẩn 36.5°C)'
+            ? 'Thành viên giao dịch đúng hẹn'
+            : 'Điểm tin cậy thành viên'
       }
       className={cn(
         'inline-flex shrink-0 items-center rounded-full border font-bold tabular-nums',

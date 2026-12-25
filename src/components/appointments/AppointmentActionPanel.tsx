@@ -11,6 +11,8 @@ import {
 import { repassCompletedItemAction } from '@/actions/listing.actions';
 import { AppointmentDisciplinedControls } from '@/components/appointments/AppointmentDisciplinedControls';
 import { HandshakeQrPanel } from '@/components/appointments/HandshakeQrPanel';
+import { requestBrowserCheckInCoords } from '@/components/appointments/checkin-geo';
+import { ConfirmActionDialog } from '@/components/shared/ConfirmActionDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 
@@ -67,6 +69,7 @@ export function AppointmentActionPanel({
   const [sellerConfirmed, setSellerConfirmed] = useState<string | null>(
     sellerConfirmedAtIso
   );
+  const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
 
   useEffect(() => {
     if (status !== 'CONFIRMED_RESERVED') {
@@ -93,54 +96,84 @@ export function AppointmentActionPanel({
     extra?: { proposedScheduledAtIso?: string }
   ) => {
     startTransition(async () => {
-      const res = await transitionAppointmentAction({
-        appointmentId,
-        transition,
-        handoverPinInput: overridePin,
-        proposedScheduledAtIso: extra?.proposedScheduledAtIso,
-      });
+      try {
+        let checkInClientLat: number | undefined;
+        let checkInClientLng: number | undefined;
 
-      if (!res.ok) {
-        toast.error(res.message);
-        return;
-      }
+        if (transition === 'CHECK_IN_AT_SPOT') {
+          const coords = await requestBrowserCheckInCoords();
+          if (coords) {
+            checkInClientLat = coords.latitude;
+            checkInClientLng = coords.longitude;
+          } else if (stakedCamcoinEach > 0) {
+            toast.error(
+              'Lịch hẹn có cọc CamCoin yêu cầu bật quyền định vị GPS tại điểm hẹn để Check-in xác thực.'
+            );
+            return;
+          }
+        }
 
-      if (transition === 'COMPLETE_PASSED') {
-        if (res.data.buyerConfirmedAt !== undefined) {
-          setBuyerConfirmed(res.data.buyerConfirmedAt);
-        }
-        if (res.data.sellerConfirmedAt !== undefined) {
-          setSellerConfirmed(res.data.sellerConfirmedAt);
-        }
-        if (res.data.awaitingCounterpartyConfirmation) {
-          toast.info(
-            'Bạn đã xác nhận bàn giao! Đang chờ đối phương bấm xác nhận chéo để hoàn tất.'
-          );
-          router.refresh();
+        const res = await transitionAppointmentAction({
+          appointmentId,
+          transition,
+          handoverPinInput: overridePin,
+          proposedScheduledAtIso: extra?.proposedScheduledAtIso,
+          checkInClientLat,
+          checkInClientLng,
+        });
+
+        if (!res.ok) {
+          toast.error(res.message);
           return;
         }
-        toast.success('Tuyệt vời! Cả hai bên đã xác nhận pass xong thành công.');
-      } else if (transition === 'ACCEPT_RESERVE') {
-        toast.success(
-          'Đã chốt lịch hẹn! Bấm "Xem SĐT liên hệ" khi cần gọi đối phương.'
+
+        if (transition === 'CANCEL_EARLY') {
+          setConfirmCancelOpen(false);
+        }
+
+        if (transition === 'COMPLETE_PASSED') {
+          if (res.data.buyerConfirmedAt !== undefined) {
+            setBuyerConfirmed(res.data.buyerConfirmedAt);
+          }
+          if (res.data.sellerConfirmedAt !== undefined) {
+            setSellerConfirmed(res.data.sellerConfirmedAt);
+          }
+          if (res.data.awaitingCounterpartyConfirmation) {
+            toast.info(
+              'Bạn đã xác nhận bàn giao! Đang chờ đối phương bấm xác nhận chéo để hoàn tất.'
+            );
+            router.refresh();
+            return;
+          }
+          toast.success(
+            'Tuyệt vời! Cả hai bên đã xác nhận pass xong thành công.'
+          );
+        } else if (transition === 'ACCEPT_RESERVE') {
+          toast.success(
+            'Đã chốt lịch hẹn! Bấm "Xem SĐT liên hệ" khi cần gọi đối phương.'
+          );
+        } else if (transition === 'CHECK_IN_AT_SPOT') {
+          setViewerCheckedInIso(
+            res.data.checkedInAtIso ?? new Date().toISOString()
+          );
+          toast.success('Đã ghi nhận Check-in có mặt tại điểm hẹn!');
+        } else if (transition === 'PROPOSE_RESCHEDULE') {
+          toast.success('Đã gửi đề xuất dời giờ hẹn cho đối phương.');
+        } else if (transition === 'ACCEPT_RESCHEDULE') {
+          toast.success('Đã cập nhật sang khung giờ hẹn mới (0 phạt).');
+        } else if (transition === 'FLAG_NO_SHOW') {
+          toast.success(
+            'Đã ghi nhận đối phương bùng hẹn, mở khóa lại tin đăng và xử lý cọc theo quy định.'
+          );
+        } else {
+          toast.success('Đã cập nhật trạng thái lịch hẹn.');
+        }
+        router.refresh();
+      } catch {
+        toast.error(
+          'Mất kết nối tạm thời khi cập nhật lịch hẹn. Vui lòng thử lại.'
         );
-      } else if (transition === 'CHECK_IN_AT_SPOT') {
-        setViewerCheckedInIso(
-          res.data.checkedInAtIso ?? new Date().toISOString()
-        );
-        toast.success('Đã ghi nhận Check-in có mặt tại điểm hẹn!');
-      } else if (transition === 'PROPOSE_RESCHEDULE') {
-        toast.success('Đã gửi đề xuất dời giờ hẹn cho đối phương.');
-      } else if (transition === 'ACCEPT_RESCHEDULE') {
-        toast.success('Đã cập nhật sang khung giờ hẹn mới (0 phạt).');
-      } else if (transition === 'FLAG_NO_SHOW') {
-        toast.success(
-          'Đã ghi nhận đối phương bùng hẹn, mở khóa lại tin đăng và xử lý cọc theo quy định.'
-        );
-      } else {
-        toast.success('Đã cập nhật trạng thái lịch hẹn.');
       }
-      router.refresh();
     });
   };
 
@@ -191,9 +224,8 @@ export function AppointmentActionPanel({
 
       {status === 'PENDING_ACCEPT' && viewerRole === 'SELLER' ? (
         <div className="space-y-3 rounded-xl border border-emerald-200 bg-[#ECFDF5]/70 p-4">
-          <p className="text-xs leading-relaxed text-[#065F46]">
-            Khi bạn chốt lịch hẹn, món đồ sẽ tự động tạm giữ chỗ và bật tính năng{' '}
-            <strong>Xem SĐT liên hệ</strong> bảo mật cho cả hai bên.
+          <p className="text-xs text-[#065F46]">
+            Chốt lịch hẹn để giữ món cho người mua.
           </p>
           <Button
             type="button"
@@ -203,7 +235,7 @@ export function AppointmentActionPanel({
             onClick={() => runTransition('ACCEPT_RESERVE')}
           >
             <CheckCircle2 className="h-4 w-4" />
-            Chốt lịch hẹn &amp; Giữ món
+            Chốt lịch hẹn
           </Button>
         </div>
       ) : null}
@@ -214,7 +246,7 @@ export function AppointmentActionPanel({
             <>
               <div className="space-y-2 rounded-lg border border-zinc-200 bg-white p-3 text-xs">
                 <p className="font-semibold text-zinc-900">
-                  Xác nhận 1 chạm chéo từ cả 2 phía (Tin &le; 150.000đ)
+                  Xác nhận bàn giao
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant={sellerConfirmed ? 'default' : 'neutral'}>
@@ -230,8 +262,8 @@ export function AppointmentActionPanel({
                 <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs font-medium text-amber-950">
                   <Clock className="h-4 w-4 shrink-0 text-amber-700" />
                   <span>
-                    Bạn đã xác nhận bàn giao. Đang chờ{' '}
-                    {viewerRole === 'SELLER' ? 'người mua' : 'người bán'} bấm xác nhận chéo!
+                    Đã xác nhận. Đang chờ{' '}
+                    {viewerRole === 'SELLER' ? 'người mua' : 'người bán'} xác nhận.
                   </span>
                 </div>
               ) : (
@@ -244,8 +276,8 @@ export function AppointmentActionPanel({
                 >
                   <CheckCircle2 className="h-5 w-5" />
                   {counterpartyConfirmed
-                    ? 'Xác nhận chéo & Hoàn tất ngay (1 chạm)'
-                    : 'Xác nhận đã pass xong (1 chạm)'}
+                    ? 'Xác nhận hoàn tất'
+                    : 'Xác nhận đã bàn giao'}
                 </Button>
               )}
             </>
@@ -274,24 +306,36 @@ export function AppointmentActionPanel({
           variant="ghost"
           size="sm"
           disabled={isPending}
-          onClick={() => runTransition('CANCEL_EARLY')}
-          className="w-full text-zinc-600 hover:text-[#DC2626]"
+          onClick={() => setConfirmCancelOpen(true)}
+          className="w-full text-[#57534E] hover:text-[#DC2626]"
         >
           <XCircle className="h-4 w-4" />
-          {isCancelUnder1h
-            ? 'Hủy sát giờ (< 1 tiếng — phạt -1.5°C & cắt 100% cọc đền đối phương)'
-            : isCancelBetween1hAnd3h
-              ? 'Hủy cận giờ (1–3 tiếng — phạt -0.4°C & cắt 30% cọc đền đối phương)'
-              : 'Hủy lịch hẹn sớm (Trước >= 3 tiếng — 0 phạt, hoàn 100% cọc)'}
+          Hủy lịch hẹn
         </Button>
       ) : null}
 
+      <ConfirmActionDialog
+        open={confirmCancelOpen}
+        onOpenChange={setConfirmCancelOpen}
+        title="Xác nhận hủy lịch hẹn này?"
+        description={
+          isCancelUnder1h
+            ? 'Hủy sát giờ (dưới 1 tiếng trước giờ hẹn) sẽ bị trừ 1.5°C độ uy tín và cắt 100% CamCoin cọc (nếu có) để đền đối phương. Bạn có chắc muốn hủy?'
+            : isCancelBetween1hAnd3h
+              ? 'Hủy cận giờ (1–3 tiếng trước giờ hẹn) sẽ bị trừ 0.4°C độ uy tín và cắt 30% CamCoin cọc (nếu có) để đền đối phương. Bạn vẫn muốn tiếp tục?'
+              : 'Hủy lịch sớm sẽ mở khóa lại món đồ cho người khác và hoàn 100% CamCoin cọc (nếu có), không ảnh hưởng điểm uy tín.'
+        }
+        confirmLabel="Xác nhận hủy hẹn"
+        cancelLabel="Giữ lịch hẹn"
+        variant="danger"
+        pending={isPending}
+        onConfirm={() => runTransition('CANCEL_EARLY')}
+      />
+
       {status === 'COMPLETED_PASSED' && viewerRole === 'BUYER' ? (
         <div className="space-y-2 rounded-xl border border-emerald-200 bg-[#ECFDF5]/60 p-3.5">
-          <p className="text-xs leading-relaxed text-[#065F46]">
-            <strong>♻️ Chuỗi Tuần Hoàn CamPass:</strong> Học xong học kỳ hoặc chuyển trọ? Bấm 1 chạm
-            để đăng Pass Tiếp món đồ này (tự động kế thừa mã học phần/thông số, ẩn danh tuyệt đối
-            100% chủ cũ).
+          <p className="text-xs text-[#065F46]">
+            Không còn nhu cầu sử dụng sau kỳ học?
           </p>
           <Button
             type="button"
@@ -300,22 +344,28 @@ export function AppointmentActionPanel({
             disabled={isPending}
             onClick={() => {
               startTransition(async () => {
-                const res = await repassCompletedItemAction({ appointmentId });
-                if (!res.ok) {
-                  toast.error(res.message);
-                  return;
+                try {
+                  const res = await repassCompletedItemAction({ appointmentId });
+                  if (!res.ok) {
+                    toast.error(res.message);
+                    return;
+                  }
+                  toast.success(
+                    'Đã tạo bản nháp tin đăng lại. Hãy cập nhật ảnh mới trước khi đăng.'
+                  );
+                  router.push(`/sell/${res.data.listingId}/edit`);
+                  router.refresh();
+                } catch {
+                  toast.error(
+                    'Mất kết nối tạm thời khi tạo tin đăng lại. Vui lòng thử lại.'
+                  );
                 }
-                toast.success(
-                  `Đã tạo tin Pass Tiếp (Đời chủ thứ ${res.data.passGeneration})! Hãy cập nhật ảnh thực tế của bạn.`
-                );
-                router.push(`/sell/${res.data.listingId}/edit`);
-                router.refresh();
               });
             }}
             className="w-full border-emerald-300 bg-white font-semibold text-[#047857] hover:bg-emerald-50"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            1-Chạm Pass Tiếp Món Đồ Này
+            Đăng pass lại món này
           </Button>
         </div>
       ) : null}

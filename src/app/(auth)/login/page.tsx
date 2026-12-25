@@ -19,7 +19,7 @@ function LoginPageSkeleton(): React.JSX.Element {
 async function LoginContent({
   searchParams,
 }: {
-  searchParams: Promise<{ next?: string }>;
+  searchParams: Promise<{ next?: string; error?: string }>;
 }): Promise<React.JSX.Element> {
   const [profile, params] = await Promise.all([
     getCurrentUserProfile(),
@@ -36,14 +36,24 @@ async function LoginContent({
     'campass-demo.supabase.co'
   );
 
+  let devDemoSlot: React.ReactNode = null;
+  if (process.env.NODE_ENV === 'development' && isLocalDemoAuthEnabled(env)) {
+    const { LoginLocalDemoCard } = await import(
+      '@/components/auth/LoginLocalDemoCard'
+    );
+    devDemoSlot = <LoginLocalDemoCard nextPath={nextPath} />;
+  }
+
   return (
     <div className="px-4 py-8 sm:py-12">
-      <div className="mx-auto max-w-4xl">
+      <div className="mx-auto max-w-4xl space-y-5">
         <LoginForm
-          allowLocalDemo={isLocalDemoAuthEnabled(env)}
           supabaseConfigured={supabaseConfigured}
           nextPath={nextPath}
+          initialErrorCode={params.error}
+          turnstileSiteKey={env.NEXT_PUBLIC_TURNSTILE_SITE_KEY}
         />
+        {devDemoSlot}
       </div>
     </div>
   );
@@ -52,7 +62,7 @@ async function LoginContent({
 export default function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ next?: string }>;
+  searchParams: Promise<{ next?: string; error?: string }>;
 }): React.JSX.Element {
   return (
     <Suspense fallback={<LoginPageSkeleton />}>

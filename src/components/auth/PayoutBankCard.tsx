@@ -59,9 +59,7 @@ export function PayoutBankCard({
       setBankSummary(res.data);
       setAccountNumber('');
       setAccountHolderName(res.data.accountHolderName ?? '');
-      toast.success(
-        'Đã mã hóa & lưu tài khoản VietQR nhận tiền trực tiếp tại điểm hẹn.'
-      );
+      toast.success('Đã lưu tài khoản nhận chuyển khoản VietQR.');
       router.refresh();
     });
   };
@@ -87,18 +85,16 @@ export function PayoutBankCard({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle className="flex items-center gap-2 text-base font-semibold text-slate-900">
             <QrCode className="h-5 w-5 text-[#047857]" />
-            Tài khoản nhận chuyển khoản VietQR P2P (0% phí)
+            Tài khoản nhận chuyển khoản VietQR
           </CardTitle>
           <Badge variant={bankSummary.hasBankConfigured ? 'default' : 'neutral'}>
             {bankSummary.hasBankConfigured
-              ? 'Đã cấu hình VietQR'
-              : 'Chưa cấu hình (Tùy chọn)'}
+              ? 'Đã liên kết'
+              : 'Chưa liên kết'}
           </Badge>
         </div>
-        <CardDescription className="text-xs leading-relaxed text-slate-600">
-          CamPass không giữ tiền trung gian. Tiền chuyển thẳng từ ứng dụng ngân hàng của Người mua
-          vào tài khoản của bạn qua chuẩn <strong>VietQR EMVCo Napas 247</strong> khi hai bên gặp
-          mặt kiểm tra đồ tận tay (tự mở khóa trong 2 giờ trước giờ hẹn).
+        <CardDescription className="text-xs text-slate-600">
+          Hiển thị mã QR chuyển khoản trực tiếp cho người mua khi gặp mặt nhận đồ.
         </CardDescription>
       </CardHeader>
 
@@ -120,7 +116,7 @@ export function PayoutBankCard({
               ) : null}
               <p className="flex items-center gap-1 text-[11px] text-emerald-800/80">
                 <Lock className="h-3 w-3 shrink-0" />
-                STK gốc được mã hóa AES-256-GCM và không bao giờ hiển thị công khai trên tin đăng.
+                Không hiển thị công khai trên tin đăng.
               </p>
             </div>
             <Button
@@ -140,7 +136,7 @@ export function PayoutBankCard({
         <form onSubmit={handleSave} className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label htmlFor="payout-bank-bin">Ngân hàng (Napas 247)</Label>
+              <Label htmlFor="payout-bank-bin">Ngân hàng</Label>
               <select
                 id="payout-bank-bin"
                 value={bankBin}
@@ -178,7 +174,7 @@ export function PayoutBankCard({
 
           <div className="space-y-1.5">
             <Label htmlFor="payout-holder-name">
-              Tên chủ tài khoản (tùy chọn — in hoa không dấu để Người mua đối chiếu)
+              Tên chủ tài khoản (tùy chọn)
             </Label>
             <Input
               id="payout-holder-name"

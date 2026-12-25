@@ -5,7 +5,6 @@ import { notFound } from 'next/navigation';
 import { Archive, ArrowRight } from 'lucide-react';
 import { BundleDetailInteractive } from '@/components/bundles/BundleDetailInteractive';
 import { BundleDetailSkeleton } from '@/components/bundles/detail/BundleDetailSkeleton';
-import { LegalNoticeBanner } from '@/components/layout/LegalNoticeBanner';
 import { ListingCard } from '@/components/listings/ListingCard';
 import { Skeleton } from '@/components/ui/skeleton';
 import { getOptionalUser } from '@/lib/dal/auth';
@@ -198,8 +197,7 @@ async function BundleDetailContent({
         >
           <Archive className="h-4 w-4 shrink-0 text-amber-700" />
           <span>
-            Combo này đã đóng — Đang ẩn khỏi bảng tin công khai và ảnh chia sẻ OpenGraph. Chỉ bạn
-            hoặc Ban điều hành mới nhìn thấy trang này.
+            Combo này đã đóng và không còn hiển thị công khai.
           </span>
         </div>
 
@@ -207,8 +205,6 @@ async function BundleDetailContent({
           {...privateInteractiveProps}
           isOwner={isOwner}
         />
-
-        <LegalNoticeBanner compact />
       </div>
     );
   }
@@ -264,20 +260,14 @@ async function BundleDetailContent({
       {nearbyListings.length > 0 ? (
         <section className="space-y-4 border-t border-slate-200/80 pt-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-lg font-bold tracking-tight text-slate-900">
-                Các món đồ khác đang pass gần {detail.landmarkShortName}
-              </h2>
-              <p className="text-xs text-slate-500">
-                Khám phá thêm giáo trình &amp; đồ trọ phi lợi nhuận quanh khu vực{' '}
-                {HANOI_DISTRICT_LABELS[detail.bundle.hanoiDistrict]}
-              </p>
-            </div>
+            <h2 className="text-lg font-bold tracking-tight text-slate-900">
+              Tin khác gần {detail.landmarkShortName}
+            </h2>
             <Link
               href={`/search?district=${detail.bundle.hanoiDistrict}`}
               className="inline-flex items-center gap-1 text-xs font-bold text-[#059669] hover:underline"
             >
-              Xem thêm quanh đây
+              Xem thêm
               <ArrowRight className="h-3.5 w-3.5" />
             </Link>
           </div>
@@ -288,8 +278,6 @@ async function BundleDetailContent({
           </div>
         </section>
       ) : null}
-
-      <LegalNoticeBanner compact />
     </div>
   );
 }

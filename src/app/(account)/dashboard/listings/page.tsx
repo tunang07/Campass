@@ -1,18 +1,9 @@
-import { redirect } from 'next/navigation';
 import { MyListingsManager } from '@/components/listings/MyListingsManager';
-import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
+import { requireAccountPageUser } from '@/lib/dal/page-guard';
 import { listSellerListingsForDashboard } from '@/modules/catalog';
 
 export default async function DashboardListingsPage(): Promise<React.JSX.Element> {
-  let profile: Awaited<ReturnType<typeof requireUser>>;
-  try {
-    profile = await requireUser();
-  } catch (error) {
-    if (isDalAuthorizationError(error) && error.code === 'ONBOARDING_REQUIRED') {
-      redirect('/onboarding');
-    }
-    redirect('/login?next=/dashboard/listings');
-  }
+  const profile = await requireAccountPageUser('/dashboard/listings');
 
   const rows = await listSellerListingsForDashboard(profile.id);
 

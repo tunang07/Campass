@@ -9,7 +9,6 @@ import { ListingViewTracker } from '@/components/listings/ListingViewTracker';
 import { ListingCard } from '@/components/listings/ListingCard';
 import type { SafeSpotChoice } from '@/components/appointments/MeetupProposalSheet';
 import { Skeleton } from '@/components/ui/skeleton';
-import { evaluateDynamicAgeTier } from '@/lib/age-guard';
 import { formatVnDateTime } from '@/lib/datetime-vn';
 import {
   buildBreadcrumbJsonLd,
@@ -292,6 +291,215 @@ function ListingViewerActionColumn({
   );
 }
 
+type ListingCardItemProp = React.ComponentProps<typeof ListingCard>['item'];
+
+function ListingDetailView({
+  item,
+  landmarks,
+  viewer,
+  activeGiveawayHold,
+  activePriceOffer,
+  sellerOtherItems,
+  similarItems,
+  statusOverride,
+  includeJsonLd = false,
+  showProvenanceBadges = false,
+}: {
+  item: CachedPublicListingDetailDto;
+  landmarks: PublicLandmarkDto[];
+  viewer: AuthenticatedDalUser | null;
+  activeGiveawayHold: Awaited<ReturnType<typeof getActiveGiveawayHoldForUser>>;
+  activePriceOffer: Awaited<
+    ReturnType<typeof getActivePriceOfferForListingBuyer>
+  >;
+  sellerOtherItems: ListingCardItemProp[];
+  similarItems: ListingCardItemProp[];
+  statusOverride?: string;
+  includeJsonLd?: boolean;
+  showProvenanceBadges?: boolean;
+}): React.JSX.Element {
+  const shortCategoryName = getCategoryLabel(
+    item.categorySlug,
+    item.categoryName
+  );
+  const shortLandmarkName = formatLandmarkCardShortName(item.landmarkShortName);
+  const specRows = buildSpecRows(item);
+
+  const jsonLd = includeJsonLd
+    ? buildListingProductJsonLd({
+        id: item.id,
+        slug: item.slug,
+        title: stripGiveawayTitlePrefix(item.title),
+        description: item.description,
+        images: item.images.map((img) => img.url),
+        priceVnd: item.priceVnd,
+        isGiveaway: item.isGiveaway,
+        status: item.status,
+        condition: item.condition,
+        categoryName: shortCategoryName,
+        sellerName: item.sellerFullName,
+        landmarkName: item.landmarkName,
+      })
+    : null;
+
+  const breadcrumbJsonLd = includeJsonLd
+    ? buildBreadcrumbJsonLd([
+        { name: 'Trang chủ CamPass', path: '/' },
+        {
+          name: shortCategoryName,
+          path: `/search?category=${encodeURIComponent(item.categorySlug)}`,
+        },
+        {
+          name: stripGiveawayTitlePrefix(item.title),
+          path: `/items/${encodeURIComponent(item.slug)}`,
+        },
+      ])
+    : null;
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-8 px-3.5 py-4 pb-24 sm:px-6 lg:py-6 lg:pb-12">
+      {jsonLd && breadcrumbJsonLd ? (
+        <>
+          <script type="application/ld+json">
+            {serializeSafeJsonLd(jsonLd)}
+          </script>
+          <script type="application/ld+json">
+            {serializeSafeJsonLd(breadcrumbJsonLd)}
+          </script>
+        </>
+      ) : null}
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <nav
+          aria-label="Breadcrumb"
+          className="flex flex-wrap items-center gap-2 text-xs text-zinc-500"
+        >
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1 font-medium text-zinc-600 hover:text-zinc-900"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Trang chủ
+          </Link>
+          <span>/</span>
+          <Link
+            href={`/search?category=${item.categorySlug}`}
+            className="hover:text-slate-900 hover:underline"
+          >
+            {shortCategoryName}
+          </Link>
+        </nav>
+
+        {showProvenanceBadges ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {item.passGeneration >= 2 ? (
+              <span className="inline-flex items-center rounded-full border border-emerald-200 bg-[#ECFDF5] px-2.5 py-0.5 text-[11px] font-semibold text-[#047857]">
+                Đời chủ thứ {item.passGeneration}
+              </span>
+            ) : null}
+            {item.listingLane === 'NEW_DORM_ESSENTIALS' ? (
+              <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-[#B45309]">
+                Tiện ích trọ mới
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      <div className="grid items-start gap-6 lg:grid-cols-12">
+        <div className="space-y-5 lg:col-span-7">
+          <ListingGallery
+            images={item.images}
+            title={stripGiveawayTitlePrefix(item.title)}
+            categoryName={shortCategoryName}
+            categorySlug={item.categorySlug}
+            landmarkShortName={shortLandmarkName}
+          />
+
+          <section className="rounded-xl border border-zinc-200 bg-white p-5">
+            <h2 className="mb-3 text-sm font-semibold text-zinc-900">
+              Thông tin chi tiết
+            </h2>
+            <dl className="grid grid-cols-1 gap-x-6 gap-y-2.5 text-xs sm:grid-cols-2">
+              {specRows.map((row) => (
+                <div
+                  key={row.label}
+                  className="flex justify-between gap-3 border-b border-zinc-100 pb-2 sm:flex-col sm:gap-0.5"
+                >
+                  <dt className="text-zinc-500">{row.label}</dt>
+                  <dd className="font-medium text-zinc-900">{row.value}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+
+          <section className="space-y-2.5 rounded-xl border border-zinc-200 bg-white p-5">
+            <h2 className="text-sm font-semibold text-zinc-900">
+              Mô tả từ người đăng
+            </h2>
+            <p className="whitespace-pre-line text-sm leading-relaxed text-zinc-700">
+              {item.description}
+            </p>
+          </section>
+        </div>
+
+        <div className="lg:col-span-5">
+          <ListingViewerActionColumn
+            item={item}
+            landmarks={landmarks}
+            viewer={viewer}
+            activeGiveawayHold={activeGiveawayHold}
+            activePriceOffer={activePriceOffer}
+            statusOverride={statusOverride}
+          />
+        </div>
+      </div>
+
+      {sellerOtherItems.length > 0 ? (
+        <section className="space-y-3 border-t border-zinc-200 pt-6">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-base font-semibold tracking-tight text-zinc-900">
+              Tin đăng khác của {item.sellerFullName}
+            </h2>
+            <Link
+              href={`/u/${item.sellerUsername.toLowerCase()}`}
+              className="text-xs font-medium text-[#047857] hover:underline"
+            >
+              Xem trang cá nhân →
+            </Link>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5 md:grid-cols-4">
+            {sellerOtherItems.map((other) => (
+              <ListingCard key={other.id} item={other} />
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {similarItems.length > 0 ? (
+        <section className="space-y-3 border-t border-zinc-200 pt-6">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-base font-semibold tracking-tight text-zinc-900">
+              Tin tương tự tại {HANOI_DISTRICT_LABELS[item.hanoiDistrict]}
+            </h2>
+            <Link
+              href={`/search?district=${item.hanoiDistrict}`}
+              className="text-xs font-medium text-[#047857] hover:underline"
+            >
+              Xem thêm →
+            </Link>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5 md:grid-cols-4">
+            {similarItems.map((sim) => (
+              <ListingCard key={sim.id} item={sim} />
+            ))}
+          </div>
+        </section>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * Fallback động dành riêng cho chủ tin / Admin xem trước tin ở trạng thái
  * `PENDING_REVIEW` hoặc `PAUSED_EXPIRED` (không nằm trong public cache).
@@ -370,8 +578,7 @@ async function PrivateOwnerListingFallback({
     sellerTrustScore: rawItem.sellerTrustScore,
     sellerMannerTempCelsius: rawItem.sellerMannerTempCelsius,
     sellerCompletedPasses: rawItem.sellerCompletedPasses,
-    sellerIsMinor1617:
-      evaluateDynamicAgeTier(rawItem.sellerDateOfBirth) === 'MINOR_16_17',
+    sellerIsMinor1617: rawItem.sellerIsMinor1617,
   };
 
   const [sellerOtherRes, similarAreaRes, activeGiveawayHold, activePriceOffer] =
@@ -396,125 +603,17 @@ async function PrivateOwnerListingFallback({
     .filter((candidate) => candidate.id !== rawItem.id)
     .slice(0, 4);
 
-  const shortCategoryName = getCategoryLabel(
-    publicLikeDto.categorySlug,
-    publicLikeDto.categoryName
-  );
-  const shortLandmarkName = formatLandmarkCardShortName(
-    publicLikeDto.landmarkShortName
-  );
-  const specRows = buildSpecRows(publicLikeDto);
-
   return (
-    <div className="mx-auto max-w-6xl space-y-8 px-3.5 py-4 pb-24 sm:px-6 lg:py-6 lg:pb-12">
-      <nav
-        aria-label="Breadcrumb"
-        className="flex flex-wrap items-center gap-2 text-xs text-zinc-500"
-      >
-        <Link
-          href="/"
-          className="inline-flex items-center gap-1 font-medium text-zinc-600 hover:text-zinc-900"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          Trang chủ
-        </Link>
-        <span>/</span>
-        <Link
-          href={`/search?category=${publicLikeDto.categorySlug}`}
-          className="hover:text-slate-900 hover:underline"
-        >
-          {shortCategoryName}
-        </Link>
-      </nav>
-
-      <div className="grid items-start gap-6 lg:grid-cols-12">
-        <div className="space-y-5 lg:col-span-7">
-          <ListingGallery
-            images={publicLikeDto.images}
-            title={stripGiveawayTitlePrefix(publicLikeDto.title)}
-            categoryName={shortCategoryName}
-            categorySlug={publicLikeDto.categorySlug}
-            landmarkShortName={shortLandmarkName}
-          />
-          <section className="rounded-xl border border-zinc-200 bg-white p-5">
-            <h2 className="mb-3 text-sm font-semibold text-zinc-900">
-              Thông tin chi tiết
-            </h2>
-            <dl className="grid grid-cols-1 gap-x-6 gap-y-2.5 text-xs sm:grid-cols-2">
-              {specRows.map((row) => (
-                <div
-                  key={row.label}
-                  className="flex justify-between gap-3 border-b border-zinc-100 pb-2 sm:flex-col sm:gap-0.5"
-                >
-                  <dt className="text-zinc-500">{row.label}</dt>
-                  <dd className="font-medium text-zinc-900">{row.value}</dd>
-                </div>
-              ))}
-            </dl>
-          </section>
-          <section className="space-y-2.5 rounded-xl border border-zinc-200 bg-white p-5">
-            <h2 className="text-sm font-semibold text-zinc-900">
-              Mô tả từ người đăng
-            </h2>
-            <p className="whitespace-pre-line text-sm leading-relaxed text-zinc-700">
-              {publicLikeDto.description}
-            </p>
-          </section>
-        </div>
-        <div className="lg:col-span-5">
-          <ListingViewerActionColumn
-            item={publicLikeDto}
-            landmarks={landmarks}
-            viewer={viewer}
-            activeGiveawayHold={activeGiveawayHold}
-            activePriceOffer={activePriceOffer}
-            statusOverride={rawItem.status}
-          />
-        </div>
-      </div>
-
-      {sellerOtherItems.length > 0 ? (
-        <section className="space-y-3 border-t border-zinc-200 pt-6">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-base font-semibold tracking-tight text-zinc-900">
-              Tin đăng khác của {publicLikeDto.sellerFullName}
-            </h2>
-            <Link
-              href={`/u/${publicLikeDto.sellerUsername.toLowerCase()}`}
-              className="text-xs font-medium text-[#047857] hover:underline"
-            >
-              Xem trang cá nhân →
-            </Link>
-          </div>
-          <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5 md:grid-cols-4">
-            {sellerOtherItems.map((other) => (
-              <ListingCard key={other.id} item={other} />
-            ))}
-          </div>
-        </section>
-      ) : null}
-
-      {similarItems.length > 0 ? (
-        <section className="space-y-3 border-t border-zinc-200 pt-6">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-base font-semibold tracking-tight text-zinc-900">
-              Tin tương tự tại {HANOI_DISTRICT_LABELS[publicLikeDto.hanoiDistrict]}
-            </h2>
-            <Link
-              href={`/search?district=${publicLikeDto.hanoiDistrict}`}
-              className="text-xs font-medium text-[#047857] hover:underline"
-            >
-              Xem thêm →
-            </Link>
-          </div>
-          <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5 md:grid-cols-4">
-            {similarItems.map((sim) => (
-              <ListingCard key={sim.id} item={sim} />
-            ))}
-          </div>
-        </section>
-      ) : null}
-    </div>
+    <ListingDetailView
+      item={publicLikeDto}
+      landmarks={landmarks}
+      viewer={viewer}
+      activeGiveawayHold={activeGiveawayHold}
+      activePriceOffer={activePriceOffer}
+      sellerOtherItems={sellerOtherItems}
+      similarItems={similarItems}
+      statusOverride={rawItem.status}
+    />
   );
 }
 
@@ -566,165 +665,18 @@ async function ListingDetailContent({
       : Promise.resolve(null),
   ]);
 
-  const shortCategoryName = getCategoryLabel(
-    item.categorySlug,
-    item.categoryName
-  );
-  const shortLandmarkName = formatLandmarkCardShortName(item.landmarkShortName);
-  const specRows = buildSpecRows(item);
-  const jsonLd = buildListingProductJsonLd({
-    id: item.id,
-    slug: item.slug,
-    title: stripGiveawayTitlePrefix(item.title),
-    description: item.description,
-    images: item.images.map((img) => img.url),
-    priceVnd: item.priceVnd,
-    isGiveaway: item.isGiveaway,
-    status: item.status,
-    condition: item.condition,
-    categoryName: shortCategoryName,
-    sellerName: item.sellerFullName,
-    landmarkName: item.landmarkName,
-  });
-  const breadcrumbJsonLd = buildBreadcrumbJsonLd([
-    { name: 'Trang chủ CamPass', path: '/' },
-    { name: shortCategoryName, path: `/search?category=${encodeURIComponent(item.categorySlug)}` },
-    { name: stripGiveawayTitlePrefix(item.title), path: `/items/${encodeURIComponent(item.slug)}` },
-  ]);
-
   return (
-    <div className="mx-auto max-w-6xl space-y-8 px-3.5 py-4 pb-24 sm:px-6 lg:py-6 lg:pb-12">
-      <script type="application/ld+json">{serializeSafeJsonLd(jsonLd)}</script>
-      <script type="application/ld+json">
-        {serializeSafeJsonLd(breadcrumbJsonLd)}
-      </script>
-      {/* Breadcrumb + Anonymous Pass-Chain / Lane Provenance */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <nav
-          aria-label="Breadcrumb"
-          className="flex flex-wrap items-center gap-2 text-xs text-zinc-500"
-        >
-          <Link
-            href="/"
-            className="inline-flex items-center gap-1 font-medium text-zinc-600 hover:text-zinc-900"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Trang chủ
-          </Link>
-          <span>/</span>
-          <Link
-            href={`/search?category=${item.categorySlug}`}
-            className="hover:text-slate-900 hover:underline"
-          >
-            {shortCategoryName}
-          </Link>
-        </nav>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {item.passGeneration >= 2 ? (
-            <span className="inline-flex items-center rounded-full border border-emerald-200 bg-[#ECFDF5] px-2.5 py-0.5 text-[11px] font-semibold text-[#047857]">
-              ♻️ Đời chủ thứ {item.passGeneration} trên CamPass
-            </span>
-          ) : null}
-          {item.listingLane === 'NEW_DORM_ESSENTIALS' ? (
-            <span className="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-semibold text-sky-800">
-              🆕 Tiện Ích Trọ Mới
-            </span>
-          ) : null}
-        </div>
-      </div>
-
-      {/* Split Layout: Cột trái 7/12 (Cached Public Shell) | Cột phải 5/12 (Suspense Viewer State) */}
-      <div className="grid items-start gap-6 lg:grid-cols-12">
-        <div className="space-y-5 lg:col-span-7">
-          <ListingGallery
-            images={item.images}
-            title={stripGiveawayTitlePrefix(item.title)}
-            categoryName={shortCategoryName}
-            categorySlug={item.categorySlug}
-            landmarkShortName={shortLandmarkName}
-          />
-
-          <section className="rounded-xl border border-zinc-200 bg-white p-5">
-            <h2 className="mb-3 text-sm font-semibold text-zinc-900">
-              Thông tin chi tiết
-            </h2>
-            <dl className="grid grid-cols-1 gap-x-6 gap-y-2.5 text-xs sm:grid-cols-2">
-              {specRows.map((row) => (
-                <div
-                  key={row.label}
-                  className="flex justify-between gap-3 border-b border-zinc-100 pb-2 sm:flex-col sm:gap-0.5"
-                >
-                  <dt className="text-zinc-500">{row.label}</dt>
-                  <dd className="font-medium text-zinc-900">{row.value}</dd>
-                </div>
-              ))}
-            </dl>
-          </section>
-
-          <section className="space-y-2.5 rounded-xl border border-zinc-200 bg-white p-5">
-            <h2 className="text-sm font-semibold text-zinc-900">
-              Mô tả từ người đăng
-            </h2>
-            <p className="whitespace-pre-line text-sm leading-relaxed text-zinc-700">
-              {item.description}
-            </p>
-          </section>
-        </div>
-
-        <div className="lg:col-span-5">
-          <ListingViewerActionColumn
-            item={item}
-            landmarks={referenceData.landmarks}
-            viewer={viewer}
-            activeGiveawayHold={activeGiveawayHold}
-            activePriceOffer={activePriceOffer}
-          />
-        </div>
-      </div>
-
-      {sellerOtherItems.length > 0 ? (
-        <section className="space-y-3 border-t border-zinc-200 pt-6">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-base font-semibold tracking-tight text-zinc-900">
-              Tin đăng khác của {item.sellerFullName}
-            </h2>
-            <Link
-              href={`/u/${item.sellerUsername.toLowerCase()}`}
-              className="text-xs font-medium text-[#047857] hover:underline"
-            >
-              Xem trang cá nhân →
-            </Link>
-          </div>
-          <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5 md:grid-cols-4">
-            {sellerOtherItems.map((other) => (
-              <ListingCard key={other.id} item={other} />
-            ))}
-          </div>
-        </section>
-      ) : null}
-
-      {similarItems.length > 0 ? (
-        <section className="space-y-3 border-t border-zinc-200 pt-6">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-base font-semibold tracking-tight text-zinc-900">
-              Tin tương tự tại {HANOI_DISTRICT_LABELS[item.hanoiDistrict]}
-            </h2>
-            <Link
-              href={`/search?district=${item.hanoiDistrict}`}
-              className="text-xs font-medium text-[#047857] hover:underline"
-            >
-              Xem thêm →
-            </Link>
-          </div>
-          <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5 md:grid-cols-4">
-            {similarItems.map((sim) => (
-              <ListingCard key={sim.id} item={sim} />
-            ))}
-          </div>
-        </section>
-      ) : null}
-    </div>
+    <ListingDetailView
+      item={item}
+      landmarks={referenceData.landmarks}
+      viewer={viewer}
+      activeGiveawayHold={activeGiveawayHold}
+      activePriceOffer={activePriceOffer}
+      sellerOtherItems={sellerOtherItems}
+      similarItems={similarItems}
+      includeJsonLd
+      showProvenanceBadges
+    />
   );
 }
 

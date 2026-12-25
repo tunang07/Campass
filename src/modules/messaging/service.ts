@@ -19,6 +19,10 @@ import {
   optionalIdempotencyKeySchema,
   runWithTransactionalIdempotency,
 } from '@/lib/idempotency';
+import {
+  isSafeCdnMediaUrl,
+  resolveVerifiedAssetMediaUrl,
+} from '@/lib/media/safe-media-url';
 import { inspectChatMessageSafety } from '@/lib/moderation';
 import { consumeRateLimit } from '@/lib/rate-limit';
 import { recordTelemetryEvent } from '@/lib/telemetry';
@@ -32,7 +36,6 @@ import {
   type MediaAssetReference,
 } from '@/modules/media';
 import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/lib/outbox';
-import { emitRealtimePgNotify } from '@/lib/realtime/pg-notify';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
 export interface PublicChatMessageAttachment {
@@ -56,15 +59,10 @@ export interface PublicChatMessageMetadata {
 }
 
 function isSafeChatAttachmentUrl(rawUrl: string): boolean {
-  const trimmed = rawUrl.trim();
-  if (!trimmed || trimmed.length > 2048) return false;
-  if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
+  return isSafeCdnMediaUrl(rawUrl, {
+    allowLocalDemoPaths: true,
+    allowDevDataImage: process.env.NODE_ENV !== 'production',
+  });
 }
 
 /**
@@ -252,7 +250,7 @@ export interface DraftListingChatContextDto {
   sellerId: string;
   sellerFullName: string;
   sellerUsername: string;
-  sellerDateOfBirth: string;
+  sellerIsMinor1617: boolean;
   sellerIsEduVerified: boolean;
 }
 
@@ -397,7 +395,8 @@ export async function resolveConversationOrDraftListingForBuyer(
       sellerId: item.sellerId,
       sellerFullName: found.sellerFullName,
       sellerUsername: found.sellerUsername,
-      sellerDateOfBirth: found.sellerDateOfBirth,
+      sellerIsMinor1617:
+        evaluateDynamicAgeTier(found.sellerDateOfBirth, now) === 'MINOR_16_17',
       sellerIsEduVerified: found.sellerIsEduVerified,
     },
   });
@@ -538,10 +537,7 @@ export const sendMessageSchema = z
       .max(1000, 'Tin nhắn tối đa 1000 ký tự')
       .optional()
       .default(''),
-    messageType: z
-      .enum(['TEXT', 'IMAGE', 'PRICE_OFFER', 'MEETUP_PROPOSAL'])
-      .default('TEXT'),
-    offeredPriceVnd: z.number().int().min(0).max(50_000_000).optional(),
+    messageType: z.enum(['TEXT', 'IMAGE']).default('TEXT'),
     attachments: z
       .array(chatAttachmentInputSchema)
       .max(3, 'Mỗi tin nhắn đính kèm tối đa 3 ảnh')
@@ -713,15 +709,9 @@ export async function sendChatMessageForUser(
 
         verifiedAttachments = attachRes.data.assets.map((asset, idx) => {
           const reqAtt = parsed.data.attachments[idx];
-          const resolvedUrl =
-            asset.publicUrl && isSafeChatAttachmentUrl(asset.publicUrl)
-              ? asset.publicUrl
-              : reqAtt?.url && isSafeChatAttachmentUrl(reqAtt.url)
-                ? reqAtt.url
-                : `https://ik.imagekit.io/campass/${asset.storageKey}`;
           return {
             assetId: asset.id,
-            url: resolvedUrl,
+            url: resolveVerifiedAssetMediaUrl(asset),
             storageKey: asset.storageKey,
             width: asset.width ?? reqAtt?.width ?? null,
             height: asset.height ?? reqAtt?.height ?? null,
@@ -733,9 +723,6 @@ export async function sendChatMessageForUser(
         verifiedAttachments.length > 0 ? 'IMAGE' : parsed.data.messageType;
 
       const rawMetadata: Record<string, unknown> = {};
-      if (parsed.data.offeredPriceVnd !== undefined) {
-        rawMetadata.offeredPriceVnd = parsed.data.offeredPriceVnd;
-      }
       if (verifiedAttachments.length > 0) {
         rawMetadata.attachments = verifiedAttachments;
       }
@@ -782,21 +769,6 @@ export async function sendChatMessageForUser(
       });
 
       const sanitizedMeta = sanitizePublicMessageMetadata(createdMsg.metadata);
-      await emitRealtimePgNotify(tx, {
-        type: 'CHAT_MESSAGE_CREATED',
-        targetUserIds: [conv.buyerId, conv.sellerId],
-        conversationId: conv.id,
-        message: {
-          id: createdMsg.id,
-          senderId: createdMsg.senderId,
-          messageType: createdMsg.messageType,
-          content: createdMsg.content,
-          metadata: sanitizedMeta
-            ? (sanitizedMeta as unknown as Record<string, unknown>)
-            : null,
-          createdAt: createdMsg.createdAt.toISOString(),
-        },
-      });
 
       return actionOk({
         id: createdMsg.id,
@@ -1275,6 +1247,8 @@ export async function listMyConversationsPreviewForUser(
       buyerId: conversations.buyerId,
       sellerId: conversations.sellerId,
       lastMessageAt: conversations.lastMessageAt,
+      lastMessagePreview: conversations.lastMessagePreview,
+      lastMessageSenderId: conversations.lastMessageSenderId,
       listingTitle: listings.title,
       listingSlug: listings.slug,
       priceVnd: listings.priceVnd,
@@ -1302,9 +1276,11 @@ export async function listMyConversationsPreviewForUser(
       )
     )
   );
-  const convIds = convRows.map((c) => c.id);
+  const missingPreviewConvIds = convRows
+    .filter((c) => !c.lastMessagePreview || !c.lastMessageSenderId)
+    .map((c) => c.id);
 
-  const [cpUsers, latestByConv] = await Promise.all([
+  const [cpUsers, fallbackLatestByConv] = await Promise.all([
     database
       .select({
         id: users.id,
@@ -1314,7 +1290,14 @@ export async function listMyConversationsPreviewForUser(
       .from(users)
       .where(inArray(users.id, counterpartyIds))
       .limit(20),
-    fetchLatestMessagePerConversation(convIds, database),
+    missingPreviewConvIds.length > 0
+      ? fetchLatestMessagePerConversation(missingPreviewConvIds, database)
+      : Promise.resolve(
+          new Map<
+            string,
+            { id: string; senderId: string; content: string; createdAt: Date }
+          >()
+        ),
   ]);
 
   const cpMap = new Map(
@@ -1324,7 +1307,23 @@ export async function listMyConversationsPreviewForUser(
   return actionOk(
     convRows.map((c) => {
       const cpId = c.buyerId === viewerUserId ? c.sellerId : c.buyerId;
-      const latest = latestByConv.get(c.id);
+      const fallbackLatest = fallbackLatestByConv.get(c.id);
+      const latestMessage =
+        c.lastMessagePreview && c.lastMessageSenderId
+          ? {
+              id: `preview:${c.id}:${c.lastMessageAt.getTime()}`,
+              senderId: c.lastMessageSenderId,
+              content: c.lastMessagePreview,
+              createdAtIso: c.lastMessageAt.toISOString(),
+            }
+          : fallbackLatest
+            ? {
+                id: fallbackLatest.id,
+                senderId: fallbackLatest.senderId,
+                content: fallbackLatest.content,
+                createdAtIso: fallbackLatest.createdAt.toISOString(),
+              }
+            : null;
       return {
         id: c.id,
         listingId: c.listingId,
@@ -1335,16 +1334,7 @@ export async function listMyConversationsPreviewForUser(
         counterpartyName: cpMap.get(cpId) ?? 'Thành viên CamPass',
         viewerId: viewerUserId,
         lastMessageAtIso: c.lastMessageAt.toISOString(),
-        messages: latest
-          ? [
-              {
-                id: latest.id,
-                senderId: latest.senderId,
-                content: latest.content,
-                createdAtIso: latest.createdAt.toISOString(),
-              },
-            ]
-          : [],
+        messages: latestMessage ? [latestMessage] : [],
       };
     })
   );
@@ -1612,6 +1602,8 @@ export async function loadMessagesWorkspaceForUser(
       buyerId: conversations.buyerId,
       sellerId: conversations.sellerId,
       lastMessageAt: conversations.lastMessageAt,
+      lastMessagePreview: conversations.lastMessagePreview,
+      lastMessageSenderId: conversations.lastMessageSenderId,
       unreadCountBuyer: conversations.unreadCountBuyer,
       unreadCountSeller: conversations.unreadCountSeller,
       listingTitle: listings.title,
@@ -1634,13 +1626,16 @@ export async function loadMessagesWorkspaceForUser(
     .limit(50);
 
   const convIds = myConvs.map((c) => c.id);
+  const missingPreviewConvIds = myConvs
+    .filter((c) => !c.lastMessagePreview || !c.lastMessageSenderId)
+    .map((c) => c.id);
   const counterpartyIds = Array.from(
     new Set(
       myConvs.map((c) => (c.buyerId === params.userId ? c.sellerId : c.buyerId))
     )
   );
 
-  const [counterpartyRows, latestMessageByConvId] =
+  const [counterpartyRows, fallbackLatestByConvId] =
     convIds.length > 0
       ? await Promise.all([
           database
@@ -1652,7 +1647,14 @@ export async function loadMessagesWorkspaceForUser(
             .from(users)
             .where(inArray(users.id, counterpartyIds))
             .limit(50),
-          fetchLatestMessagePerConversation(convIds, database),
+          missingPreviewConvIds.length > 0
+            ? fetchLatestMessagePerConversation(missingPreviewConvIds, database)
+            : Promise.resolve(
+                new Map<
+                  string,
+                  { id: string; senderId: string; content: string; createdAt: Date }
+                >()
+              ),
         ])
       : [
           [],
@@ -1661,6 +1663,21 @@ export async function loadMessagesWorkspaceForUser(
             { id: string; senderId: string; content: string; createdAt: Date }
           >(),
         ];
+
+  const latestMessageByConvId = new Map<
+    string,
+    { id: string; senderId: string; content: string; createdAt: Date }
+  >(fallbackLatestByConvId);
+  for (const c of myConvs) {
+    if (c.lastMessagePreview && c.lastMessageSenderId) {
+      latestMessageByConvId.set(c.id, {
+        id: `preview:${c.id}:${c.lastMessageAt.getTime()}`,
+        senderId: c.lastMessageSenderId,
+        content: c.lastMessagePreview,
+        createdAt: c.lastMessageAt,
+      });
+    }
+  }
 
   const selectedConv = draftListingContext
     ? null

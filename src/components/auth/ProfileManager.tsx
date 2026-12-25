@@ -50,7 +50,7 @@ export function ProfileManager({
     isEduVerified: boolean;
     trustScore: number;
     ageTier: string;
-    hasEncryptedPhoneV1: boolean;
+    hasPhoneOnFile: boolean;
   };
   maskedPhone: string | null;
   landmarks: DistrictLandmarkOption[];
@@ -188,7 +188,7 @@ export function ProfileManager({
                       : 'Nhập số điện thoại 10 số'
                   }
                 />
-                {profile.hasEncryptedPhoneV1 ? (
+                {profile.hasPhoneOnFile ? (
                   <div className="space-y-1.5">
                     <p className="flex items-center gap-1 text-xs text-emerald-700">
                       <Lock className="h-3 w-3 shrink-0" />

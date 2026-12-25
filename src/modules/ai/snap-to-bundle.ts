@@ -274,12 +274,16 @@ async function resolveVerifiedAssetWebpBytes(params: {
     return { ok: true, base64Webp: decoded.data.base64Webp };
   }
 
-  // Case 2: Live ImageKit URL — double-check against configured ImageKit endpoint (Anti-SSRF)
+  // Case 2: Live CDN URL — double-check against configured ImageKit or Cloudflare R2 CDN endpoint (Anti-SSRF)
+  const currentEnv = getEnv();
   const allowedEndpoint =
     params.configuredImageKitEndpoint ??
-    getEnv().NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT;
+    currentEnv.NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT;
+  const allowedR2Endpoint = currentEnv.NEXT_PUBLIC_R2_MEDIA_CDN_URL;
 
-  if (!isAllowedImageKitPosterUrl(verifiedUrl, allowedEndpoint)) {
+  if (
+    !isAllowedImageKitPosterUrl(verifiedUrl, allowedEndpoint, allowedR2Endpoint)
+  ) {
     return {
       ok: false,
       kind: 'security',

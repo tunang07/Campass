@@ -3,6 +3,7 @@ import 'server-only';
 import { sql } from 'drizzle-orm';
 import { db, extractQueryRows } from '@/db';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
+import { outboxEvents } from '@/db/schema';
 import { invalidateListingCaches } from '@/lib/cache';
 import { metric, recordTelemetryEvent } from '@/lib/telemetry';
 
@@ -40,7 +41,19 @@ export async function probeDatabaseHealth(): Promise<void> {
 }
 
 /**
- * Thực thi các hàm SQL bảo trì 26 bảng cho Oracle Docker (không phụ thuộc `pg_cron`):
+ * Đếm số sự kiện Outbox bị đẩy vào hàng chờ `DEAD_LETTER` để cảnh báo vận hành.
+ */
+export async function getOutboxDeadLetterCount(): Promise<number> {
+  await ensureDatabaseReady();
+  const rows = await db
+    .select({ cnt: sql<number>`count(*)::int` })
+    .from(outboxEvents)
+    .where(sql`${outboxEvents.status} = 'DEAD_LETTER'`);
+  return Number(rows[0]?.cnt ?? 0);
+}
+
+/**
+ * Thực thi các hàm SQL bảo trì vòng đời 30 bảng PostgreSQL:
  * - `expire_appointments`: `public.campass_expire_stale_appointments()` (mỗi 5 phút)
  * - `nightly_cleanup`: `public.campass_nightly_cleanup()` (02:00 sáng hằng ngày trước khi backup)
  */

@@ -11,7 +11,10 @@ import type { AppDatabase } from '@/db';
 import { applyMigrationsToPglite } from '@/db/migrate-runner';
 import * as schema from '@/db/schema';
 import { DEMO_USERS, seedDatabase } from '@/db/seed';
-import { buildBreadcrumbJsonLd } from '@/lib/seo/json-ld';
+import {
+  buildBreadcrumbJsonLd,
+  buildListingProductJsonLd,
+} from '@/lib/seo/json-ld';
 import { repassCompletedItemForBuyer } from '@/modules/catalog';
 import {
   completeOnboardingForIdentity,
@@ -272,9 +275,33 @@ describe('Stage 12 & 13 Integration — Anonymous Pass-Chain (Gen 1 -> Gen 2 -> 
     // 3. SEO & PWA builders
     const robotsCfg = robots();
     expect(robotsCfg.sitemap).toContain('/sitemap.xml');
+    const firstRule = Array.isArray(robotsCfg.rules)
+      ? robotsCfg.rules[0]
+      : robotsCfg.rules;
+    expect(firstRule?.allow).toContain('/safety');
+    expect(firstRule?.allow).not.toContain('/about');
+    expect(firstRule?.disallow).toContain('/login');
+
     const pwaManifest = manifest();
     expect(pwaManifest.display).toBe('standalone');
-    expect(pwaManifest.theme_color).toBe('#047857');
+    expect(pwaManifest.theme_color).toBe('#065F46');
+    expect(pwaManifest.icons?.[0]?.src).toBe('/icon.svg');
+
+    const productLd = buildListingProductJsonLd({
+      id: '00000000-0000-4000-8000-000000000123',
+      slug: 'giai-tich-1',
+      title: 'Giáo trình Giải tích 1',
+      description: 'Còn mới 95%',
+      images: ['/images/demo/giai-tich-bach-khoa.jpg'],
+      priceVnd: 35_000,
+      isGiveaway: false,
+      status: 'ACTIVE',
+      originUrl: 'https://campass.doantunanghy.dpdns.org',
+    });
+    expect(productLd.image).toEqual([
+      'https://campass.doantunanghy.dpdns.org/images/demo/giai-tich-bach-khoa.jpg',
+    ]);
+
     const bc = buildBreadcrumbJsonLd(
       [
         { name: 'Trang chủ', path: '/' },

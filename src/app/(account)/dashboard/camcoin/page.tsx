@@ -1,15 +1,11 @@
 import Link from 'next/link';
-import { redirect } from 'next/navigation';
 import { Coins, Lock, ShieldCheck, Zap } from 'lucide-react';
-import {
-  getAuthenticatedIdentity,
-  getCurrentUserProfile,
-} from '@/lib/auth/session';
+import { requireAccountPageUser } from '@/lib/dal/page-guard';
 import { getUserCamCoinStatement } from '@/modules/camcoin';
 import { formatVnDateTime } from '@/lib/datetime-vn';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 
 const CAMCOIN_ACTION_LABELS: Record<string, string> = {
   WELCOME_GRANT: 'Thưởng chào mừng',
@@ -22,15 +18,7 @@ const CAMCOIN_ACTION_LABELS: Record<string, string> = {
 };
 
 export default async function DashboardCamCoinPage(): Promise<React.JSX.Element> {
-  const identity = await getAuthenticatedIdentity();
-  if (!identity) {
-    redirect('/login?next=/dashboard/camcoin');
-  }
-
-  const profile = await getCurrentUserProfile();
-  if (!profile) {
-    redirect('/onboarding');
-  }
+  const profile = await requireAccountPageUser('/dashboard/camcoin');
 
   const statement = await getUserCamCoinStatement(profile.id);
 
@@ -50,14 +38,14 @@ export default async function DashboardCamCoinPage(): Promise<React.JSX.Element>
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div className="space-y-1">
             <Badge variant="neutral" className="border-slate-900/20 bg-slate-950/10 text-slate-950">
-              Điểm thưởng cộng đồng (không quy đổi tiền mặt)
+              Điểm thưởng nội bộ
             </Badge>
             <h1 className="flex items-center gap-2 text-2xl font-extrabold sm:text-3xl">
               <Coins className="h-7 w-7" />
-              Ví điểm uy tín CamCoin
+              Ví CamCoin
             </h1>
             <p className="text-xs font-medium text-slate-900/80">
-              Mọi lượt cộng và trừ điểm đều được ghi nhận minh bạch và không thể chỉnh sửa lại.
+              Dùng để đẩy tin ưu tiên 24 giờ và nhận thưởng khi hoạt động tích cực.
             </p>
           </div>
 
@@ -95,9 +83,7 @@ export default async function DashboardCamCoinPage(): Promise<React.JSX.Element>
         <Card>
           <CardContent className="p-4 text-xs">
             <p className="font-extrabold text-emerald-700">+15 CamCoin</p>
-            <p className="mt-1 text-slate-600">
-              Hoàn tất lịch hẹn đúng giờ (tối đa 1 lần/tuần giữa cùng hai người)
-            </p>
+            <p className="mt-1 text-slate-600">Hoàn tất lịch hẹn đúng giờ</p>
           </CardContent>
         </Card>
         <Card>
@@ -113,11 +99,8 @@ export default async function DashboardCamCoinPage(): Promise<React.JSX.Element>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <Lock className="h-4 w-4 text-emerald-600" />
-            Lịch sử cộng / trừ điểm CamCoin
+            Lịch sử điểm
           </CardTitle>
-          <CardDescription>
-            Khởi tạo mặc định: 100 CamCoin chào mừng thành viên mới.
-          </CardDescription>
         </CardHeader>
         <CardContent className="space-y-2.5">
           {statement.entries.length === 0 ? (

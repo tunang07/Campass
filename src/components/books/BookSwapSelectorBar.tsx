@@ -125,7 +125,7 @@ export function BookSwapSelectorBar({
             draft={neededDraft}
             onDraftChange={onNeededDraftChange}
             maxCourses={10}
-            placeholder="Gõ tên môn (Giải tích 1), tiếng lóng (gt1) hoặc mã môn (MI1111)..."
+            placeholder="Nhập tên môn hoặc mã học phần (VD: Giải tích 1, MI1111)..."
             chipTone="emerald"
             ariaLabel="Môn học kỳ tới bạn cần"
           />
@@ -169,11 +169,7 @@ export function BookSwapSelectorBar({
         )}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-        <p className="text-[11px] text-[#78716C]">
-          Gõ tên môn, tiếng lóng (gt1, dstt, ctdl...) hoặc mã môn đều khớp — ưu tiên gom từ 1 đàn
-          anh tại Safe-Spot.
-        </p>
+      <div className="flex justify-end pt-1">
         <Button
           type="submit"
           disabled={!canSubmit || isPending}
@@ -184,7 +180,7 @@ export function BookSwapSelectorBar({
           ) : (
             <Search className="h-4 w-4" />
           )}
-          Tìm đàn anh gom sách
+          Tìm sách khớp
         </Button>
       </div>
     </form>

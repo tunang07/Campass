@@ -24,6 +24,7 @@ import {
   type ListingImageItem,
   type ListingLane,
 } from '@/db/schema';
+import { evaluateDynamicAgeTier } from '@/lib/age-guard';
 import type { HanoiDistrict } from '@/lib/constants/hanoi';
 import { hmacSha256Hex, timingSafeEqualStrings } from '@/lib/crypto';
 import {
@@ -283,7 +284,7 @@ function buildTokenGroupCondition(group: HanoiSearchTokenGroup): SQL {
     if (allCleanPrefixTokens) {
       const tsQueryLiteral = tokens.map((t) => `${t}:*`).join(' & ');
       return or(
-        sql`to_tsvector('simple', COALESCE(${listings.searchText}, '')) @@ to_tsquery('simple', ${tsQueryLiteral})`,
+        sql`"listings"."search_tsv" @@ to_tsquery('simple', ${tsQueryLiteral})`,
         combinedIlike
       )!;
     }
@@ -980,9 +981,12 @@ export async function getListingDetailBySlug(
 
   const row = rows[0];
   if (!row) return null;
-  const parsedMannerTemp = Number(row.sellerMannerTempCelsius);
+  const { sellerDateOfBirth, ...safeRow } = row;
+  const parsedMannerTemp = Number(safeRow.sellerMannerTempCelsius);
   return {
-    ...row,
+    ...safeRow,
+    sellerIsMinor1617:
+      evaluateDynamicAgeTier(sellerDateOfBirth) === 'MINOR_16_17',
     sellerMannerTempCelsius: Number.isFinite(parsedMannerTemp)
       ? parsedMannerTemp
       : 36.5,

@@ -11,14 +11,14 @@ import {
   extractQueryRows,
 } from '../src/db/index';
 import { runDatabaseMigrations } from '../src/db/migrate-runner';
-import { putObjectToOciS3 } from '../src/lib/oci/s3-sigv4';
+import { putObjectToS3 } from '../src/lib/storage/s3-sigv4';
 import {
   decryptBackupStream,
   encryptBackupStream,
 } from './lib/authenticated-backup-stream.mjs';
 
 /**
- * Đầy đủ 26/26 bảng nghiệp vụ của CamPass (Phase 2..E5 & Migration 0013)
+ * Đầy đủ 30/30 bảng nghiệp vụ của CamPass
  * được sắp xếp theo đúng thứ tự phụ thuộc khóa ngoại (parent -> child) để
  * khôi phục tuần tự không vấp lỗi FK constraint.
  */
@@ -67,7 +67,7 @@ export interface VerifiedSnapshotPayload {
 
 /**
  * Đọc, giải mã luồng `CAMPASS_BK_V2` (AES-256-GCM 64KB), giải nén gzip và kiểm chứng
- * toàn vẹn 100% đủ 26 bảng nghiệp vụ + tổng số bản ghi của tệp snapshot.
+ * toàn vẹn 100% đủ 30 bảng nghiệp vụ + tổng số bản ghi của tệp snapshot.
  */
 export async function verifyEncryptedSnapshotFile(params: {
   filePath: string;
@@ -128,14 +128,17 @@ async function main(): Promise<void> {
   dotenv.config({ path: path.resolve(process.cwd(), '.env.local'), quiet: true });
   dotenv.config({ path: path.resolve(process.cwd(), '.env'), quiet: true });
 
-  const encryptionKey = (
-    process.env.BACKUP_ENCRYPTION_KEY ??
-    process.env.ENCRYPTION_KEY_V1_HEX ??
-    ''
-  ).trim();
+  // MED-09: Tách biệt tuyệt đối khóa backup khỏi khóa mã hóa PII live (Key Separation)
+  const encryptionKey = (process.env.BACKUP_ENCRYPTION_KEY ?? '').trim();
   if (!encryptionKey) {
     throw new Error(
-      'Missing BACKUP_ENCRYPTION_KEY or ENCRYPTION_KEY_V1_HEX for encrypted snapshot.'
+      'Missing BACKUP_ENCRYPTION_KEY for encrypted snapshot (refusing to fall back to live PII ENCRYPTION_KEY_V1_HEX).'
+    );
+  }
+  const livePiiKey = (process.env.ENCRYPTION_KEY_V1_HEX ?? '').trim();
+  if (livePiiKey.length > 0 && encryptionKey === livePiiKey) {
+    throw new Error(
+      'BACKUP_ENCRYPTION_KEY must be distinct from ENCRYPTION_KEY_V1_HEX (key separation required).'
     );
   }
 
@@ -156,8 +159,8 @@ async function main(): Promise<void> {
     }
 
     const snapshot: VerifiedSnapshotPayload = {
-      project: 'CAMPASS-HN-V5',
-      version: '5.5.0',
+      project: 'CAMPASS-HN',
+      version: '5.0.0',
       format: 'CAMPASS_BK_V2',
       createdAt: new Date().toISOString(),
       tableCount: TABLES_IN_BACKUP_ORDER.length,
@@ -179,41 +182,35 @@ async function main(): Promise<void> {
       encryptionKey
     );
 
-    // Kiểm chứng giải mã & tính toàn vẹn đủ 26 bảng ngay lập tức (Round-Trip Restore Proof)
+    // Kiểm chứng giải mã & tính toàn vẹn đủ 30 bảng ngay lập tức (Round-Trip Restore Proof)
     const verified = await verifyEncryptedSnapshotFile({
       filePath: outFile,
       passphrase: encryptionKey,
       expectedTotalRows: totalRows,
     });
 
-    let ociBackupKey: string | null = null;
-    const ociEndpoint = (process.env.OCI_S3_ENDPOINT ?? '').trim();
-    const ociBackupBucket = (process.env.OCI_S3_BACKUP_BUCKET ?? '').trim();
-    const ociRegion = (process.env.OCI_S3_REGION ?? 'ap-singapore-1').trim();
-    const ociAccessKeyId = (process.env.OCI_S3_ACCESS_KEY_ID ?? '').trim();
-    const ociSecretAccessKey = (process.env.OCI_S3_SECRET_ACCESS_KEY ?? '').trim();
+    let r2BackupKey: string | null = null;
+    const r2Endpoint = (process.env.R2_S3_ENDPOINT ?? '').trim();
+    const r2BackupBucket = (process.env.R2_S3_BUCKET ?? '').trim();
+    const r2AccessKeyId = (process.env.R2_S3_ACCESS_KEY_ID ?? '').trim();
+    const r2SecretAccessKey = (process.env.R2_S3_SECRET_ACCESS_KEY ?? '').trim();
 
-    if (
-      ociEndpoint &&
-      ociBackupBucket &&
-      ociAccessKeyId &&
-      ociSecretAccessKey
-    ) {
+    if (r2Endpoint && r2BackupBucket && r2AccessKeyId && r2SecretAccessKey) {
       const stamp = new Date()
         .toISOString()
         .replace(/[:.]/g, '-')
         .replace('T', '_')
         .replace('Z', '');
-      ociBackupKey = `snapshots/campass-${stamp}.json.gz.cbk2`;
-      await putObjectToOciS3({
+      r2BackupKey = `backups/snapshots/campass-${stamp}.json.gz.cbk2`;
+      await putObjectToS3({
         config: {
-          endpoint: ociEndpoint,
-          region: ociRegion || 'ap-singapore-1',
-          bucket: ociBackupBucket,
-          accessKeyId: ociAccessKeyId,
-          secretAccessKey: ociSecretAccessKey,
+          endpoint: r2Endpoint,
+          region: 'auto',
+          bucket: r2BackupBucket,
+          accessKeyId: r2AccessKeyId,
+          secretAccessKey: r2SecretAccessKey,
         },
-        objectKey: ociBackupKey,
+        objectKey: r2BackupKey,
         body: fs.readFileSync(outFile),
         contentType: 'application/octet-stream',
         cacheControl: 'no-store',
@@ -226,8 +223,8 @@ async function main(): Promise<void> {
       totalRowsBackedUp: verified.totalRows,
       encryptedBytes: encStats.bytesOut,
       chunksProcessed: encStats.chunksProcessed,
-      ociBackupBucket: ociBackupKey ? ociBackupBucket : null,
-      ociBackupKey,
+      r2BackupBucket: r2BackupKey ? r2BackupBucket : null,
+      r2BackupKey,
     });
   } finally {
     await closeDatabaseConnections();

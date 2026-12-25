@@ -2,7 +2,8 @@ import { ImageResponse } from 'next/og';
 import { metric } from '@/lib/telemetry';
 import { db, type AppDatabase } from '@/db';
 import { HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
-import { DOMAIN_TOPOLOGY, getActiveCanonicalHost } from '@/lib/domain';
+import { formatVnDate } from '@/lib/datetime-vn';
+import { getActiveCanonicalHost, resolveCanonicalOrigin } from '@/lib/domain';
 import { generateQrSvgVectorData } from '@/lib/og/qr-svg';
 import {
   getVietnameseOgFonts,
@@ -15,14 +16,7 @@ export const BUNDLE_POSTER_4X5_WIDTH = 1080;
 export const BUNDLE_POSTER_4X5_HEIGHT = 1350;
 export const BUNDLE_POSTER_MAX_VISIBLE_ITEMS = 8;
 
-function formatDeadlineVi(date: Date): string {
-  return new Intl.DateTimeFormat('vi-VN', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    timeZone: 'Asia/Ho_Chi_Minh',
-  }).format(date);
-}
+const formatDeadlineVi = formatVnDate;
 
 function truncateNfc(value: string, maxLen: number): string {
   const normalized = value.normalize('NFC').trim();
@@ -30,30 +24,21 @@ function truncateNfc(value: string, maxLen: number): string {
   return `${normalized.slice(0, maxLen - 1).trimEnd()}…`;
 }
 
-function resolveCanonicalOrigin(): string {
-  const raw = (
-    process.env.NEXT_PUBLIC_APP_URL ?? DOMAIN_TOPOLOGY.productionUrl
-  ).trim();
-  try {
-    return new URL(raw).origin;
-  } catch {
-    return DOMAIN_TOPOLOGY.productionUrl.replace(/\/+$/, '');
-  }
-}
-
 export async function renderBundlePoster4x5Response(params: {
   slug: string;
   download?: boolean;
   database?: AppDatabase;
+  preloadedDetail?: NonNullable<
+    Awaited<ReturnType<typeof getBundleDetailBySlug>>
+  >;
 }): Promise<Response> {
   const startedAt = performance.now();
   let outcome: 'success' | 'not_found' | 'error' = 'error';
 
   try {
-    const detail = await getBundleDetailBySlug(
-      params.slug,
-      params.database ?? db
-    );
+    const detail =
+      params.preloadedDetail ??
+      (await getBundleDetailBySlug(params.slug, params.database ?? db));
 
     if (!detail) {
       outcome = 'not_found';

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState, useTransition } from 'react';
+import React, { useMemo, useState, useTransition } from 'react';
 import { toast } from 'sonner';
 import { toggleBundleItemPassedAction } from '@/actions/bundle.actions';
 import { BundleCountdownAndPosterBar } from '@/components/bundles/detail/BundleCountdownAndPosterBar';
@@ -49,26 +49,41 @@ export function BundleDetailInteractive({
   initialItems: BundleItemView[];
   isOwner: boolean;
 }): React.JSX.Element {
-  const [items, setItems] = useState<BundleItemView[]>(initialItems);
+  const [statusOverrides, setStatusOverrides] = useState<
+    Record<
+      string,
+      {
+        status: BundleItemView['status'];
+        baseStatus: BundleItemView['status'];
+      }
+    >
+  >({});
   const [filterMode, setFilterMode] = useState<BundleFilterMode>('all');
   const [copiedCaption, setCopiedCaption] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
-  const [versionStamp, setVersionStamp] = useState<number>(
+  const [fallbackStamp] = useState<number>(
     () => bundle.updatedAtMs ?? Date.now()
   );
+  const [localVersionStamp, setLocalVersionStamp] = useState<number>(0);
   const [pendingItemId, setPendingItemId] = useState<string | null>(null);
   const [, startTransition] = useTransition();
 
-  // Vá lỗi state cũ: luôn đồng bộ lại danh sách khi prop từ Server Component cập nhật sau thao tác / refresh
-  useEffect(() => {
-    setItems(initialItems);
-  }, [initialItems]);
+  const items = useMemo(
+    () =>
+      initialItems.map((it) => {
+        const override = statusOverrides[it.id];
+        if (override && override.baseStatus === it.status) {
+          return { ...it, status: override.status };
+        }
+        return it;
+      }),
+    [initialItems, statusOverrides]
+  );
 
-  useEffect(() => {
-    if (typeof bundle.updatedAtMs === 'number') {
-      setVersionStamp(bundle.updatedAtMs);
-    }
-  }, [bundle.updatedAtMs]);
+  const versionStamp = Math.max(
+    bundle.updatedAtMs ?? fallbackStamp,
+    localVersionStamp
+  );
 
   const totalCount = items.length;
   const activeItems = useMemo(
@@ -117,12 +132,12 @@ export function BundleDetailInteractive({
     });
 
     const parts = [
-      `🔥 ${bundle.title}`,
-      `📍 Khu vực: ${location.landmarkShortName} (${location.districtLabel})`,
-      `✅ Hiện còn ${remainingActiveCount}/${totalCount} món:`,
+      `[Thanh lý dọn phòng] ${bundle.title}`,
+      `Khu vực: ${location.landmarkShortName} (${location.districtLabel})`,
+      `Hiện còn ${remainingActiveCount}/${totalCount} món:`,
       ...lines,
-      bundle.bundleDiscountNote ? `🎁 ${bundle.bundleDiscountNote}` : '',
-      'Mình để link cập nhật món còn/hết real-time dưới bình luận nhé!',
+      bundle.bundleDiscountNote ? `Ưu đãi combo: ${bundle.bundleDiscountNote}` : '',
+      'Mình để link cập nhật món còn/hết tự động dưới bình luận nhé!',
     ].filter(Boolean);
 
     return parts.join('\n');
@@ -133,9 +148,7 @@ export function BundleDetailInteractive({
     try {
       await navigator.clipboard.writeText(caption);
       setCopiedCaption(true);
-      toast.success(
-        'Đã sao chép Caption sạch (không dính link)! Dán thẳng lên Facebook không lo bóp reach.'
-      );
+      toast.success('Đã sao chép danh sách món đồ.');
       window.setTimeout(() => setCopiedCaption(false), 3000);
     } catch {
       toast.info(
@@ -152,9 +165,7 @@ export function BundleDetailInteractive({
     try {
       await navigator.clipboard.writeText(shareUrl);
       setCopiedLink(true);
-      toast.success(
-        'Đã sao chép Link real-time! Dán dưới bình luận Facebook hoặc gửi qua Zalo.'
-      );
+      toast.success('Đã sao chép liên kết combo.');
       window.setTimeout(() => setCopiedLink(false), 3000);
     } catch {
       toast.info(
@@ -167,48 +178,70 @@ export function BundleDetailInteractive({
     item: BundleItemView,
     markAsPassed: boolean
   ) => {
-    const prevStatus = item.status;
-    const optimisticStatus = markAsPassed ? 'PASSED' : 'ACTIVE';
+    const serverBaseStatus =
+      initialItems.find((it) => it.id === item.id)?.status ?? item.status;
+    const prevOverride = statusOverrides[item.id];
+    const optimisticStatus: BundleItemView['status'] = markAsPassed
+      ? 'PASSED'
+      : 'ACTIVE';
 
     setPendingItemId(item.id);
-    setItems((prev) =>
-      prev.map((it) =>
-        it.id === item.id ? { ...it, status: optimisticStatus } : it
-      )
-    );
+    setStatusOverrides((prev) => ({
+      ...prev,
+      [item.id]: {
+        status: optimisticStatus,
+        baseStatus: serverBaseStatus,
+      },
+    }));
+
+    const rollbackOverride = () => {
+      setStatusOverrides((prev) => {
+        const next = { ...prev };
+        if (prevOverride) {
+          next[item.id] = prevOverride;
+        } else {
+          delete next[item.id];
+        }
+        return next;
+      });
+    };
 
     startTransition(async () => {
-      const res = await toggleBundleItemPassedAction({
-        listingId: item.id,
-        bundleSlug: bundle.slug,
-        markAsPassed,
-      });
+      try {
+        const res = await toggleBundleItemPassedAction({
+          listingId: item.id,
+          bundleSlug: bundle.slug,
+          markAsPassed,
+        });
 
-      setPendingItemId(null);
+        setPendingItemId(null);
 
-      if (!res.ok) {
-        setItems((prev) =>
-          prev.map((it) =>
-            it.id === item.id ? { ...it, status: prevStatus } : it
-          )
+        if (!res.ok) {
+          rollbackOverride();
+          toast.error(res.message);
+          return;
+        }
+
+        setLocalVersionStamp(Date.now());
+        if (markAsPassed) {
+          toast.success(
+            `Đã gạch ngang "${item.title.slice(0, 36)}" khỏi danh sách còn hàng`,
+            {
+              action: {
+                label: 'Hoàn tác',
+                onClick: () => handleToggleItemPassed(item, false),
+              },
+            }
+          );
+        } else {
+          toast.success(`Đã mở lại "${item.title.slice(0, 36)}"`);
+        }
+      } catch {
+        setPendingItemId(null);
+        rollbackOverride();
+        toast.error(
+          'Mất kết nối tạm thời — chưa thể cập nhật trạng thái món trong combo.'
         );
-        toast.error(res.message);
-        return;
-      }
-
-      setVersionStamp(Date.now());
-      if (markAsPassed) {
-        toast.success(
-          `Đã gạch ngang "${item.title.slice(0, 36)}" khỏi danh sách còn hàng`,
-          {
-            action: {
-              label: 'Hoàn tác',
-              onClick: () => handleToggleItemPassed(item, false),
-            },
-          }
-        );
-      } else {
-        toast.success(`Đã mở lại "${item.title.slice(0, 36)}"`);
       }
     });
   };

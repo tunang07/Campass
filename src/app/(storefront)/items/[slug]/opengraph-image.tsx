@@ -1,6 +1,9 @@
 import { ImageResponse } from 'next/og';
 import { HANOI_DISTRICT_LABELS } from '@/lib/constants/hanoi';
-import { getVietnameseOgFonts } from '@/lib/og/vietnamese-fonts';
+import {
+  getVietnameseOgFonts,
+  loadPosterImageDataUri,
+} from '@/lib/og/vietnamese-fonts';
 import {
   formatReferencePriceVnd,
   stripGiveawayTitlePrefix,
@@ -42,10 +45,14 @@ export default async function ListingOpenGraphImage({
       ? rawItem
       : null;
 
+  const coverDataUri = item?.images[0]?.url
+    ? await loadPosterImageDataUri(item.images[0].url)
+    : null;
+
   const title = nfc(
     item
       ? stripGiveawayTitlePrefix(item.title)
-      : 'Bảng Tin Cộng Đồng Pass Đồ Sinh Viên Hà Nội'
+      : 'Chợ Pass Đồ Sinh Viên & Giáo Trình Quanh Trường Hà Nội'
   );
   const priceText = nfc(
     item
@@ -58,11 +65,11 @@ export default async function ListingOpenGraphImage({
   const landmarkText = nfc(
     item?.landmarkShortName ?? 'Ga Metro & Cụm Trường ĐH'
   );
-  const sellerText = nfc(item ? `@${item.sellerUsername}` : 'CamPass v5.1');
+  const sellerText = nfc(item ? `@${item.sellerUsername}` : 'CamPass Hà Nội');
   const eduBadge = nfc(
     item?.sellerIsEduVerified
       ? 'Đã xác thực Sinh viên .edu.vn'
-      : 'Bảng tin cộng đồng 0đ phí sàn'
+      : 'Hẹn gặp trực tiếp • 0đ cọc trước'
   );
 
   return new ImageResponse(
@@ -74,10 +81,9 @@ export default async function ListingOpenGraphImage({
           display: 'flex',
           flexDirection: 'column',
           justifyContent: 'space-between',
-          background:
-            'linear-gradient(135deg, #022c22 0%, #064e3b 55%, #0f172a 100%)',
-          color: '#ffffff',
-          padding: '56px 64px',
+          backgroundColor: '#FAF9F6',
+          color: '#1C1917',
+          padding: '48px 56px',
           fontFamily: 'Be Vietnam Pro',
         }}
       >
@@ -92,25 +98,26 @@ export default async function ListingOpenGraphImage({
             <div
               style={{
                 display: 'flex',
-                background: '#10b981',
-                color: '#022c22',
+                backgroundColor: '#065F46',
+                color: '#FFFFFF',
                 fontWeight: 700,
-                fontSize: '26px',
+                fontSize: '24px',
                 padding: '10px 20px',
-                borderRadius: '16px',
+                borderRadius: '14px',
               }}
             >
-              {nfc('CamPass HÀ NỘI')}
+              {nfc('CamPass Hà Nội')}
             </div>
             <div
               style={{
                 display: 'flex',
-                background: 'rgba(255,255,255,0.14)',
-                fontSize: '20px',
+                backgroundColor: '#ECFDF5',
+                border: '1px solid #A7F3D0',
+                fontSize: '19px',
                 fontWeight: 700,
                 padding: '8px 18px',
                 borderRadius: '999px',
-                color: '#d1fae5',
+                color: '#065F46',
               }}
             >
               {eduBadge}
@@ -120,8 +127,8 @@ export default async function ListingOpenGraphImage({
           <div
             style={{
               display: 'flex',
-              fontSize: '22px',
-              color: '#a7f3d0',
+              fontSize: '21px',
+              color: '#57534E',
               fontWeight: 700,
             }}
           >
@@ -129,34 +136,95 @@ export default async function ListingOpenGraphImage({
           </div>
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '40px',
+            flex: 1,
+            marginTop: '24px',
+            marginBottom: '24px',
+          }}
+        >
           <div
             style={{
               display: 'flex',
-              fontSize: '48px',
-              fontWeight: 700,
-              lineHeight: 1.24,
-              maxWidth: '1040px',
+              flexDirection: 'column',
+              justifyContent: 'center',
+              gap: '22px',
+              flex: 1,
             }}
           >
-            {title.length > 88 ? `${title.slice(0, 85)}...` : title}
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '20px' }}>
             <div
               style={{
                 display: 'flex',
-                background: '#f59e0b',
-                color: '#0f172a',
-                fontSize: '32px',
+                fontSize: coverDataUri ? '42px' : '48px',
                 fontWeight: 700,
-                padding: '12px 28px',
-                borderRadius: '18px',
+                lineHeight: 1.25,
+                color: '#1C1917',
               }}
             >
-              {nfc(`Giá pass tham khảo: ${priceText}`)}
+              {title.length > 76 ? `${title.slice(0, 73)}...` : title}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  backgroundColor: '#065F46',
+                  color: '#FFFFFF',
+                  fontSize: '30px',
+                  fontWeight: 700,
+                  padding: '12px 26px',
+                  borderRadius: '16px',
+                }}
+              >
+                {priceText}
+              </div>
+              {item?.status === 'RESERVED' || item?.status === 'PASSED' ? (
+                <div
+                  style={{
+                    display: 'flex',
+                    backgroundColor: '#FEF3C7',
+                    color: '#92400E',
+                    fontSize: '20px',
+                    fontWeight: 700,
+                    padding: '10px 18px',
+                    borderRadius: '14px',
+                  }}
+                >
+                  {item.status === 'PASSED' ? 'Đã pass' : 'Đang giữ hẹn'}
+                </div>
+              ) : null}
             </div>
           </div>
+
+          {coverDataUri ? (
+            <div
+              style={{
+                display: 'flex',
+                width: '380px',
+                height: '330px',
+                borderRadius: '22px',
+                overflow: 'hidden',
+                border: '2px solid #E7E5E0',
+                backgroundColor: '#FFFFFF',
+                flexShrink: 0,
+              }}
+            >
+              <img
+                src={coverDataUri}
+                alt={title}
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'cover',
+                }}
+              />
+            </div>
+          ) : null}
         </div>
 
         <div
@@ -164,17 +232,17 @@ export default async function ListingOpenGraphImage({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            borderTop: '1px solid rgba(255,255,255,0.18)',
-            paddingTop: '24px',
-            fontSize: '21px',
-            color: '#e2e8f0',
+            borderTop: '2px solid #E7E5E0',
+            paddingTop: '20px',
+            fontSize: '20px',
+            color: '#57534E',
           }}
         >
-          <div style={{ display: 'flex' }}>
-            {nfc(`Điểm hẹn an toàn: ${landmarkText}`)}
+          <div style={{ display: 'flex', fontWeight: 700, color: '#1C1917' }}>
+            {nfc(`Điểm hẹn: ${landmarkText}`)}
           </div>
           <div style={{ display: 'flex' }}>
-            {nfc(`Hồ sơ uy tín: ${sellerText} • Hẹn gặp trực tiếp 0đ cọc tiền`)}
+            {nfc(`${sellerText} • Kiểm tra đồ tận tay tại điểm hẹn`)}
           </div>
         </div>
       </div>

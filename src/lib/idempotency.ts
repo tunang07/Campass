@@ -133,17 +133,16 @@ export async function runWithTransactionalIdempotency<T>(
   work: (tx: AppTransaction) => Promise<ActionResult<T>>
 ): Promise<ActionResult<T>> {
   const trimmedKey = params.idempotencyKey?.trim() ?? '';
-  if (trimmedKey.length === 0) {
-    return database.transaction(async (tx) => work(tx));
-  }
 
   try {
     return await database.transaction(async (tx) => {
-      const claim = await claimTransactionalIdempotencyKey(tx, params);
-      if (!claim.claimed) {
-        throw new IdempotencyRollbackCarrier(
-          actionErr('CONFLICT', IDEMPOTENCY_CONFLICT_MESSAGE)
-        );
+      if (trimmedKey.length > 0) {
+        const claim = await claimTransactionalIdempotencyKey(tx, params);
+        if (!claim.claimed) {
+          throw new IdempotencyRollbackCarrier(
+            actionErr('CONFLICT', IDEMPOTENCY_CONFLICT_MESSAGE)
+          );
+        }
       }
 
       const outcome = await work(tx);

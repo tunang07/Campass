@@ -1,22 +1,28 @@
 import type { Metadata, Viewport } from 'next';
-import { Be_Vietnam_Pro } from 'next/font/google';
+import localFont from 'next/font/local';
 import { Toaster } from 'sonner';
 import { AppProviders } from '@/components/shared/AppProviders';
-import { DOMAIN_TOPOLOGY } from '@/lib/domain';
+import { resolveCanonicalOrigin } from '@/lib/domain';
 import './globals.css';
 
-const beVietnamPro = Be_Vietnam_Pro({
-  subsets: ['vietnamese', 'latin'],
-  weight: ['400', '500', '600', '700'],
+const beVietnamPro = localFont({
+  src: [
+    {
+      path: '../assets/fonts/BeVietnamPro-Regular.ttf',
+      weight: '400',
+      style: 'normal',
+    },
+    {
+      path: '../assets/fonts/BeVietnamPro-Bold.ttf',
+      weight: '700',
+      style: 'normal',
+    },
+  ],
   display: 'swap',
   variable: '--font-be-vietnam-pro',
 });
 
-const defaultAppUrl =
-  process.env.NEXT_PUBLIC_APP_URL ??
-  (process.env.NODE_ENV === 'production'
-    ? DOMAIN_TOPOLOGY.productionUrl
-    : 'http://localhost:3000');
+const defaultAppUrl = resolveCanonicalOrigin();
 
 export const metadata: Metadata = {
   title: {
@@ -26,6 +32,20 @@ export const metadata: Metadata = {
   description:
     'Trao đổi, pass giáo trình theo mã học phần, đồ học tập và combo dọn phòng trực tiếp giữa sinh viên các cụm trường tại Hà Nội.',
   metadataBase: new URL(defaultAppUrl),
+  openGraph: {
+    type: 'website',
+    locale: 'vi_VN',
+    siteName: 'CamPass Hà Nội',
+    title: 'CamPass Hà Nội — Trao đổi giáo trình & đồ sinh viên',
+    description:
+      'Trao đổi giáo trình theo mã học phần, đồ dùng phòng trọ và combo chuyển phòng trực tiếp tại điểm hẹn an toàn quanh các trường đại học Hà Nội.',
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'CamPass Hà Nội — Trao đổi giáo trình & đồ sinh viên',
+    description:
+      'Trao đổi giáo trình, đồ sinh viên và combo dọn phòng trực tiếp tại điểm hẹn an toàn Hà Nội.',
+  },
 };
 
 export const viewport: Viewport = {

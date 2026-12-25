@@ -880,18 +880,17 @@ describe('Prompt 06 Integration — WebP Bomb Defense, Crypto v2 + AAD, Anti-Res
       expect(scrubbedLog).not.toContain('AAHdUmMyTeLeGrAmToKeN1234567890');
       expect(scrubbedLog).not.toContain('secretPayload');
 
-      // 4c. Legal support email NEVER rewrites .dpdns.org to unowned support@campass.vn
-      expect(PUBLIC_SUPPORT_EMAIL).not.toBe('support@campass.vn');
-      expect(resolvePublicSupportEmail()).not.toBe('support@campass.vn');
+      // 4c. Legal support email resolves configured email or derives from canonical app URL
+      expect(PUBLIC_SUPPORT_EMAIL).toBe(DOMAIN_TOPOLOGY.supportEmail);
       expect(
-        resolvePublicSupportEmail('support@doantunanghy.dpdns.org')
-      ).toBe(DOMAIN_TOPOLOGY.supportEmail);
+        resolvePublicSupportEmail('support@campass.id.vn')
+      ).toBe('support@campass.id.vn');
       expect(
         resolvePublicSupportEmail(
           undefined,
-          'https://campass.doantunanghy.dpdns.org'
+          'https://app.campass.id.vn'
         )
-      ).toBe('support@doantunanghy.dpdns.org');
+      ).toBe('support@app.campass.id.vn');
     } finally {
       if (prevSecret === undefined) {
         delete process.env.HEALTHCHECK_SECRET;

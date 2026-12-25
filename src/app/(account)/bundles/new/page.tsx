@@ -1,29 +1,17 @@
 import Link from 'next/link';
-import { redirect } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { CreateBundleForm } from '@/components/bundles/CreateBundleForm';
 import {
   filterLandmarksForAgeTier,
   MINOR_16_17_MAX_PRICE_VND,
 } from '@/lib/age-guard';
-import {
-  getAuthenticatedIdentity,
-  getCurrentUserProfile,
-} from '@/lib/auth/session';
+import { requireAccountPageUser } from '@/lib/dal/page-guard';
 import { listAllHanoiLandmarks } from '@/lib/dal/reference-data';
 import { listSellerActiveListingsForBundle } from '@/modules/bundles';
 import { Button } from '@/components/ui/button';
 
 export default async function NewBundlePage(): Promise<React.JSX.Element> {
-  const identity = await getAuthenticatedIdentity();
-  if (!identity) {
-    redirect('/login?next=/bundles/new');
-  }
-
-  const profile = await getCurrentUserProfile();
-  if (!profile) {
-    redirect('/onboarding');
-  }
+  const profile = await requireAccountPageUser('/bundles/new');
 
   const [rawActiveListings, landmarks] = await Promise.all([
     listSellerActiveListingsForBundle(profile.id),
@@ -49,18 +37,13 @@ export default async function NewBundlePage(): Promise<React.JSX.Element> {
   return (
     <div className="mx-auto max-w-3xl space-y-5 px-4 py-6 sm:px-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
-            Tạo Combo Chuyển Trọ 60 giây
-          </h1>
-          <p className="text-xs text-slate-500">
-            Gom 3–15 món vào 1 link chia sẻ nhóm Facebook/Zalo trường
-          </p>
-        </div>
+        <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
+          Tạo combo dọn phòng
+        </h1>
         <Button asChild variant="outline" size="sm">
           <Link href="/bundles">
             <ArrowLeft className="h-4 w-4" />
-            Quay lại Combo Chuyển Trọ
+            Quay lại
           </Link>
         </Button>
       </div>

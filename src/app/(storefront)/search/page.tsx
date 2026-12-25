@@ -1,5 +1,13 @@
 import React, { Suspense } from 'react';
+import type { Metadata } from 'next';
 import Link from 'next/link';
+
+export const metadata: Metadata = {
+  title: 'Tìm đồ pass sinh viên quanh trường Hà Nội',
+  description:
+    'Tìm kiếm giáo trình đại học, đồ dùng phòng trọ, thiết bị học tập theo cụm trường, quận Hà Nội và bán kính quanh ga Metro.',
+  alternates: { canonical: '/search' },
+};
 import { connection } from 'next/server';
 import {
   ArrowRight,
@@ -255,62 +263,49 @@ async function SearchResultsContent({
 
   return (
     <div className="mx-auto max-w-7xl space-y-3.5 px-3.5 py-4 sm:px-6 sm:py-5">
-      {/* Thanh chuyển 2 làn sản phẩm (Q1) + Trạng thái mở rộng Đa Thành phố (Q18) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/90 bg-white px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E7E5E0] bg-white px-3 py-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <Link
             href={buildLaneTabHref(undefined)}
             className={cn(
               'inline-flex h-7 items-center rounded-lg px-2.5 text-xs font-semibold transition-colors',
               !validLane
-                ? 'bg-slate-900 text-white'
-                : 'text-slate-700 hover:bg-slate-100'
+                ? 'bg-[#1C1917] text-white'
+                : 'text-[#57534E] hover:bg-[#F5F3EE]'
             )}
           >
-            Tất cả tin
+            Tất cả
           </Link>
           <Link
             href={buildLaneTabHref('COMMUNITY_PASS')}
             className={cn(
               'inline-flex h-7 items-center rounded-lg px-2.5 text-xs font-semibold transition-colors',
               validLane === 'COMMUNITY_PASS'
-                ? 'bg-[#047857] text-white'
-                : 'text-[#047857] hover:bg-[#ECFDF5]'
+                ? 'bg-[#065F46] text-white'
+                : 'text-[#065F46] hover:bg-[#ECFDF5]'
             )}
           >
-            ♻️ Chợ Pass Cộng Đồng
+            Đồ cũ sinh viên
           </Link>
           <Link
             href={buildLaneTabHref('NEW_DORM_ESSENTIALS')}
             className={cn(
               'inline-flex h-7 items-center rounded-lg px-2.5 text-xs font-semibold transition-colors',
               validLane === 'NEW_DORM_ESSENTIALS'
-                ? 'bg-sky-700 text-white'
-                : 'text-sky-800 hover:bg-sky-50'
+                ? 'bg-[#B45309] text-white'
+                : 'text-[#B45309] hover:bg-amber-50'
             )}
           >
-            🆕 Tiện Ích Trọ Mới
+            Tiện ích trọ mới
           </Link>
         </div>
-
-        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
-          <MapPin className="h-3 w-3 text-[#047857]" />
-          <span>
-            <strong className="text-slate-800">Hà Nội (Đang mở)</strong> • Sắp mở: Làng ĐH Thủ Đức
-            (TP.HCM) &amp; Đà Nẵng
-          </span>
-        </span>
       </div>
 
-      {/* Dòng 1: Tiêu đề + gợi ý ngắn bên trái, Số kết quả + Sắp xếp cùng hàng bên phải */}
       <div className="scroll-mt-[calc(var(--header-height)+16px)] flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold tracking-tight text-[#1C1917]">
             {pageHeading}
           </h1>
-          <p className="mt-0.5 text-xs text-[#78716C]">
-            Hỗ trợ tiếng lóng sinh viên Hà Nội &amp; mã học phần (VD: gt1 bk, ca nau mi, casio 580, prf192).
-          </p>
         </div>
 
         <Suspense
@@ -399,8 +394,8 @@ async function SearchResultsContent({
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-4">
-              {result.items.map((item) => (
-                <ListingCard key={item.id} item={item} />
+              {result.items.map((item, idx) => (
+                <ListingCard key={item.id} item={item} priority={idx < 4} />
               ))}
             </div>
           )}
@@ -429,10 +424,10 @@ async function SearchResultsContent({
                 </span>
                 <div className="space-y-0.5">
                   <p className="text-sm font-semibold text-[#1C1917]">
-                    Chưa tìm thấy món bạn cần quanh đây?
+                    Chưa thấy món bạn cần?
                   </p>
-                  <p className="text-xs leading-relaxed text-[#57534E]">
-                    Đăng tin Cần tìm để đàn anh cùng trường nhắn bạn
+                  <p className="text-xs text-[#57534E]">
+                    Đăng nhu cầu để người có đồ chủ động liên hệ.
                   </p>
                 </div>
               </div>

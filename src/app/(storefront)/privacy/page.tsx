@@ -15,47 +15,47 @@ import { Button } from '@/components/ui/button';
 import { DOMAIN_TOPOLOGY, PUBLIC_SUPPORT_EMAIL } from '@/lib/domain';
 
 export const metadata: Metadata = {
-  title: 'Chính sách bảo mật dữ liệu cá nhân',
+  title: 'Chính sách bảo mật',
   description:
-    'Minh bạch dữ liệu thu thập theo Luật BVDLCN 2025, không thu ảnh CCCD/thẻ sinh viên, bảo vệ thông tin VietQR P2P, danh mục bên xử lý dữ liệu v5.1 và quyền xóa toàn diện tài khoản.',
+    'Chính sách bảo vệ dữ liệu cá nhân, quản lý thông tin liên hệ và quyền xóa tài khoản trên CamPass.',
+  alternates: { canonical: '/privacy' },
 };
 
-const DATA_PROCESSORS_V51 = [
+const DATA_PROCESSORS = [
   {
-    vendor: 'Oracle Cloud Infrastructure (OCI)',
-    region: 'Cụm máy chủ Singapore (ap-singapore-1)',
-    purpose:
-      'Lưu trữ cơ sở dữ liệu PostgreSQL, tệp hình ảnh WebP đã cắt sạch siêu dữ liệu vị trí EXIF GPS (OCI Object Storage) và gửi thư giao dịch (OCI Email Delivery).',
+    vendor: 'Vercel',
+    region: 'Châu Á (Singapore) & Toàn cầu',
+    purpose: 'Vận hành ứng dụng web và kết nối HTTPS.',
   },
   {
-    vendor: 'Cloudflare, Inc.',
-    region: 'Mạng biên toàn cầu (PoPs tại Việt Nam & Châu Á – Thái Bình Dương)',
-    purpose:
-      'Tường lửa ứng dụng WAF, xác thực chống bot tự động Turnstile, phân phối nội dung CDN và định tuyến thư hỗ trợ.',
+    vendor: 'Supabase',
+    region: 'Singapore',
+    purpose: 'Lưu trữ cơ sở dữ liệu, đăng nhập tài khoản và tin nhắn.',
   },
   {
-    vendor: 'Supabase Auth',
-    region: 'Singapore (ap-southeast-1)',
-    purpose:
-      'Xác thực đăng nhập và bảo vệ phiên OAuth / Email (mọi truy cập bảng dữ liệu nghiệp vụ qua PostgREST đều bị khóa bởi RLS).',
+    vendor: 'Cloudflare',
+    region: 'Việt Nam & Châu Á – Thái Bình Dương',
+    purpose: 'Bảo mật truy cập, chống spam và lưu trữ hình ảnh tin đăng.',
   },
   {
-    vendor: 'Google Gemini AI (Tùy chọn theo thao tác)',
-    region: 'Châu Á – Thái Bình Dương / Global API',
-    purpose:
-      'Chỉ kích hoạt khi người bán chủ động bấm tính năng gợi ý AI: phân tích hình ảnh đồ vật/phòng trọ đã được máy chủ gỡ bỏ hoàn toàn siêu dữ liệu vị trí EXIF GPS để gợi ý thông tin tin đăng; tuyệt đối không gửi kèm SĐT hay email người dùng.',
+    vendor: 'ImageKit',
+    region: 'Châu Á – Thái Bình Dương',
+    purpose: 'Tối ưu tốc độ hiển thị hình ảnh sản phẩm.',
   },
   {
-    vendor: 'Telegram Bot API (Tùy chọn) & Email dự phòng (Brevo / Resend)',
-    region: 'Châu Á / Liên minh Châu Âu (EU)',
-    purpose:
-      'Telegram chỉ kích hoạt khi người dùng chủ động bấm liên kết nhận tin nhanh; dịch vụ Email dự phòng gửi thông báo lịch hẹn, đề nghị trả giá, tin nhắn mới và mã OTP học thuật .edu.vn.',
+    vendor: 'Resend / Brevo & Telegram',
+    region: 'Châu Á / Châu Âu / Hoa Kỳ',
+    purpose: 'Gửi mã xác thực .edu.vn, email và thông báo Telegram theo tùy chọn của bạn.',
   },
   {
-    vendor: 'Functional Software, Inc. (Sentry)',
-    region: 'Hoa Kỳ (US)',
-    purpose:
-      'Ghi nhận lỗi vận hành kỹ thuật với bộ lọc tự động xóa SĐT, email, số tài khoản ngân hàng, bản mã và khóa bí mật API trước khi truyền tải.',
+    vendor: 'Google Gemini',
+    region: 'Châu Á – Thái Bình Dương',
+    purpose: 'Gợi ý điền nhanh thông tin tin đăng từ ảnh khi bạn chủ động sử dụng.',
+  },
+  {
+    vendor: 'Sentry',
+    region: 'Hoa Kỳ',
+    purpose: 'Theo dõi lỗi kỹ thuật (đã loại bỏ thông tin liên hệ cá nhân).',
   },
 ] as const;
 
@@ -63,39 +63,34 @@ export default function PrivacyPage(): React.JSX.Element {
   return (
     <div className="mx-auto max-w-4xl space-y-6 px-4 py-8 sm:px-6">
       <div className="space-y-2">
-        <Badge variant="edu">
-          Tuân thủ Luật BVDLCN 2025 (PDPL) &amp; NĐ 147/2024
-        </Badge>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-          Chính sách bảo mật dữ liệu cá nhân và quyền riêng tư
+        <Badge variant="edu">Bảo vệ dữ liệu cá nhân</Badge>
+        <h1 className="text-2xl font-bold tracking-tight text-[#1C1917] sm:text-3xl">
+          Chính sách bảo mật
         </h1>
-        <p className="text-sm leading-relaxed text-slate-600">
-          CamPass áp dụng nguyên tắc thu thập tối thiểu dữ liệu cần thiết để kết nối lịch hẹn học
-          đường tại Hà Nội, mã hóa xác thực ngữ cảnh thông tin nhạy cảm và bảo đảm đầy đủ quyền của
-          chủ thể dữ liệu theo Luật Bảo vệ Dữ liệu Cá nhân 2025.
+        <p className="text-sm leading-relaxed text-[#57534E]">
+          CamPass chỉ thu thập thông tin tối thiểu cần thiết để bạn đăng tin, nhắn tin và hẹn gặp
+          trao đổi đồ an toàn.
         </p>
       </div>
 
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <IdCard className="h-5 w-5 text-emerald-600" />
-            1. Không thu thập ảnh CCCD hay Thẻ sinh viên &amp; Tách sạch EXIF GPS ảnh đăng
+            <IdCard className="h-5 w-5 text-[#065F46]" />
+            1. Thông tin tài khoản và hình ảnh
           </CardTitle>
         </CardHeader>
-        <CardContent className="space-y-2 text-sm leading-relaxed text-slate-700">
+        <CardContent className="space-y-2 text-sm leading-relaxed text-[#57534E]">
           <p>
-            • CamPass <strong>tuyệt đối không yêu cầu chụp, tải lên hoặc lưu trữ ảnh CCCD, CMND hay
-            Thẻ học sinh/sinh viên</strong> nhằm triệt tiêu rủi ro lộ lọt giấy tờ định danh.
+            • CamPass <strong>không thu thập ảnh CCCD hay thẻ sinh viên</strong>.
           </p>
           <p>
-            • Mọi ảnh đồ vật tải lên đều được máy chủ kiểm tra cấu trúc nhị phân và bóc sạch siêu dữ
-            liệu vị trí <code>EXIF GPS</code> / <code>XMP</code> trước khi lưu trữ hoặc xử lý.
+            • Ảnh sản phẩm tải lên được gỡ bỏ thông tin vị trí chụp trước khi hiển thị.
           </p>
           <p>
-            • Huy hiệu Sinh viên <code>.edu.vn</code> được xác thực duy nhất bằng mã 6 chữ số gửi từ{' '}
-            <code>{DOMAIN_TOPOLOGY.transactionalSenderEmail}</code> tới hộp thư đại học; mã xác thực
-            được băm một chiều HMAC-SHA256 và tự động xóa sau khi hết hạn.
+            • Xác thực sinh viên thực hiện qua mã xác nhận gửi từ{' '}
+            <code className="text-[#1C1917]">{DOMAIN_TOPOLOGY.transactionalSenderEmail}</code> tới
+            email <code>.edu.vn</code> của bạn.
           </p>
         </CardContent>
       </Card>
@@ -103,20 +98,17 @@ export default function PrivacyPage(): React.JSX.Element {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <KeyRound className="h-5 w-5 text-indigo-600" />
-            2. Bảo vệ số điện thoại bằng AES-256-GCM gắn AAD và chỉ mở khi đã chốt lịch hẹn
+            <KeyRound className="h-5 w-5 text-[#065F46]" />
+            2. Số điện thoại liên hệ
           </CardTitle>
         </CardHeader>
-        <CardContent className="space-y-2 text-sm leading-relaxed text-slate-700">
+        <CardContent className="space-y-2 text-sm leading-relaxed text-[#57534E]">
           <p>
-            • Số điện thoại liên hệ không bao giờ lưu dưới dạng văn bản thường mà luôn được mã hóa
-            <code>AES-256-GCM</code> gắn dữ liệu xác thực ngữ cảnh (<code>AAD</code>) theo từng chủ
-            sở hữu.
+            • Số điện thoại được mã hóa bảo mật và không hiển thị công khai trên tin đăng hay trang
+            cá nhân.
           </p>
           <p>
-            • Số điện thoại không hiển thị công khai trên tin đăng hay hồ sơ. Máy chủ chỉ cho phép
-            hai bên tham gia lịch hẹn bấm mở xem riêng khi lịch hẹn đang ở trạng thái đã xác nhận
-            chốt giờ và địa điểm, kèm giới hạn tần suất và nhật ký đối soát bất biến.
+            • Hai bên chỉ có thể xem số điện thoại của nhau sau khi đã chốt lịch hẹn gặp mặt.
           </p>
         </CardContent>
       </Card>
@@ -124,26 +116,18 @@ export default function PrivacyPage(): React.JSX.Element {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <QrCode className="h-5 w-5 text-emerald-700" />
-            3. Dữ liệu Tài khoản Nhận Chuyển khoản P2P VietQR Napas 247 (Tùy chọn)
+            <QrCode className="h-5 w-5 text-[#065F46]" />
+            3. Thông tin tài khoản ngân hàng (tùy chọn)
           </CardTitle>
         </CardHeader>
-        <CardContent className="space-y-2 text-sm leading-relaxed text-slate-700">
+        <CardContent className="space-y-2 text-sm leading-relaxed text-[#57534E]">
           <p>
-            • Người bán có thể <strong>tự nguyện</strong> cấu hình thông tin nhận chuyển khoản gồm mã
-            ngân hàng (<code>bank_bin</code>), số tài khoản được mã hóa <code>AES-256-GCM</code> gắn
-            ngữ cảnh xác thực <code>AAD</code> và tên chủ tài khoản in hoa không dấu.
+            • Người bán có thể thêm tài khoản ngân hàng để tạo mã VietQR nhận chuyển khoản trực tiếp
+            khi gặp mặt.
           </p>
           <p>
-            • Thông tin này chỉ được máy chủ giải mã để tạo mã QR chuyển khoản P2P trực tiếp giữa
-            người mua và người bán của đúng lịch hẹn đã chốt trong khung thời gian{' '}
-            <strong>&le; 2 giờ trước giờ hẹn (<code>T - 2h</code>)</strong> nhằm ngăn chặn hành vi gạ
-            chuyển cọc sớm từ xa.
-          </p>
-          <p>
-            • CamPass <strong>không giữ tiền hộ</strong>, không kết nối ví trung gian và{' '}
-            <strong>xóa trắng ngay lập tức</strong> toàn bộ <code>bank_bin</code>, số tài khoản mã
-            hóa và tên chủ tài khoản ngay khi người bán bấm gỡ thông tin hoặc xóa tài khoản.
+            • CamPass không giữ tiền hộ và xóa ngay thông tin ngân hàng khi bạn gỡ khỏi hồ sơ hoặc
+            xóa tài khoản.
           </p>
         </CardContent>
       </Card>
@@ -151,31 +135,26 @@ export default function PrivacyPage(): React.JSX.Element {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <Globe2 className="h-5 w-5 text-sky-600" />
-            4. Minh bạch danh mục các bên xử lý dữ liệu và địa điểm lưu trữ (Kiến trúc v5.1)
+            <Globe2 className="h-5 w-5 text-[#065F46]" />
+            4. Đối tác hạ tầng xử lý dữ liệu
           </CardTitle>
         </CardHeader>
-        <CardContent className="space-y-3 text-sm text-slate-700">
-          <p className="leading-relaxed">
-            Theo quy định minh bạch hoạt động xử lý và chuyển dữ liệu cá nhân xuyên biên giới tại
-            Luật Bảo vệ Dữ liệu Cá nhân 2025, CamPass công khai đầy đủ các bên xử lý dữ liệu và khu
-            vực lưu trữ thực tế:
-          </p>
-          <div className="overflow-x-auto rounded-xl border border-slate-200">
+        <CardContent className="space-y-3 text-sm text-[#57534E]">
+          <div className="overflow-x-auto rounded-xl border border-[#E7E5E0]">
             <table className="w-full text-left text-xs">
-              <thead className="bg-slate-100 text-slate-800">
+              <thead className="bg-[#FAF9F6] text-[#1C1917]">
                 <tr>
-                  <th className="px-3 py-2.5 font-bold">Bên Xử lý Dữ liệu</th>
-                  <th className="px-3 py-2.5 font-bold">Khu vực Máy chủ</th>
-                  <th className="px-3 py-2.5 font-bold">Phạm vi &amp; Điều kiện Xử lý</th>
+                  <th className="px-3 py-2.5 font-semibold">Đối tác</th>
+                  <th className="px-3 py-2.5 font-semibold">Khu vực</th>
+                  <th className="px-3 py-2.5 font-semibold">Mục đích</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200 bg-white">
-                {DATA_PROCESSORS_V51.map((row) => (
+              <tbody className="divide-y divide-[#E7E5E0] bg-white">
+                {DATA_PROCESSORS.map((row) => (
                   <tr key={row.vendor}>
-                    <td className="px-3 py-2.5 font-semibold text-slate-900">{row.vendor}</td>
-                    <td className="px-3 py-2.5 text-slate-600">{row.region}</td>
-                    <td className="px-3 py-2.5 text-slate-700">{row.purpose}</td>
+                    <td className="px-3 py-2.5 font-semibold text-[#1C1917]">{row.vendor}</td>
+                    <td className="px-3 py-2.5 text-[#57534E]">{row.region}</td>
+                    <td className="px-3 py-2.5 text-[#57534E]">{row.purpose}</td>
                   </tr>
                 ))}
               </tbody>
@@ -188,49 +167,28 @@ export default function PrivacyPage(): React.JSX.Element {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base text-rose-900">
             <UserX className="h-5 w-5 text-rose-600" />
-            5. Quyền xóa vĩnh viễn tài khoản toàn diện và liên hệ bảo vệ dữ liệu
+            5. Quyền tải xuống và xóa tài khoản
           </CardTitle>
         </CardHeader>
-        <CardContent className="space-y-3 text-sm leading-relaxed text-slate-700">
+        <CardContent className="space-y-3 text-sm leading-relaxed text-[#57534E]">
           <p>
-            Bạn có toàn quyền thực hiện <strong>Xóa vĩnh viễn tài khoản</strong> tự phục vụ bất kỳ
-            lúc nào mà không cần chờ duyệt thủ công. Khi kích hoạt, hệ thống thực thi nguyên tử trên
-            toàn bộ cơ sở dữ liệu:
+            Bạn có thể tải bản sao dữ liệu cá nhân hoặc yêu cầu xóa vĩnh viễn tài khoản bất cứ lúc
+            nào trong phần Cài đặt. Khi xóa tài khoản, toàn bộ thông tin liên hệ, tin đăng và hình
+            ảnh của bạn sẽ bị gỡ bỏ vĩnh viễn.
           </p>
-          <ul className="list-disc space-y-1 pl-5">
-            <li>
-              Xóa trắng vĩnh viễn số điện thoại mã hóa, thông tin tài khoản nhận chuyển khoản VietQR,
-              mã OTP học thuật, danh sách yêu thích, từ khóa theo dõi Wishlist và toàn bộ kênh thông
-              báo (Telegram <code>chat_id</code>, khóa Web Push).
-            </li>
-            <li>
-              Hủy an toàn các lịch hẹn đang chờ (hoàn trả điểm cam kết <code>CamCoin</code> cho đối
-              tác và mở khóa các món đồ <code>0đ</code> đang giữ chỗ), đóng toàn bộ yêu cầu cần mua,
-              đề nghị trả giá, tin đăng và Combo chuyển trọ.
-            </li>
-            <li>
-              Ẩn danh hóa họ tên, email, ngày sinh, nội dung tin nhắn chat cũ đã gửi và xếp hàng xóa
-              vật lý toàn bộ tệp ảnh thuộc sở hữu trên kho lưu trữ đối tượng (OCI Object Storage /
-              CDN), đồng thời khóa vĩnh viễn không cho kích hoạt lại tài khoản đã xóa.
-            </li>
-            <li>
-              Giữ toàn vẹn các sổ cái điểm cộng đồng và nhật ký kiểm toán bất biến ở trạng thái ẩn
-              danh để chống gian lận hệ thống.
-            </li>
-          </ul>
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <Button asChild variant="destructive" size="sm">
-              <Link href="/dashboard/profile#danger-zone">
+              <Link href="/dashboard/privacy">
                 <Lock className="h-4 w-4" />
-                Đến trang Quản lý &amp; Xóa tài khoản
+                Quản lý quyền riêng tư
               </Link>
             </Button>
             <a
               href={`mailto:${PUBLIC_SUPPORT_EMAIL}?subject=Yeu%20cau%20bao%20ve%20du%20lieu%20-%20CamPass`}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 hover:underline"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#065F46] hover:underline"
             >
               <Mail className="h-4 w-4" />
-              Gửi yêu cầu bảo vệ dữ liệu: {PUBLIC_SUPPORT_EMAIL}
+              {PUBLIC_SUPPORT_EMAIL}
             </a>
           </div>
         </CardContent>

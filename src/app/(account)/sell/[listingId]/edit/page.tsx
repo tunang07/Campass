@@ -1,6 +1,7 @@
-import { notFound, redirect } from 'next/navigation';
+import { notFound } from 'next/navigation';
+import { z } from 'zod';
 import { SellListingForm } from '@/components/listings/SellListingForm';
-import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
+import { requireAccountPageUser } from '@/lib/dal/page-guard';
 import { listAllHanoiLandmarks } from '@/lib/dal/reference-data';
 import { listActiveBundleOptionsForSeller } from '@/modules/bundles';
 import {
@@ -14,16 +15,14 @@ export default async function EditListingPage({
   params: Promise<{ listingId: string }>;
 }): Promise<React.JSX.Element> {
   const { listingId } = await params;
-
-  let profile: Awaited<ReturnType<typeof requireUser>>;
-  try {
-    profile = await requireUser();
-  } catch (error) {
-    if (isDalAuthorizationError(error) && error.code === 'ONBOARDING_REQUIRED') {
-      redirect('/onboarding');
-    }
-    redirect(`/login?next=/sell/${encodeURIComponent(listingId)}/edit`);
+  const parsedId = z.string().uuid().safeParse(listingId);
+  if (!parsedId.success) {
+    notFound();
   }
+
+  const profile = await requireAccountPageUser(
+    `/sell/${encodeURIComponent(listingId)}/edit`
+  );
 
   const [editable, allCategories, allLandmarks, myBundles] = await Promise.all([
     getEditableListingForSeller(profile.id, listingId),

@@ -7,17 +7,20 @@ import { z } from 'zod';
 import { db, type AppDatabase } from '@/db';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { notificationChannels, users } from '@/db/schema';
+import { timingSafeEqualStrings } from '@/lib/crypto';
 import { getEnv, type ServerEnv } from '@/lib/env';
+import { claimTransactionalIdempotencyKey } from '@/lib/idempotency';
 import { moderateListingAsStaff } from '@/modules/moderation';
 
 export const TELEGRAM_LINK_TOKEN_TTL_SECONDS = 10 * 60;
-export const TELEGRAM_LINK_TOKEN_BYTE_LENGTH = 36;
-export const TELEGRAM_LINK_TOKEN_CHAR_LENGTH = 48;
+export const TELEGRAM_LINK_TOKEN_BYTE_LENGTH = 44;
+export const TELEGRAM_LINK_TOKEN_CHAR_LENGTH = 59;
 export const TELEGRAM_API_TIMEOUT_MS = 3500;
+const TELEGRAM_WEBHOOK_IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60;
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const BASE64URL_48_REGEX = /^[A-Za-z0-9_-]{48}$/;
+const BASE64URL_59_REGEX = /^[A-Za-z0-9_-]{59}$/;
 
 export type TelegramLinkVerifyResult =
   | {
@@ -173,9 +176,9 @@ function bytes16ToUuid(bytes: Buffer): string {
 }
 
 /**
- * Sinh mã liên kết Telegram 1-chạm chuẩn giới hạn <= 64 ký tự của Telegram (`/start <payload>`):
- * - Đóng gói nhị phân đúng 36 byte: 16 byte UUID + 4 byte uint32BE expiresAtUnixSec + 16 byte đầu HMAC-SHA256.
- * - Mã hóa Base64URL -> chính xác 48 ký tự `[A-Za-z0-9_-]`.
+ * Sinh mã liên kết Telegram 1-chạm dùng 1 lần (one-time nonce) chuẩn giới hạn <= 64 ký tự của Telegram (`/start <payload>`):
+ * - Đóng gói nhị phân đúng 44 byte: 16B UUID + 4B uint32BE expiresAtUnixSec + 8B random nonce + 16B đầu HMAC-SHA256.
+ * - Mã hóa Base64URL -> chính xác 59 ký tự `[A-Za-z0-9_-]` (<= 64 ký tự Telegram).
  */
 export function generateTelegramLinkToken(
   userId: string,
@@ -195,17 +198,18 @@ export function generateTelegramLinkToken(
   const uuidBytes = uuidTo16Bytes(userId);
   const expBytes = Buffer.allocUnsafe(4);
   expBytes.writeUInt32BE(expiresAtUnixSec, 0);
+  const nonceBytes = crypto.randomBytes(8);
 
-  const payload20 = Buffer.concat([uuidBytes, expBytes]);
+  const payload28 = Buffer.concat([uuidBytes, expBytes, nonceBytes]);
   const key = resolveTelegramLinkHmacKey(options?.secretKey);
   const mac16 = crypto
     .createHmac('sha256', key)
-    .update(payload20)
+    .update(payload28)
     .digest()
     .subarray(0, 16);
 
-  const raw36 = Buffer.concat([payload20, mac16]);
-  const token = raw36.toString('base64url');
+  const raw44 = Buffer.concat([payload28, mac16]);
+  const token = raw44.toString('base64url');
 
   return {
     token,
@@ -214,7 +218,7 @@ export function generateTelegramLinkToken(
 }
 
 /**
- * Xác thực mã liên kết Telegram 48 ký tự bằng `crypto.timingSafeEqual` và kiểm tra hạn dùng 10 phút.
+ * Xác thực mã liên kết Telegram 59 ký tự (44 byte kèm 8-byte nonce) bằng `crypto.timingSafeEqual` và kiểm tra hạn dùng 10 phút.
  */
 export function verifyTelegramLinkToken(
   token: string,
@@ -224,7 +228,7 @@ export function verifyTelegramLinkToken(
   }
 ): TelegramLinkVerifyResult {
   const cleanToken = token.trim();
-  if (!BASE64URL_48_REGEX.test(cleanToken)) {
+  if (!BASE64URL_59_REGEX.test(cleanToken)) {
     return { valid: false, reason: 'INVALID_FORMAT' };
   }
 
@@ -236,12 +240,12 @@ export function verifyTelegramLinkToken(
     return { valid: false, reason: 'INVALID_FORMAT' };
   }
 
-  const payload20 = raw.subarray(0, 20);
-  const providedMac16 = raw.subarray(20, 36);
+  const payload28 = raw.subarray(0, 28);
+  const providedMac16 = raw.subarray(28, 44);
   const key = resolveTelegramLinkHmacKey(options?.secretKey);
   const expectedMac16 = crypto
     .createHmac('sha256', key)
-    .update(payload20)
+    .update(payload28)
     .digest()
     .subarray(0, 16);
 
@@ -278,18 +282,7 @@ export function verifyTelegramWebhookSecret(
     return false;
   }
 
-  const providedHash = crypto
-    .createHash('sha256')
-    .update(provided, 'utf8')
-    .digest();
-  const expectedHash = crypto
-    .createHash('sha256')
-    .update(expected, 'utf8')
-    .digest();
-  const sameLength =
-    Buffer.byteLength(provided, 'utf8') === Buffer.byteLength(expected, 'utf8');
-
-  return crypto.timingSafeEqual(providedHash, expectedHash) && sameLength;
+  return timingSafeEqualStrings(provided, expected);
 }
 
 export function isTelegramBotConfigured(
@@ -471,6 +464,35 @@ export async function getNotificationStatusForUser(
   };
 }
 
+export async function answerTelegramCallbackQuery(input: {
+  callbackQueryId: string;
+  text?: string;
+  botToken?: string;
+  fetchImpl?: typeof fetch;
+}): Promise<void> {
+  const botToken = (input.botToken ?? getEnv().TELEGRAM_BOT_TOKEN).trim();
+  if (!botToken) {
+    return;
+  }
+  const fetchFn = input.fetchImpl ?? fetch;
+  try {
+    await fetchFn(
+      `https://api.telegram.org/bot${botToken}/answerCallbackQuery`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          callback_query_id: input.callbackQueryId,
+          ...(input.text ? { text: input.text.slice(0, 180) } : {}),
+        }),
+        signal: AbortSignal.timeout(TELEGRAM_API_TIMEOUT_MS),
+      }
+    );
+  } catch {
+    // Non-fatal UI spinner dismissal
+  }
+}
+
 export async function processTelegramWebhookUpdate(
   rawBody: unknown,
   deps?: {
@@ -490,8 +512,32 @@ export async function processTelegramWebhookUpdate(
   }
   const now = deps?.now ?? new Date();
 
+  // CRIT-03: Khử trùng lặp nguyên tử webhook update_id & callback_query.id trên public.rate_limits (TTL 24h)
+  if (typeof parsed.data.update_id === 'number') {
+    const updateClaim = await claimTransactionalIdempotencyKey(database, {
+      scope: 'telegram.webhook_update',
+      userId: 'telegram_webhook',
+      idempotencyKey: String(parsed.data.update_id),
+      ttlSeconds: TELEGRAM_WEBHOOK_IDEMPOTENCY_TTL_SECONDS,
+      now,
+    });
+    if (!updateClaim.claimed) {
+      return { handled: false, action: 'IGNORED' };
+    }
+  }
+
   if (parsed.data.callback_query?.data) {
     const cb = parsed.data.callback_query;
+    const cbClaim = await claimTransactionalIdempotencyKey(database, {
+      scope: 'telegram.webhook_cb',
+      userId: 'telegram_webhook',
+      idempotencyKey: cb.id,
+      ttlSeconds: TELEGRAM_WEBHOOK_IDEMPOTENCY_TTL_SECONDS,
+      now,
+    });
+    if (!cbClaim.claimed) {
+      return { handled: false, action: 'IGNORED' };
+    }
     const modMatch =
       /^mod:(APPROVE_RESTORE|HIDE_LISTING|REMOVE_VIOLATION):([0-9a-f-]{36})$/i.exec(
         cb.data!.trim()
@@ -529,6 +575,11 @@ export async function processTelegramWebhookUpdate(
 
       const staff = staffRows[0];
       if (!staff) {
+        await answerTelegramCallbackQuery({
+          callbackQueryId: cb.id,
+          text: 'Bạn không có quyền kiểm duyệt.',
+          fetchImpl: deps?.fetchImpl,
+        });
         await sendTelegramBotMessage({
           chatId: replyChatId,
           text: '⛔ Tài khoản Telegram này chưa gắn với quyền ADMIN / MODERATOR trên CamPass.',
@@ -553,6 +604,14 @@ export async function processTelegramWebhookUpdate(
           },
         }
       );
+
+      await answerTelegramCallbackQuery({
+        callbackQueryId: cb.id,
+        text: modRes.ok
+          ? `Đã áp dụng ${decision}`
+          : modRes.message.slice(0, 160),
+        fetchImpl: deps?.fetchImpl,
+      });
 
       await sendTelegramBotMessage({
         chatId: replyChatId,
@@ -622,16 +681,38 @@ export async function processTelegramWebhookUpdate(
       return { handled: true, action: 'USER_NOT_AVAILABLE' };
     }
 
-    await database.transaction(async (tx) => {
-      // Tắt các kênh TELEGRAM cũ của chính user hoặc chatId trùng trên tài khoản khác
+    const tokenDigestHex = crypto
+      .createHash('sha256')
+      .update(token, 'utf8')
+      .digest('hex');
+    const remainingTtlSeconds = Math.max(
+      60,
+      Math.ceil((verification.expiresAt.getTime() - now.getTime()) / 1000) + 60
+    );
+
+    const txOutcome = await database.transaction(async (tx) => {
+      // CRIT-03: Tiêu thụ 1 lần duy nhất mã liên kết Telegram nguyên tử trong transaction (chống Replay Takeover)
+      const tokenClaim = await claimTransactionalIdempotencyKey(tx, {
+        scope: 'telegram.link_token',
+        userId: verification.userId,
+        idempotencyKey: tokenDigestHex,
+        ttlSeconds: remainingTtlSeconds,
+        now,
+      });
+
+      if (!tokenClaim.claimed) {
+        return { replayed: true as const };
+      }
+
+      // Vô hiệu hóa toàn bộ kênh TELEGRAM cũ của chính user và chatId trùng trên tài khoản khác
+      // (1 user chỉ có đúng 1 chatId active tại một thời điểm)
       await tx
         .update(notificationChannels)
         .set({ isActive: false })
         .where(
           and(
             eq(notificationChannels.userId, targetUser.id),
-            eq(notificationChannels.channelType, 'TELEGRAM'),
-            ne(notificationChannels.destination, chatId)
+            eq(notificationChannels.channelType, 'TELEGRAM')
           )
         );
 
@@ -664,7 +745,23 @@ export async function processTelegramWebhookUpdate(
             isActive: true,
           },
         });
+
+      return { replayed: false as const };
     });
+
+    if (txOutcome.replayed) {
+      await sendTelegramBotMessage({
+        chatId,
+        text: 'Liên kết kích hoạt CamPass này đã được sử dụng hoặc hết hạn. Vui lòng quay lại trang Tài khoản trên CamPass để tạo liên kết mới.',
+        fetchImpl: deps?.fetchImpl,
+      }).catch(() => undefined);
+
+      return {
+        handled: true,
+        action: 'INVALID_TOKEN',
+        reason: 'REPLAYED',
+      };
+    }
 
     await sendTelegramBotMessage({
       chatId,

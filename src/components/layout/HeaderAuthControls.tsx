@@ -110,15 +110,19 @@ export function HeaderAuthControls({
 
   const handleSignOut = () => {
     startSignOut(async () => {
-      const res = await signOutAction();
-      if (!res.ok) {
-        toast.error(res.message);
-        return;
+      try {
+        const res = await signOutAction();
+        if (!res.ok) {
+          toast.error(res.message);
+          return;
+        }
+        hydrateAuthState(false, []);
+        toast.success('Đã đăng xuất');
+        router.push('/');
+        router.refresh();
+      } catch {
+        toast.error('Không thể kết nối máy chủ để đăng xuất. Vui lòng thử lại.');
       }
-      hydrateAuthState(false, []);
-      toast.success('Đã đăng xuất');
-      router.push('/');
-      router.refresh();
     });
   };
 
@@ -127,7 +131,7 @@ export function HeaderAuthControls({
       <Link
         href="/messages"
         aria-label={hasUnreadMessages ? 'Tin nhắn chưa đọc' : 'Tin nhắn'}
-        className="relative hidden h-10 w-10 items-center justify-center rounded-lg text-[#57534E] transition-colors hover:bg-[#F5F3EE] hover:text-[#1C1917] sm:inline-flex"
+        className="relative inline-flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-lg text-[#57534E] transition-colors hover:bg-[#F5F3EE] hover:text-[#1C1917]"
       >
         <MessageSquare className="h-[18px] w-[18px]" strokeWidth={1.75} />
         {hasUnreadMessages ? (

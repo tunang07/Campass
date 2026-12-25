@@ -1,4 +1,4 @@
-import { DOMAIN_TOPOLOGY } from '@/lib/domain';
+import { resolveCanonicalOrigin } from '@/lib/domain';
 
 export interface ListingJsonLdInput {
   id: string;
@@ -38,19 +38,6 @@ export interface BundleJsonLdInput {
   originUrl?: string;
 }
 
-function resolveCanonicalOrigin(originUrl?: string): string {
-  const candidate = (
-    originUrl ??
-    process.env.NEXT_PUBLIC_APP_URL ??
-    DOMAIN_TOPOLOGY.productionUrl
-  ).trim();
-  try {
-    return new URL(candidate).origin;
-  } catch {
-    return DOMAIN_TOPOLOGY.productionUrl;
-  }
-}
-
 function mapConditionToSchemaUrl(condition?: string | null): string {
   switch (condition) {
     case 'NEW':
@@ -79,14 +66,26 @@ export function serializeSafeJsonLd(data: Record<string, unknown>): string {
     .replace(/\u2029/g, '\\u2029');
 }
 
+function toAbsoluteImageUrl(
+  rawUrl: string | null | undefined,
+  origin: string
+): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('//')) return `https:${trimmed}`;
+  return `${origin}${trimmed.startsWith('/') ? '' : '/'}${trimmed}`;
+}
+
 export function buildListingProductJsonLd(
   input: ListingJsonLdInput
 ): Record<string, unknown> {
   const origin = resolveCanonicalOrigin(input.originUrl);
   const itemUrl = `${origin}/items/${encodeURIComponent(input.slug)}`;
-  const validImages = input.images.filter(
-    (img) => typeof img === 'string' && img.trim().length > 0
-  );
+  const validImages = input.images
+    .map((img) => toAbsoluteImageUrl(img, origin))
+    .filter((img): img is string => img !== null);
   const availability =
     input.status === 'ACTIVE'
       ? 'https://schema.org/InStock'
@@ -140,9 +139,9 @@ export function buildBundleJsonLd(
   const images = [
     input.coverImageUrl,
     ...input.items.map((i) => i.imageUrl ?? null),
-  ].filter(
-    (img): img is string => typeof img === 'string' && img.trim().length > 0
-  );
+  ]
+    .map((img) => toAbsoluteImageUrl(img, origin))
+    .filter((img): img is string => img !== null);
   const uniqueImages = Array.from(new Set(images)).slice(0, 6);
 
   const productNode: Record<string, unknown> = {
@@ -183,25 +182,28 @@ export function buildBundleJsonLd(
     '@id': `${bundleUrl}#items`,
     name: `Danh sách món trong ${input.title}`,
     numberOfItems: input.items.length,
-    itemListElement: input.items.map((item, idx) => ({
-      '@type': 'ListItem',
-      position: idx + 1,
-      item: {
-        '@type': 'Product',
-        name: item.title,
-        sku: item.id,
-        itemCondition: 'https://schema.org/UsedCondition',
-        ...(item.imageUrl ? { image: item.imageUrl } : {}),
-        offers: {
-          '@type': 'Offer',
-          priceCurrency: 'VND',
-          price: item.isGiveaway ? 0 : Math.max(0, Math.round(item.priceVnd)),
-          availability: item.isSold
-            ? 'https://schema.org/SoldOut'
-            : 'https://schema.org/InStock',
+    itemListElement: input.items.map((item, idx) => {
+      const absImg = toAbsoluteImageUrl(item.imageUrl, origin);
+      return {
+        '@type': 'ListItem',
+        position: idx + 1,
+        item: {
+          '@type': 'Product',
+          name: item.title,
+          sku: item.id,
+          itemCondition: 'https://schema.org/UsedCondition',
+          ...(absImg ? { image: absImg } : {}),
+          offers: {
+            '@type': 'Offer',
+            priceCurrency: 'VND',
+            price: item.isGiveaway ? 0 : Math.max(0, Math.round(item.priceVnd)),
+            availability: item.isSold
+              ? 'https://schema.org/SoldOut'
+              : 'https://schema.org/InStock',
+          },
         },
-      },
-    })),
+      };
+    }),
   };
 
   return {

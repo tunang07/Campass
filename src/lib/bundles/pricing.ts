@@ -4,9 +4,16 @@ export type BundleAreaFilterKey =
   | 'all'
   | 'bach-kinh-xay'
   | 'cau-giay'
-  | 'fpt-hoa-lac'
-  | 'chua-lang'
-  | 'ha-dong';
+  | 'hoa-lac'
+  | 'dong-da'
+  | 'thanh-xuan'
+  | 'ha-dong'
+  | 'gia-lam';
+
+const LEGACY_BUNDLE_AREA_ALIASES: Record<string, BundleAreaFilterKey> = {
+  'fpt-hoa-lac': 'hoa-lac',
+  'chua-lang': 'dong-da',
+};
 
 export interface BundleAreaFilterOption {
   key: BundleAreaFilterKey;
@@ -38,16 +45,22 @@ export const BUNDLE_AREA_FILTER_OPTIONS: readonly BundleAreaFilterOption[] = [
     areaHint: 'Xuân Thủy • ĐHQGHN',
   },
   {
-    key: 'fpt-hoa-lac',
+    key: 'hoa-lac',
     label: 'FPT Hòa Lạc',
     district: 'THACH_THAT',
     areaHint: 'Tân Xá • Thạch Thất',
   },
   {
-    key: 'chua-lang',
-    label: 'Chùa Láng',
+    key: 'dong-da',
+    label: 'Chùa Láng – Đống Đa',
     district: 'DONG_DA',
     areaHint: 'FTU • DAV • HLU',
+  },
+  {
+    key: 'thanh-xuan',
+    label: 'Thanh Xuân',
+    district: 'THANH_XUAN',
+    areaHint: 'USSH • HUS • HANU',
   },
   {
     key: 'ha-dong',
@@ -55,13 +68,20 @@ export const BUNDLE_AREA_FILTER_OPTIONS: readonly BundleAreaFilterOption[] = [
     district: 'HA_DONG',
     areaHint: 'PTIT • Kiến Trúc • Phenikaa',
   },
+  {
+    key: 'gia-lam',
+    label: 'Gia Lâm',
+    district: 'GIA_LAM',
+    areaHint: 'VNUA • Học viện Nông nghiệp',
+  },
 ] as const;
 
 export function normalizeBundleAreaFilterKey(
   raw: string | null | undefined
 ): BundleAreaFilterKey {
   if (!raw) return 'all';
-  const found = BUNDLE_AREA_FILTER_OPTIONS.find((opt) => opt.key === raw);
+  const canonical = LEGACY_BUNDLE_AREA_ALIASES[raw] ?? raw;
+  const found = BUNDLE_AREA_FILTER_OPTIONS.find((opt) => opt.key === canonical);
   return found ? found.key : 'all';
 }
 

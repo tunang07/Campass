@@ -128,7 +128,7 @@ export function BundleCountdownAndPosterBar({
               {remainingActiveCount} món đang chờ
             </span>
             <span className="font-bold text-[#059669] tabular-nums">
-              Tổng giá tham khảo món còn lại:{' '}
+              Còn lại:{' '}
               {formatReferencePriceVnd(remainingTotalVnd)}
             </span>
           </div>
@@ -188,7 +188,7 @@ export function BundleCountdownAndPosterBar({
                 download={`campass-${bundle.slug}.png`}
               >
                 <Download className="h-4 w-4 text-[#047857]" />
-                Tải ảnh Poster 4:5 đăng Facebook
+                Tải poster
               </a>
             </Button>
 
@@ -201,12 +201,12 @@ export function BundleCountdownAndPosterBar({
               {copiedCaption ? (
                 <>
                   <Check className="h-4 w-4 text-[#047857]" />
-                  Đã copy Caption sạch!
+                  Đã sao chép
                 </>
               ) : (
                 <>
                   <Copy className="h-4 w-4 text-[#047857]" />
-                  Copy Caption sạch (không dính link)
+                  Sao chép danh sách
                 </>
               )}
             </Button>
@@ -220,12 +220,12 @@ export function BundleCountdownAndPosterBar({
               {copiedLink ? (
                 <>
                   <Check className="h-4 w-4 text-[#047857]" />
-                  Đã copy Link!
+                  Đã sao chép
                 </>
               ) : (
                 <>
                   <Link2 className="h-4 w-4 text-[#047857]" />
-                  Copy Link dán bình luận / Zalo
+                  Sao chép liên kết
                 </>
               )}
             </Button>
@@ -234,7 +234,7 @@ export function BundleCountdownAndPosterBar({
               <Button asChild className="flex-1 sm:flex-none">
                 <Link href={`/messages?listingId=${firstActiveItemId}`}>
                   <MessageSquare className="h-4 w-4" />
-                  Nhắn hỏi mua nhiều món
+                  Nhắn người bán
                 </Link>
               </Button>
             ) : null}

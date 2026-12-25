@@ -5,12 +5,16 @@ import { z } from 'zod';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { db, extractQueryRows, type AppDatabase } from '@/db';
 import {
+  authAccounts,
+  giveawayClaims,
   hanoiLandmarks,
   listingBundles,
   listings,
   meetupAppointments,
+  priceOffers,
   reports,
   users,
+  wantedRequests,
 } from '@/db/schema';
 import { writeAdminAuditLog } from './audit';
 import {
@@ -407,6 +411,29 @@ export async function moderateListingAsStaff(
           },
         });
       }
+
+      await tx
+        .update(giveawayClaims)
+        .set({ status: 'CANCELLED', releasedAt: now })
+        .where(
+          and(
+            eq(giveawayClaims.listingId, item.id),
+            inArray(giveawayClaims.status, [
+              'HOLDING',
+              'CONVERTED_TO_APPOINTMENT',
+            ])
+          )
+        );
+
+      await tx
+        .update(priceOffers)
+        .set({ status: 'EXPIRED', respondedAt: now })
+        .where(
+          and(
+            eq(priceOffers.listingId, item.id),
+            eq(priceOffers.status, 'PENDING')
+          )
+        );
 
       await tx
         .update(listings)
@@ -817,21 +844,43 @@ export async function setUserBanStatusAsStaff(
               )
             )
             .orderBy(asc(meetupAppointments.id))
-            .limit(100)
+            .limit(1000)
             .for('update')
         : [];
 
+      const activeGiveawayClaimListingIds = input.isBanned
+        ? Array.from(
+            new Set(
+              (
+                await tx
+                  .select({ listingId: giveawayClaims.listingId })
+                  .from(giveawayClaims)
+                  .where(
+                    and(
+                      eq(giveawayClaims.claimerId, input.targetUserId),
+                      inArray(giveawayClaims.status, [
+                        'HOLDING',
+                        'CONVERTED_TO_APPOINTMENT',
+                      ])
+                    )
+                  )
+              ).map((r) => r.listingId)
+            )
+          )
+        : [];
+
       const reservedListingsHeldAsBuyer = Array.from(
-        new Set(
-          activeAppts
+        new Set([
+          ...activeAppts
             .filter(
               (a) =>
                 a.status === 'CONFIRMED_RESERVED' &&
                 a.buyerId === input.targetUserId &&
                 a.sellerId !== input.targetUserId
             )
-            .map((a) => a.listingId)
-        )
+            .map((a) => a.listingId),
+          ...activeGiveawayClaimListingIds,
+        ])
       ).sort();
 
       if (input.isBanned) {
@@ -939,8 +988,31 @@ export async function setUserBanStatusAsStaff(
       const now = new Date();
       await tx
         .update(users)
-        .set({ isBanned: input.isBanned, updatedAt: now })
+        .set(
+          input.isBanned
+            ? {
+                isBanned: true,
+                sessionVersion: sql`${users.sessionVersion} + 1`,
+                updatedAt: now,
+              }
+            : {
+                isBanned: false,
+                updatedAt: now,
+              }
+        )
         .where(eq(users.id, input.targetUserId));
+
+      if (input.isBanned) {
+        // HIGH-05: Tăng đồng thời auth_accounts.session_version trong cùng DB transaction
+        // để thu hồi tức thì 100% cookie phiên Native PG cũ
+        await tx
+          .update(authAccounts)
+          .set({
+            sessionVersion: sql`${authAccounts.sessionVersion} + 1`,
+            updatedAt: now,
+          })
+          .where(eq(authAccounts.id, input.targetUserId));
+      }
 
       const affectedListingSlugSet = new Set<string>();
       const affectedBundleSlugSet = new Set<string>();
@@ -1013,6 +1085,43 @@ export async function setUserBanStatusAsStaff(
         for (const row of closedBundleRows) {
           affectedBundleSlugSet.add(row.slug);
         }
+
+        // Giải phóng suất giữ 0đ, hết hạn trả giá chờ duyệt và đóng yêu cầu cần tìm mở của tài khoản bị khóa
+        await tx
+          .update(giveawayClaims)
+          .set({ status: 'CANCELLED', releasedAt: now })
+          .where(
+            and(
+              eq(giveawayClaims.claimerId, input.targetUserId),
+              inArray(giveawayClaims.status, [
+                'HOLDING',
+                'CONVERTED_TO_APPOINTMENT',
+              ])
+            )
+          );
+
+        await tx
+          .update(priceOffers)
+          .set({ status: 'EXPIRED', respondedAt: now })
+          .where(
+            and(
+              eq(priceOffers.status, 'PENDING'),
+              or(
+                eq(priceOffers.buyerId, input.targetUserId),
+                eq(priceOffers.sellerId, input.targetUserId)
+              )
+            )
+          );
+
+        await tx
+          .update(wantedRequests)
+          .set({ status: 'CLOSED', updatedAt: now })
+          .where(
+            and(
+              eq(wantedRequests.buyerId, input.targetUserId),
+              eq(wantedRequests.status, 'OPEN')
+            )
+          );
       } else {
         const [userListingRows, userBundleRows] = await Promise.all([
           tx
@@ -1253,7 +1362,7 @@ export async function toggleSafeSpotAsAdmin(
 
 export interface AdminTestEmailResult {
   targetEmail: string;
-  mode: 'console' | 'brevo_live' | 'resend_live' | 'oci_smtp_live';
+  mode: 'console' | 'brevo_live' | 'resend_live';
   attempts: number;
   durationMs: number;
   messageId?: string;
@@ -1278,7 +1387,7 @@ export async function sendDeliverabilityTestEmailAsAdmin(
       {
         to: targetEmail,
         tag: 'ADMIN_DELIVERABILITY_TEST',
-        subject: `[CamPass v4.1 Diagnostic] Kiểm tra SPF/DKIM/DMARC tới ${targetEmail}`,
+        subject: `[CamPass Diagnostic] Kiểm tra SPF/DKIM/DMARC tới ${targetEmail}`,
         html: buildDeliverabilityTestEmailHtml({
           targetEmail,
           testedBy: `${actor.fullName} (@${actor.username})`,

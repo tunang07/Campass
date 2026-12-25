@@ -16,6 +16,7 @@ import type {
   ChatMessageDto,
 } from '@/components/chat/chat-types';
 import { formatVnDateTime, formatVnTime } from '@/lib/datetime-vn';
+import { isSafeClientDisplayMediaUrl } from '@/lib/media/safe-media-url';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 
@@ -41,6 +42,8 @@ export function ChatVirtualMessageList({
   onAcceptAppointment: (appointmentId: string) => void;
 }): React.JSX.Element {
   const parentRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef(true);
+  const lastConversationIdRef = useRef<string | null>(conversationId);
 
   const rowVirtualizer = useVirtualizer({
     count: messages.length,
@@ -49,16 +52,32 @@ export function ChatVirtualMessageList({
     overscan: 8,
   });
 
+  const handleScroll = () => {
+    const el = parentRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    isNearBottomRef.current = distanceFromBottom <= 140;
+  };
+
   useEffect(() => {
-    if (messages.length > 0) {
+    if (lastConversationIdRef.current !== conversationId) {
+      lastConversationIdRef.current = conversationId;
+      isNearBottomRef.current = true;
+    }
+    if (messages.length === 0) return;
+    const latest = messages[messages.length - 1];
+    const shouldScroll =
+      isNearBottomRef.current || latest?.senderId === currentUserId;
+    if (shouldScroll) {
       rowVirtualizer.scrollToIndex(messages.length - 1, { align: 'end' });
     }
-  }, [messages.length, rowVirtualizer]);
+  }, [messages, conversationId, currentUserId, rowVirtualizer]);
 
   return (
     <div
       ref={parentRef}
-      className="min-h-0 flex-1 overflow-y-auto bg-[#F8F9FA] px-3.5 py-4"
+      onScroll={handleScroll}
+      className="min-h-0 flex-1 overflow-y-auto bg-[#FAF9F6] px-3.5 py-4"
     >
       {messages.length === 0 ? (
         <div className="mx-auto max-w-sm space-y-3 py-8 text-center">
@@ -66,11 +85,10 @@ export function ChatVirtualMessageList({
             <ShieldCheck className="h-6 w-6" />
           </span>
           <p className="text-sm font-semibold text-slate-900">
-            Bắt đầu trao đổi trực tiếp và an toàn
+            Bắt đầu cuộc trò chuyện
           </p>
-          <p className="text-xs leading-relaxed text-slate-600">
-            Chọn một câu gợi ý bên dưới hoặc hỏi thêm về tình trạng món đồ trước khi hẹn gặp tại
-            điểm công cộng.
+          <p className="text-xs text-slate-600">
+            Nhắn hỏi về tình trạng món đồ hoặc đặt lịch hẹn xem trực tiếp.
           </p>
           {!conversationId ? (
             <div className="pt-1">
@@ -205,34 +223,39 @@ export function ChatVirtualMessageList({
                         msg.optimistic && 'opacity-70'
                       )}
                     >
-                      {msg.metadata?.attachments &&
-                      msg.metadata.attachments.length > 0 ? (
-                        <div
-                          className={cn(
-                            'mb-2 grid gap-1.5',
-                            msg.metadata.attachments.length > 1
-                              ? 'grid-cols-2'
-                              : 'grid-cols-1'
-                          )}
-                        >
-                          {msg.metadata.attachments.map((att) => (
-                            <a
-                              key={att.assetId}
-                              href={att.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="block overflow-hidden rounded-xl border border-black/10 bg-slate-100"
-                            >
-                              <img
-                                src={att.url}
-                                alt="Ảnh hiện trạng món đồ"
-                                loading="lazy"
-                                className="max-h-52 w-full object-cover"
-                              />
-                            </a>
-                          ))}
-                        </div>
-                      ) : null}
+                      {(() => {
+                        const safeAttachments = (
+                          msg.metadata?.attachments ?? []
+                        ).filter((att) => isSafeClientDisplayMediaUrl(att.url));
+                        if (safeAttachments.length === 0) return null;
+                        return (
+                          <div
+                            className={cn(
+                              'mb-2 grid gap-1.5',
+                              safeAttachments.length > 1
+                                ? 'grid-cols-2'
+                                : 'grid-cols-1'
+                            )}
+                          >
+                            {safeAttachments.map((att) => (
+                              <a
+                                key={att.assetId}
+                                href={att.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="block overflow-hidden rounded-xl border border-black/10 bg-slate-100"
+                              >
+                                <img
+                                  src={att.url}
+                                  alt="Ảnh hiện trạng món đồ"
+                                  loading="lazy"
+                                  className="max-h-52 w-full object-cover"
+                                />
+                              </a>
+                            ))}
+                          </div>
+                        );
+                      })()}
                       {msg.content &&
                       !(
                         msg.metadata?.attachments &&

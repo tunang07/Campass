@@ -53,6 +53,8 @@ export const huntSemesterTextbooksSchema = z
   .string()
   .max(2000, 'Danh sách môn / giáo trình quá dài (tối đa 2000 ký tự).');
 
+export const MAX_ACTIVE_WISHLISTS_PER_USER = 20;
+
 export async function createWishlistAlertForUser(
   userId: string,
   rawInput: CreateWishlistInput,
@@ -66,21 +68,47 @@ export async function createWishlistAlertForUser(
     );
   }
 
-  const inserted = await database
-    .insert(listingWishlists)
-    .values({
-      userId,
-      keyword: parsed.data.keyword,
-      courseCode: parsed.data.courseCode
-        ? parsed.data.courseCode.toUpperCase()
-        : null,
-      district: parsed.data.district ? parsed.data.district : null,
-      maxPriceVnd: parsed.data.maxPriceVnd ?? null,
-      isActive: true,
-    })
-    .returning({ id: listingWishlists.id });
+  return database.transaction(async (tx) => {
+    await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1)
+      .for('update');
 
-  return actionOk({ wishlistId: inserted[0]!.id });
+    const countRows = await tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(listingWishlists)
+      .where(
+        and(
+          eq(listingWishlists.userId, userId),
+          eq(listingWishlists.isActive, true)
+        )
+      );
+
+    if (Number(countRows[0]?.cnt ?? 0) >= MAX_ACTIVE_WISHLISTS_PER_USER) {
+      return actionErr(
+        'RATE_LIMITED',
+        `Mỗi tài khoản chỉ được tạo tối đa ${MAX_ACTIVE_WISHLISTS_PER_USER} thông báo săn đồ đang hoạt động. Vui lòng xóa bớt từ khóa cũ trước khi thêm mới.`
+      );
+    }
+
+    const inserted = await tx
+      .insert(listingWishlists)
+      .values({
+        userId,
+        keyword: parsed.data.keyword,
+        courseCode: parsed.data.courseCode
+          ? parsed.data.courseCode.toUpperCase()
+          : null,
+        district: parsed.data.district ? parsed.data.district : null,
+        maxPriceVnd: parsed.data.maxPriceVnd ?? null,
+        isActive: true,
+      })
+      .returning({ id: listingWishlists.id });
+
+    return actionOk({ wishlistId: inserted[0]!.id });
+  });
 }
 
 export async function deleteWishlistAlertForUser(
@@ -349,8 +377,17 @@ export async function listSavedListingCardsForUser(
     .innerJoin(users, eq(listings.sellerId, users.id))
     .innerJoin(categories, eq(listings.categoryId, categories.id))
     .innerJoin(hanoiLandmarks, eq(listings.landmarkId, hanoiLandmarks.id))
-    .where(and(eq(favorites.userId, userId), isNull(listings.deletedAt)))
-    .orderBy(desc(favorites.createdAt));
+    .where(
+      and(
+        eq(favorites.userId, userId),
+        isNull(listings.deletedAt),
+        inArray(listings.status, ['ACTIVE', 'RESERVED', 'PASSED']),
+        eq(users.isBanned, false),
+        isNull(users.deletedAt)
+      )
+    )
+    .orderBy(desc(favorites.createdAt))
+    .limit(100);
 
   const nowMs = Date.now();
   return rows.map((r) => ({

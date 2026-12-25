@@ -13,6 +13,7 @@ import {
 } from '@/lib/utils';
 import type { ListingCardDto } from '@/modules/search';
 import { FavoriteHeartButton } from '@/components/listings/FavoriteHeartButton';
+import { SafeImage } from '@/components/shared/SafeImage';
 import {
   Tooltip,
   TooltipContent,
@@ -32,9 +33,11 @@ function formatDeterministicDateVi(input: Date | string): string {
 export function ListingCard({
   item,
   isPreview = false,
+  priority = false,
 }: {
   item: ListingCardDto;
   isPreview?: boolean;
+  priority?: boolean;
 }): React.JSX.Element {
   const rawCoverImage = item.images[0]?.url;
   const coverImageAttrs = rawCoverImage
@@ -81,13 +84,15 @@ export function ListingCard({
   const imageContent = (
     <>
       {coverImageAttrs?.src ? (
-        <img
+        <SafeImage
           src={coverImageAttrs.src}
           srcSet={coverImageAttrs.srcSet}
           sizes={coverImageAttrs.sizes}
           alt={displayTitle}
-          loading={isPreview ? undefined : 'lazy'}
-          decoding="async"
+          fallbackText={categoryShortName}
+          loading={isPreview || priority ? 'eager' : 'lazy'}
+          fetchPriority={priority ? 'high' : 'auto'}
+          decoding={priority ? 'sync' : 'async'}
           className={cn(
             'h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]',
             (isReserved || isPassed) && 'opacity-70 grayscale-[20%]'
@@ -98,7 +103,7 @@ export function ListingCard({
           <span className="rounded-md border border-[#E7E5E0] bg-white px-2.5 py-1 text-[11px] font-medium text-[#57534E]">
             {item.academicMeta?.courseCode
               ? `Mã môn ${item.academicMeta.courseCode}`
-              : 'Khung ảnh 4:3'}
+              : 'Chưa có ảnh'}
           </span>
           <span className="line-clamp-1 max-w-[90%] text-[11px] text-[#78716C]">
             {categoryShortName}
@@ -203,6 +208,7 @@ export function ListingCard({
         ) : (
           <Link
             href={`/items/${item.slug}`}
+            prefetch={false}
             className="block h-full w-full focus-visible:outline-none"
           >
             {imageContent}
@@ -241,6 +247,7 @@ export function ListingCard({
       ) : (
         <Link
           href={`/items/${item.slug}`}
+          prefetch={false}
           className="flex flex-1 flex-col gap-2 p-3.5"
         >
           {bodyContent}

@@ -157,6 +157,7 @@ export interface AppointmentDetailActorDto {
   stakedCamcoinEach: number;
   buyerHandoverPinToReadInPerson: string | null;
   buyerHandshakeQr?: BuyerHandshakeQrDto | null;
+  conversationId?: string | null;
 }
 
 /**
@@ -252,5 +253,6 @@ export function toAppointmentDetailActorDTO(
     stakedCamcoinEach: input.stakedCamcoinEach,
     buyerHandoverPinToReadInPerson: safePinForViewer,
     buyerHandshakeQr: safeHandshakeQrForViewer,
+    conversationId: input.conversationId ?? null,
   };
 }

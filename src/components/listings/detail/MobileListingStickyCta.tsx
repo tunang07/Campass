@@ -4,9 +4,9 @@ import React from 'react';
 import Link from 'next/link';
 import {
   CalendarCheck,
+  Gift,
   Loader2,
   MessageSquare,
-  Sparkles,
 } from 'lucide-react';
 import type { EarlyAccessEvaluation } from '@/lib/early-access-guard';
 import { formatCountdownMmSs } from '@/components/listings/detail/FlashGiveawayBox';
@@ -94,24 +94,30 @@ export function MobileListingStickyCta({
               onClick={onOpenMeetup}
             >
               <CalendarCheck className="h-4 w-4" />
-              Chọn Safe-Spot
+              Chọn điểm hẹn
             </Button>
           ) : isGiveaway ? (
             <Button
               type="button"
               size="sm"
               className="h-11 px-4"
-              disabled={isClaimingGiveaway || isWaitingForFlashOpen}
+              disabled={
+                isClaimingGiveaway ||
+                isWaitingForFlashOpen ||
+                Boolean(earlyAccess?.isWindowActive && !earlyAccess.allowed)
+              }
               onClick={onClaimGiveaway}
             >
               {isClaimingGiveaway ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
-                <Sparkles className="h-4 w-4" />
+                <Gift className="h-4 w-4" />
               )}
-              {isWaitingForFlashOpen
-                ? formatCountdownMmSs(flashWaitRemainingMs)
-                : 'Nhận suất 0đ'}
+              {earlyAccess?.isWindowActive && !earlyAccess.allowed
+                ? `Mở ${earlyAccess.unlockTimeVi}`
+                : isWaitingForFlashOpen
+                  ? formatCountdownMmSs(flashWaitRemainingMs)
+                  : 'Nhận suất 0đ'}
             </Button>
           ) : (
             <Button

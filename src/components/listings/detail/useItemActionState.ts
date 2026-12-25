@@ -49,20 +49,14 @@ export function useItemActionState({
   onAutoAcceptOpenMeetup: () => void;
 }) {
   const router = useRouter();
-  const [agreedOfferPriceVnd, setAgreedOfferPriceVnd] = useState<number | null>(
-    () =>
-      initialActiveOffer &&
-      (initialActiveOffer.status === 'ACCEPTED' ||
-        initialActiveOffer.status === 'AUTO_ACCEPTED')
-        ? initialActiveOffer.offeredPriceVnd
-        : null
-  );
-  const [pendingOfferLabel, setPendingOfferLabel] = useState<string | null>(
-    () =>
-      initialActiveOffer && initialActiveOffer.status === 'PENDING'
-        ? `Đã gửi đề nghị ${formatReferencePriceVnd(initialActiveOffer.offeredPriceVnd, false)} (-${initialActiveOffer.discountPercent}%) — Chờ người bán phản hồi.`
-        : null
-  );
+  const baseOfferKey = initialActiveOffer
+    ? `${initialActiveOffer.id}:${initialActiveOffer.status}:${initialActiveOffer.offeredPriceVnd}`
+    : 'none';
+  const [localOfferOverride, setLocalOfferOverride] = useState<{
+    baseOfferKey: string;
+    agreedOfferPriceVnd: number | null;
+    pendingOfferLabel: string | null;
+  } | null>(null);
   const [offerPendingDiscount, setOfferPendingDiscount] = useState<
     5 | 10 | 15 | null
   >(null);
@@ -72,21 +66,24 @@ export function useItemActionState({
   const [isClaimingGiveaway, startClaimGiveawayTransition] = useTransition();
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
-  useEffect(() => {
-    if (
-      initialActiveOffer &&
-      (initialActiveOffer.status === 'ACCEPTED' ||
-        initialActiveOffer.status === 'AUTO_ACCEPTED')
-    ) {
-      setAgreedOfferPriceVnd(initialActiveOffer.offeredPriceVnd);
-      setPendingOfferLabel(null);
-    } else if (initialActiveOffer && initialActiveOffer.status === 'PENDING') {
-      setAgreedOfferPriceVnd(null);
-      setPendingOfferLabel(
-        `Đã gửi đề nghị ${formatReferencePriceVnd(initialActiveOffer.offeredPriceVnd, false)} (-${initialActiveOffer.discountPercent}%) — Chờ người bán phản hồi.`
-      );
-    }
-  }, [initialActiveOffer]);
+  const activeLocalOverride =
+    localOfferOverride && localOfferOverride.baseOfferKey === baseOfferKey
+      ? localOfferOverride
+      : null;
+
+  const agreedOfferPriceVnd = activeLocalOverride
+    ? activeLocalOverride.agreedOfferPriceVnd
+    : initialActiveOffer &&
+        (initialActiveOffer.status === 'ACCEPTED' ||
+          initialActiveOffer.status === 'AUTO_ACCEPTED')
+      ? initialActiveOffer.offeredPriceVnd
+      : null;
+
+  const pendingOfferLabel = activeLocalOverride
+    ? activeLocalOverride.pendingOfferLabel
+    : initialActiveOffer && initialActiveOffer.status === 'PENDING'
+      ? `Đã gửi đề nghị ${formatReferencePriceVnd(initialActiveOffer.offeredPriceVnd, false)} (-${initialActiveOffer.discountPercent}%) — Chờ người bán phản hồi.`
+      : null;
 
   const flashBaseOpenMs = flashDropStartsAtIso
     ? new Date(flashDropStartsAtIso).getTime()
@@ -131,27 +128,31 @@ export function useItemActionState({
       return;
     }
     startClaimGiveawayTransition(async () => {
-      const idempotencyKey =
-        typeof crypto !== 'undefined' && 'randomUUID' in crypto
-          ? `flash-${crypto.randomUUID()}`
-          : `flash-${Date.now()}-${itemId.slice(0, 8)}`;
+      try {
+        const idempotencyKey =
+          typeof crypto !== 'undefined' && 'randomUUID' in crypto
+            ? `flash-${crypto.randomUUID()}`
+            : `flash-${Date.now()}-${itemId.slice(0, 8)}`;
 
-      const res = await claimGiveawayFlashAction({
-        listingId: itemId,
-        idempotencyKey,
-      });
-      if (!res.ok) {
-        toast.error(res.message);
-        return;
-      }
-      if (res.data.claimId && res.data.expiresAtIso) {
-        setActiveGiveawayHold({
-          claimId: res.data.claimId,
+        const res = await claimGiveawayFlashAction({
           listingId: itemId,
-          expiresAtIso: res.data.expiresAtIso,
+          idempotencyKey,
         });
-        setNowMs(Date.now());
-        toast.success(res.data.message);
+        if (!res.ok) {
+          toast.error(res.message);
+          return;
+        }
+        if (res.data.claimId && res.data.expiresAtIso) {
+          setActiveGiveawayHold({
+            claimId: res.data.claimId,
+            listingId: itemId,
+            expiresAtIso: res.data.expiresAtIso,
+          });
+          setNowMs(Date.now());
+          toast.success(res.data.message);
+        }
+      } catch {
+        toast.error('Mất kết nối tạm thời khi giữ suất 0đ. Vui lòng thử lại.');
       }
     });
   };
@@ -163,33 +164,48 @@ export function useItemActionState({
     }
     setOfferPendingDiscount(discountPercent);
     startOfferTransition(async () => {
-      const idempotencyKey =
-        typeof crypto !== 'undefined' && 'randomUUID' in crypto
-          ? crypto.randomUUID()
-          : `${Date.now()}-0000-4000-8000-000000000000`;
+      try {
+        const idempotencyKey =
+          typeof crypto !== 'undefined' && 'randomUUID' in crypto
+            ? crypto.randomUUID()
+            : `${Date.now()}-0000-4000-8000-000000000000`;
 
-      const res = await submitPriceOfferAction({
-        listingId: itemId,
-        discountPercent,
-        idempotencyKey,
-      });
-      setOfferPendingDiscount(null);
+        const res = await submitPriceOfferAction({
+          listingId: itemId,
+          discountPercent,
+          idempotencyKey,
+        });
 
-      if (!res.ok) {
-        toast.error(res.message);
-        return;
-      }
+        if (!res.ok) {
+          toast.error(res.message);
+          return;
+        }
 
-      if (res.data.status === 'AUTO_ACCEPTED' && res.data.agreedPriceVnd) {
-        setAgreedOfferPriceVnd(res.data.agreedPriceVnd);
-        toast.success(
-          `Chốt nhanh thành công ở mức ${formatReferencePriceVnd(res.data.agreedPriceVnd, false)}! Chọn giờ hẹn ngay.`
+        if (res.data.status === 'AUTO_ACCEPTED' && res.data.agreedPriceVnd) {
+          setLocalOfferOverride({
+            baseOfferKey,
+            agreedOfferPriceVnd: res.data.agreedPriceVnd,
+            pendingOfferLabel: null,
+          });
+          toast.success(
+            `Chốt nhanh thành công ở mức ${formatReferencePriceVnd(res.data.agreedPriceVnd, false)}! Chọn giờ hẹn ngay.`
+          );
+          onAutoAcceptOpenMeetup();
+        } else {
+          const label = `Đã gửi đề nghị ${formatReferencePriceVnd(res.data.offeredPriceVnd, false)} (-${discountPercent}%) — Chờ người bán phản hồi.`;
+          setLocalOfferOverride({
+            baseOfferKey,
+            agreedOfferPriceVnd: null,
+            pendingOfferLabel: label,
+          });
+          toast.success(label);
+        }
+      } catch {
+        toast.error(
+          'Mất kết nối tạm thời khi gửi đề nghị trả giá. Vui lòng thử lại.'
         );
-        onAutoAcceptOpenMeetup();
-      } else {
-        const label = `Đã gửi đề nghị ${formatReferencePriceVnd(res.data.offeredPriceVnd, false)} (-${discountPercent}%) — Chờ người bán phản hồi.`;
-        setPendingOfferLabel(label);
-        toast.success(label);
+      } finally {
+        setOfferPendingDiscount(null);
       }
     });
   };

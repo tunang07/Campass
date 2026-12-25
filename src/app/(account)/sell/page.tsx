@@ -1,20 +1,11 @@
-import { redirect } from 'next/navigation';
 import { SellListingForm } from '@/components/listings/SellListingForm';
-import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
+import { requireAccountPageUser } from '@/lib/dal/page-guard';
 import { listAllHanoiLandmarks } from '@/lib/dal/reference-data';
 import { listActiveBundleOptionsForSeller } from '@/modules/bundles';
 import { listCategoriesFromDb } from '@/modules/catalog';
 
 export default async function SellPage(): Promise<React.JSX.Element> {
-  let profile: Awaited<ReturnType<typeof requireUser>>;
-  try {
-    profile = await requireUser();
-  } catch (error) {
-    if (isDalAuthorizationError(error) && error.code === 'ONBOARDING_REQUIRED') {
-      redirect('/onboarding');
-    }
-    redirect('/login?next=/sell');
-  }
+  const profile = await requireAccountPageUser('/sell');
 
   const [allCategories, allLandmarks, myBundles] = await Promise.all([
     listCategoriesFromDb(),

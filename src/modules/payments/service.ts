@@ -10,6 +10,7 @@ import {
   buildUserBankAccountAad,
   decryptSensitiveText,
   encryptSensitiveText,
+  isLegacyUnboundPiiV1Allowed,
 } from '@/lib/crypto';
 import {
   captureServerException,
@@ -27,6 +28,39 @@ import {
 } from './vietqr-emvco';
 
 export const VIETQR_MEETUP_LEAD_WINDOW_MS = 2 * 60 * 60 * 1000; // Mở khóa đúng 2 giờ trước giờ hẹn
+
+export async function getOwnPayoutBankSummaryForUser(
+  userId: string,
+  database: AppDatabase = db
+): Promise<PayoutBankSummaryDto> {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+
+  const rows = await database
+    .select({
+      id: users.id,
+      bankBin: users.bankBin,
+      bankAccountEncrypted: users.bankAccountEncrypted,
+      bankAccountHolderName: users.bankAccountHolderName,
+    })
+    .from(users)
+    .where(and(eq(users.id, userId), isNull(users.deletedAt)))
+    .limit(1);
+
+  const row = rows[0];
+  if (!row) {
+    return {
+      hasBankConfigured: false,
+      bankBin: null,
+      bankShortName: null,
+      maskedAccountNumber: null,
+      accountHolderName: null,
+    };
+  }
+
+  return buildPayoutBankSummaryFromUserRow(row);
+}
 
 export interface PayoutBankSummaryDto {
   hasBankConfigured: boolean;
@@ -138,7 +172,7 @@ export function buildPayoutBankSummaryFromUserRow(row: {
       resolvedUserId
         ? {
             aad: buildUserBankAccountAad(resolvedUserId),
-            allowLegacyUnboundV1: true,
+            allowLegacyUnboundV1: isLegacyUnboundPiiV1Allowed(),
           }
         : undefined
     );
@@ -165,23 +199,7 @@ export async function getMyPayoutBankSummaryForUser(
   userId: string,
   database: AppDatabase = db
 ): Promise<PayoutBankSummaryDto> {
-  const rows = await database
-    .select({
-      id: users.id,
-      bankBin: users.bankBin,
-      bankAccountEncrypted: users.bankAccountEncrypted,
-      bankAccountHolderName: users.bankAccountHolderName,
-    })
-    .from(users)
-    .where(and(eq(users.id, userId), isNull(users.deletedAt)))
-    .limit(1);
-
-  const row = rows[0];
-  if (!row) {
-    return emptyPayoutBankSummary();
-  }
-
-  return buildPayoutBankSummaryFromUserRow(row);
+  return getOwnPayoutBankSummaryForUser(userId, database);
 }
 
 /**
@@ -420,7 +438,7 @@ export async function getBuyerMeetupVietQrForUser(params: {
         row.sellerBankAccountEncrypted,
         {
           aad: buildUserBankAccountAad(row.sellerId),
-          allowLegacyUnboundV1: true,
+          allowLegacyUnboundV1: isLegacyUnboundPiiV1Allowed(),
         }
       ).trim();
     } catch (err) {

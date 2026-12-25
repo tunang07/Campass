@@ -1,53 +1,22 @@
 import 'server-only';
 
-import crypto from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import {
   runDatabaseMaintenanceTask,
   type MaintenanceCronTask,
 } from '@/lib/dal/health';
 import { getEnv } from '@/lib/env';
+import {
+  extractCronSecretFromHeaders,
+  NO_STORE_HEADERS,
+  verifySecretTimingSafe,
+} from '@/lib/http/api-response';
+import { logStructured, resolveRequestId } from '@/lib/logger';
 import { captureServerException, metric } from '@/lib/telemetry';
 
-const NO_STORE_HEADERS = {
-  'Cache-Control': 'no-store, max-age=0',
-} as const;
-
-function extractCronSecretFromHeaders(request: NextRequest): string {
-  const authHeader = request.headers.get('authorization') ?? '';
-  if (/^Bearer\s+/i.test(authHeader)) {
-    return authHeader.replace(/^Bearer\s+/i, '').trim();
-  }
-  return (request.headers.get('x-cron-secret') ?? '').trim();
-}
-
-function verifyCronSecretTimingSafe(
-  provided: string,
-  expected: string
-): boolean {
-  const trimmedExpected = expected.trim();
-  if (trimmedExpected.length === 0 || provided.length === 0) {
-    return false;
-  }
-
-  const providedDigest = crypto
-    .createHash('sha256')
-    .update(provided, 'utf8')
-    .digest();
-  const expectedDigest = crypto
-    .createHash('sha256')
-    .update(trimmedExpected, 'utf8')
-    .digest();
-  const sameByteLength =
-    Buffer.byteLength(provided, 'utf8') ===
-    Buffer.byteLength(trimmedExpected, 'utf8');
-
-  return (
-    crypto.timingSafeEqual(providedDigest, expectedDigest) && sameByteLength
-  );
-}
-
-function parseMaintenanceTask(raw: string | null | undefined): MaintenanceCronTask | null {
+function parseMaintenanceTask(
+  raw: string | null | undefined
+): MaintenanceCronTask | null {
   const normalized = (raw ?? '').trim().toLowerCase().replace(/-/g, '_');
   if (normalized === 'expire_appointments') {
     return 'expire_appointments';
@@ -93,16 +62,23 @@ async function resolveRequestedTask(
 async function handleMaintenanceCronRequest(
   request: NextRequest
 ): Promise<NextResponse> {
+  const startedAt = performance.now();
+  const requestId = resolveRequestId(request.headers);
+  const headers = { ...NO_STORE_HEADERS, 'x-request-id': requestId };
   const env = getEnv();
-  // Tuyệt đối CHỈ đọc CRON_SECRET từ header (Authorization Bearer / x-cron-secret),
-  // KHÔNG bao giờ chấp nhận secret qua query string URL.
   const providedSecret = extractCronSecretFromHeaders(request);
 
-  if (!verifyCronSecretTimingSafe(providedSecret, env.CRON_SECRET)) {
+  if (!verifySecretTimingSafe(providedSecret, env.CRON_SECRET)) {
     metric('campass.cron.maintenance.requests', 1, { outcome: 'unauthorized' });
+    logStructured({
+      level: 'warn',
+      event: 'cron.maintenance.unauthorized',
+      requestId,
+      durationMs: performance.now() - startedAt,
+    });
     return NextResponse.json(
-      { ok: false, error: 'UNAUTHORIZED' },
-      { status: 401, headers: NO_STORE_HEADERS }
+      { ok: false, code: 'UNAUTHORIZED', error: 'UNAUTHORIZED' },
+      { status: 401, headers }
     );
   }
 
@@ -112,10 +88,11 @@ async function handleMaintenanceCronRequest(
     return NextResponse.json(
       {
         ok: false,
+        code: 'INVALID_TASK',
         error: 'INVALID_TASK',
         allowedTasks: ['expire_appointments', 'nightly_cleanup'],
       },
-      { status: 400, headers: NO_STORE_HEADERS }
+      { status: 400, headers }
     );
   }
 
@@ -125,6 +102,13 @@ async function handleMaintenanceCronRequest(
       task,
       outcome: 'success',
     });
+    logStructured({
+      level: 'info',
+      event: 'cron.maintenance.completed',
+      requestId,
+      durationMs: result.durationMs,
+      meta: { task, summary: result.summary },
+    });
 
     return NextResponse.json(
       {
@@ -133,7 +117,7 @@ async function handleMaintenanceCronRequest(
         durationMs: result.durationMs,
         summary: result.summary,
       },
-      { status: 200, headers: NO_STORE_HEADERS }
+      { status: 200, headers }
     );
   } catch (error) {
     metric('campass.cron.maintenance.requests', 1, {
@@ -144,10 +128,25 @@ async function handleMaintenanceCronRequest(
       route: '/api/internal/cron/maintenance',
       stage: task,
     });
+    logStructured({
+      level: 'error',
+      event: 'cron.maintenance.failed',
+      requestId,
+      durationMs: performance.now() - startedAt,
+      meta: {
+        task,
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+      },
+    });
 
     return NextResponse.json(
-      { ok: false, error: 'MAINTENANCE_FAILED', task },
-      { status: 500, headers: NO_STORE_HEADERS }
+      {
+        ok: false,
+        code: 'MAINTENANCE_FAILED',
+        error: 'MAINTENANCE_FAILED',
+        task,
+      },
+      { status: 500, headers }
     );
   }
 }

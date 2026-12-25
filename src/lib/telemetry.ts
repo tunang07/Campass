@@ -1,5 +1,9 @@
 import * as Sentry from '@sentry/nextjs';
-import { scrubPiiText } from '@/lib/sentry';
+import {
+  SENSITIVE_EXTRA_KEY_PATTERN,
+  scrubPiiText,
+  scrubUnknownValue,
+} from '@/lib/sentry';
 
 export const MAX_METRIC_KEYS = 500;
 
@@ -36,9 +40,6 @@ declare global {
   var __campassTelemetryStore: TelemetryStoreState | undefined;
 }
 
-const SENSITIVE_META_KEY_PATTERN =
-  /phone|email|otp|pin|token|secret|cookie|password|encrypted|authorization|apikey|api_key|bank|account_?number|stk/i;
-
 function getTelemetryStore(): TelemetryStoreState {
   if (!globalThis.__campassTelemetryStore) {
     globalThis.__campassTelemetryStore = {
@@ -60,7 +61,7 @@ function normalizeTags(tags?: MetricTags): Record<string, string> {
     const cleanKey = key.trim().slice(0, 64);
     if (!cleanKey) continue;
     const rawVal = String(tags[key]);
-    normalized[cleanKey] = SENSITIVE_META_KEY_PATTERN.test(cleanKey)
+    normalized[cleanKey] = SENSITIVE_EXTRA_KEY_PATTERN.test(cleanKey)
       ? '[REDACTED]'
       : scrubPiiText(rawVal).slice(0, 128);
   }
@@ -157,54 +158,8 @@ export function resetTelemetryMetricsForTest(): void {
   };
 }
 
-function scrubUnknownValue(
-  value: unknown,
-  depth = 0,
-  seen = new WeakSet<object>()
-): unknown {
-  if (value === null || value === undefined) {
-    return value;
-  }
-  if (typeof value === 'string') {
-    return scrubPiiText(value);
-  }
-  if (typeof value === 'number' || typeof value === 'boolean') {
-    return value;
-  }
-  if (value instanceof Error) {
-    return {
-      name: value.name,
-      message: scrubPiiText(value.message),
-    };
-  }
-  if (depth >= 4) {
-    return '[TRUNCATED]';
-  }
-  if (Array.isArray(value)) {
-    return value
-      .slice(0, 20)
-      .map((item) => scrubUnknownValue(item, depth + 1, seen));
-  }
-  if (typeof value === 'object') {
-    if (seen.has(value)) {
-      return '[CIRCULAR]';
-    }
-    seen.add(value);
-    const out: Record<string, unknown> = {};
-    for (const [key, nested] of Object.entries(value)) {
-      if (SENSITIVE_META_KEY_PATTERN.test(key)) {
-        out[key] = '[REDACTED]';
-      } else {
-        out[key] = scrubUnknownValue(nested, depth + 1, seen);
-      }
-    }
-    return out;
-  }
-  return scrubPiiText(String(value));
-}
-
 /**
- * Tạo dòng JSON log chuẩn hóa một dòng đã đi qua bộ lọc PII (`scrubPiiText`) tuân thủ BVDLCN 2025.
+ * Tạo dòng JSON log chuẩn hóa một dòng đã đi qua bộ lọc PII thống nhất (`@/lib/sentry`) tuân thủ BVDLCN 2025.
  * Ghi ra Docker stdout/stderr khi `NODE_ENV !== 'test'` (tắt trong Vitest để giữ sạch màn hình test).
  */
 export function logStructuredEvent(
@@ -244,6 +199,8 @@ export type TelemetryEventName =
   | 'auth.edu_verified'
   | 'auth.native_registered'
   | 'auth.native_logged_in'
+  | 'auth.native_password_changed'
+  | 'auth.native_password_reset'
   | 'listing.created'
   | 'listing.updated'
   | 'listing.repassed'

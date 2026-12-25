@@ -40,7 +40,7 @@ const ROLE_CARDS: Array<{
     title: 'Học sinh THPT (16+)',
     subtitle: 'Sách ôn THPTQG, HSA, TSA, Casio',
     icon: BookOpen,
-    iconBg: 'bg-[#EEF2FF] text-[#4F46E5]',
+    iconBg: 'bg-[#F5F3EE] text-[#065F46]',
   },
   {
     value: 'YOUNG_WORKER',
@@ -121,11 +121,10 @@ export function OnboardingDobStep({
     >
       <div className="space-y-1">
         <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
-          Chào mừng bạn đến với CamPass Hà Nội
+          Thiết lập hồ sơ
         </h1>
-        <p className="text-xs leading-relaxed text-slate-600">
-          Chọn vai trò để hệ thống gợi ý đúng giáo trình, đồ phòng trọ và áp dụng chế độ bảo vệ độ
-          tuổi phù hợp.
+        <p className="text-xs text-slate-600">
+          Hoàn tất thông tin cơ bản để bắt đầu sử dụng CamPass.
         </p>
       </div>
 

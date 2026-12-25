@@ -25,12 +25,10 @@ import {
 import { CAMPASS_CATEGORIES } from '@/lib/constants/categories';
 import type { HanoiDistrict } from '@/lib/constants/hanoi';
 import { toVnDatetimeLocalInput } from '@/lib/datetime-vn';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from '@/components/ui/card';
@@ -142,14 +140,7 @@ export function CreateBundleForm({
         className="h-1.5 w-full bg-gradient-to-r from-[#F97316] to-[#059669]"
       />
       <CardHeader>
-        <Badge variant="urgency" className="w-fit">
-          Gom đồ nhanh trước hạn trả phòng
-        </Badge>
-        <CardTitle className="mt-1">Tạo combo dọn phòng và ra trường</CardTitle>
-        <CardDescription>
-          Chụp 1 ảnh góc phòng để AI tách tự động tối đa 8 món kèm gợi ý giá thanh khoản, hoặc gom
-          từ các tin đã đăng vào 1 link duy nhất.
-        </CardDescription>
+        <CardTitle>Thông tin combo</CardTitle>
       </CardHeader>
 
       <CardContent className="space-y-5">

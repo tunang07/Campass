@@ -1,20 +1,11 @@
 import Link from 'next/link';
-import { redirect } from 'next/navigation';
 import { MyBundlesManager } from '@/components/bundles/MyBundlesManager';
 import { listMyBundles } from '@/lib/bundles/my-bundles';
-import { isDalAuthorizationError, requireUser } from '@/lib/dal/auth';
+import { requireAccountPageUser } from '@/lib/dal/page-guard';
 import { Button } from '@/components/ui/button';
 
 export default async function DashboardBundlesPage(): Promise<React.JSX.Element> {
-  let profile: Awaited<ReturnType<typeof requireUser>>;
-  try {
-    profile = await requireUser();
-  } catch (error) {
-    if (isDalAuthorizationError(error) && error.code === 'ONBOARDING_REQUIRED') {
-      redirect('/onboarding');
-    }
-    redirect('/login?next=/dashboard/bundles');
-  }
+  const profile = await requireAccountPageUser('/dashboard/bundles');
 
   const bundles = await listMyBundles(profile.id);
 

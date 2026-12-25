@@ -99,9 +99,7 @@ export function CreateWantedRequestDrawer({
       }
 
       draftIdempotencyKeyRef.current = createClientIdempotencyKey();
-      toast.success(
-        'Đã đăng tin cần tìm lên bảng tin Hà Nội (hiệu lực 14 ngày)'
-      );
+      toast.success('Đã đăng tin cần tìm.');
       onOpenChange(false);
       setTitle('');
       setCourseCode('');
@@ -118,7 +116,7 @@ export function CreateWantedRequestDrawer({
       >
         <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
           <DrawerTitle className="text-sm font-bold text-slate-900">
-            Đăng tin cần tìm gấp (hiệu lực 14 ngày)
+            Đăng tin cần tìm
           </DrawerTitle>
           <DrawerDescription className="sr-only">
             Nhập món đồ bạn cần mua, ngân sách tối đa và khu vực Hà Nội

@@ -185,7 +185,7 @@ export default async function BundleOpenGraphImage({
             )}
           </div>
           <div style={{ display: 'flex' }}>
-            {nfc('CamPass Hà Nội • Tự động gạch ngang món đã pass')}
+            {nfc('CamPass Hà Nội • Combo dọn phòng')}
           </div>
         </div>
       </div>

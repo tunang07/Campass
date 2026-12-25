@@ -1,5 +1,13 @@
 import React, { Suspense } from 'react';
+import type { Metadata } from 'next';
 import Link from 'next/link';
+
+export const metadata: Metadata = {
+  title: 'Combo dọn phòng & thanh lý trọ sinh viên Hà Nội',
+  description:
+    'Danh sách combo dọn phòng trọ, ký túc xá quanh các cụm trường đại học Hà Nội. Cập nhật tự động món còn/đã pass theo thời gian thực.',
+  alternates: { canonical: '/bundles' },
+};
 import { PackagePlus } from 'lucide-react';
 import { BundlesCatalogClient } from '@/components/bundles/BundlesCatalogClient';
 import {
@@ -11,7 +19,6 @@ import {
   type CachedActiveBundleSummaryDto,
 } from '@/lib/dal/cached-storefront';
 import { BUNDLE_AREA_FILTER_OPTIONS } from '@/lib/bundles/pricing';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 
 function BundlesStaticFallback({
@@ -45,12 +52,8 @@ function BundlesStaticFallback({
 }
 
 export default async function BundlesIndexPage(): Promise<React.JSX.Element> {
-  let bundles: CachedActiveBundleSummaryDto[] = [];
-  try {
-    bundles = await getCachedActiveBundles(50);
-  } catch {
-    bundles = [];
-  }
+  const bundles: CachedActiveBundleSummaryDto[] =
+    await getCachedActiveBundles(50);
 
   const cardItems: BundleCardData[] = bundles.map((b) => ({
     id: b.id,
@@ -71,19 +74,12 @@ export default async function BundlesIndexPage(): Promise<React.JSX.Element> {
   return (
     <div className="mx-auto max-w-6xl space-y-5 px-3.5 py-5 sm:px-6 sm:py-6">
       <section className="surface-card flex flex-col justify-between gap-4 rounded-xl p-5 sm:flex-row sm:items-center sm:p-6">
-        <div className="max-w-2xl space-y-1.5">
-          <Badge
-            variant="neutral"
-            className="border-[#E7E5E0] bg-[#F5F4F0] text-[#57534E]"
-          >
-            Thanh lý dọn trọ
-          </Badge>
+        <div className="max-w-2xl space-y-1">
           <h1 className="text-xl font-bold tracking-tight text-[#1C1917] sm:text-2xl">
-            Combo dọn phòng &amp; ra trường
+            Combo dọn phòng
           </h1>
-          <p className="text-xs leading-relaxed text-[#57534E] sm:text-sm">
-            Gom nhiều món đồ phòng trọ vào một đường link có hạn trả phòng. Món nào pass xong
-            được gạch ngang tự động, tiện chia sẻ lên nhóm lớp hoặc Zalo.
+          <p className="text-xs text-[#57534E] sm:text-sm">
+            Thanh lý trọn bộ đồ phòng trọ, ký túc xá quanh các trường Hà Nội.
           </p>
         </div>
         <Button
@@ -93,7 +89,7 @@ export default async function BundlesIndexPage(): Promise<React.JSX.Element> {
         >
           <Link href="/bundles/new">
             <PackagePlus className="h-4 w-4" />
-            Tạo combo dọn phòng
+            Tạo combo
           </Link>
         </Button>
       </section>

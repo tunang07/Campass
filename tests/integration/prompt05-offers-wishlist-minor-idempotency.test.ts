@@ -90,8 +90,21 @@ describe('Prompt 05 Integration — Civilized Price Offers, SQL Keyset Wishlist,
   });
 
   it('Test 1: closes the Price Offer -> Chat Message -> Delta Sync -> Buyer Outbox Notification -> Appointment Price Lock lifecycle and blocks tampered prices & non-ACTIVE approvals', async () => {
-    const baseNow = new Date('2026-12-18T02:00:00.000Z'); // 09:00 Asia/Ho_Chi_Minh
-    const meetupAt = new Date('2026-12-18T07:00:00.000Z'); // 14:00 Asia/Ho_Chi_Minh
+    // Dùng mốc giờ Việt Nam 09:00 ngày hiện tại (tránh hardcode lịch dương bị hết hạn theo đồng hồ thực)
+    const nowUtc = new Date();
+    const vnMorning = new Date(
+      Date.UTC(
+        nowUtc.getUTCFullYear(),
+        nowUtc.getUTCMonth(),
+        nowUtc.getUTCDate() + 1,
+        2,
+        0,
+        0,
+        0
+      )
+    );
+    const baseNow = vnMorning; // 09:00 Asia/Ho_Chi_Minh ngày mai
+    const meetupAt = new Date(vnMorning.getTime() + 5 * 3600 * 1000); // 14:00 Asia/Ho_Chi_Minh ngày mai
 
     const safeLandmarks = await testDb
       .select()

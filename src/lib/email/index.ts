@@ -1,21 +1,17 @@
 import { eq } from 'drizzle-orm';
-import nodemailer, { type Transporter } from 'nodemailer';
 import { getVietnamCurrentYmd } from '@/lib/age-guard';
 import { DOMAIN_TOPOLOGY } from '@/lib/domain';
-import { getEnv, type ServerEnv } from '@/lib/env';
+import { getEnv, isLocalDemoAuthEnabled } from '@/lib/env';
 import { consumeRateLimit } from '@/lib/rate-limit';
 import { db, type AppDatabase } from '@/db';
 import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { rateLimits } from '@/db/schema';
 
-export type EmailDeliveryMode =
-  | 'console'
-  | 'brevo_live'
-  | 'resend_live'
-  | 'oci_smtp_live';
+export type EmailDeliveryMode = 'console' | 'brevo_live' | 'resend_live';
 
 export type TransactionalEmailTag =
   | 'EDU_OTP'
+  | 'PASSWORD_RESET'
   | 'NEW_CHAT_INQUIRY'
   | 'APPOINTMENT_REMINDER'
   | 'WISHLIST_MATCH'
@@ -29,28 +25,10 @@ export interface SendEmailInput {
   replyTo?: string;
 }
 
-export interface OciSmtpSendPayload {
-  host: string;
-  port: number;
-  secure: boolean;
-  user: string;
-  pass: string;
-  from: string;
-  replyTo: string;
-  to: string;
-  subject: string;
-  html: string;
-  tag: TransactionalEmailTag;
-}
-
 export interface SendEmailOptions {
   maxAttempts?: number;
   baseBackoffMs?: number;
   fetchImpl?: typeof fetch;
-  smtpSendImpl?: (
-    payload: OciSmtpSendPayload
-  ) => Promise<{ messageId?: string }>;
-  smtpTimeoutMs?: number;
   signal?: AbortSignal;
   sleepImpl?: (ms: number) => Promise<void>;
   database?: AppDatabase;
@@ -88,6 +66,7 @@ export interface EmailDeliveryLogEntry {
 
 export const BREVO_DAILY_QUOTA_CEILINGS: Record<TransactionalEmailTag, number> = {
   EDU_OTP: 300,
+  PASSWORD_RESET: 300,
   ADMIN_DELIVERABILITY_TEST: 300,
   NEW_CHAT_INQUIRY: 240,
   APPOINTMENT_REMINDER: 240,
@@ -132,9 +111,6 @@ function getTodayQuotaKey(now: Date = new Date()): string {
   return `email_daily_quota:${ymd.year}-${mm}-${dd}`;
 }
 
-/**
- * Đọc trạng thái hạn ngạch email trong ngày từ PostgreSQL (bền vững qua mọi lần Serverless cold-start).
- */
 export async function getDailyEmailQuotaStatus(
   database: AppDatabase = db,
   now: Date = new Date()
@@ -168,9 +144,6 @@ export async function getDailyEmailQuotaStatus(
   };
 }
 
-/**
- * Kiểm tra & cộng nguyên tử bộ đếm hạn ngạch ngày trong 1 dòng DB duy nhất (`email_daily_quota:YYYY-MM-DD`).
- */
 async function reserveDailyEmailQuotaSlot(params: {
   tag: TransactionalEmailTag;
   database?: AppDatabase;
@@ -188,8 +161,11 @@ async function reserveDailyEmailQuotaSlot(params: {
       currentCount: ceiling - rl.remaining,
     };
   } catch {
-    // Nếu chạy unit test thuần không khởi tạo DB (mock fetch), cho phép gửi để test transport
-    return { allowed: true, currentCount: 1 };
+    // Trên môi trường test thuần không có DB, cho phép test transport; Production luôn ưu tiên fail-safe theo tag OTP
+    if (process.env.NODE_ENV === 'test') {
+      return { allowed: true, currentCount: 1 };
+    }
+    return { allowed: params.tag === 'EDU_OTP', currentCount: ceiling };
   }
 }
 
@@ -240,7 +216,13 @@ async function sendViaResendApi(params: {
   replyTo: string;
   resendApiKey: string;
   fetchFn: typeof fetch;
+  signal?: AbortSignal;
 }): Promise<{ messageId?: string; httpStatus: number }> {
+  const timeoutSignal = AbortSignal.timeout(3500);
+  const combinedSignal = params.signal
+    ? AbortSignal.any([params.signal, timeoutSignal])
+    : timeoutSignal;
+
   const response = await params.fetchFn('https://api.resend.com/emails', {
     method: 'POST',
     headers: {
@@ -255,7 +237,7 @@ async function sendViaResendApi(params: {
       html: params.input.html,
       tags: [{ name: 'category', value: params.input.tag }],
     }),
-    signal: AbortSignal.timeout(3500),
+    signal: combinedSignal,
   });
 
   if (!response.ok) {
@@ -269,318 +251,11 @@ async function sendViaResendApi(params: {
   return { messageId: data.id, httpStatus: response.status };
 }
 
-export const OCI_SMTP_HARD_TIMEOUT_MS = 5_500;
-
-interface CachedOciSmtpPoolEntry {
-  configFingerprint: string;
-  pass: string;
-  transporter: Transporter;
-  closed: boolean;
-}
-
-let cachedOciSmtpPool: CachedOciSmtpPoolEntry | null = null;
-
-const SEVERE_SMTP_SOCKET_ERROR_CODES = new Set([
-  'ECONNECTION',
-  'ECONNRESET',
-  'ECONNREFUSED',
-  'EPIPE',
-  'ESOCKET',
-  'ETIMEDOUT',
-  'ENOTFOUND',
-  'EAI_AGAIN',
-  'EHOSTUNREACH',
-  'ENETUNREACH',
-]);
-
-function buildSmtpConfigFingerprint(params: {
-  host: string;
-  port: number;
-  secure: boolean;
-  user: string;
-}): string {
-  return `${params.host}|${params.port}|${params.secure}|${params.user}`;
-}
-
 /**
- * Đóng tường minh và xóa cache Singleton Pooled SMTP Transport
- * (dùng cho graceful shutdown hoặc Vitest teardown).
- */
-export function closeSmtpTransportPool(): void {
-  if (!cachedOciSmtpPool) {
-    return;
-  }
-  const active = cachedOciSmtpPool;
-  cachedOciSmtpPool = null;
-  active.closed = true;
-  try {
-    active.transporter.close();
-  } catch {
-    // Bỏ qua lỗi đóng socket trong quá trình dọn dẹp
-  }
-}
-
-export function getSmtpTransportPoolStateForTesting(): {
-  active: boolean;
-  configFingerprint: string | null;
-} {
-  return {
-    active: Boolean(cachedOciSmtpPool && !cachedOciSmtpPool.closed),
-    configFingerprint: cachedOciSmtpPool?.configFingerprint ?? null,
-  };
-}
-
-function isSevereSmtpTransportError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') {
-    return false;
-  }
-  const code =
-    'code' in err && typeof err.code === 'string'
-      ? err.code.toUpperCase()
-      : '';
-  if (SEVERE_SMTP_SOCKET_ERROR_CODES.has(code)) {
-    return true;
-  }
-  const msg =
-    'message' in err && typeof err.message === 'string' ? err.message : '';
-  return /socket close|connection closed|ECONNRESET|EPIPE/i.test(msg);
-}
-
-function createSmtpAbortError(reason?: unknown): Error {
-  if (reason instanceof Error) {
-    if (reason.name === 'AbortError') {
-      return reason;
-    }
-    const wrapped = new Error(
-      `[EmailProvider/OCI-SMTP] Yêu cầu gửi email đã bị hủy: ${reason.message}`
-    );
-    wrapped.name = 'AbortError';
-    return wrapped;
-  }
-  const err = new Error(
-    '[EmailProvider/OCI-SMTP] Yêu cầu gửi email đã bị hủy qua AbortSignal'
-  );
-  err.name = 'AbortError';
-  return err;
-}
-
-function isAbortSignalError(err: unknown): boolean {
-  return err instanceof Error && err.name === 'AbortError';
-}
-
-async function raceWithAbortAndTimeout<T>(
-  operation: () => Promise<T>,
-  options: {
-    signal?: AbortSignal;
-    timeoutMs: number;
-  }
-): Promise<T> {
-  if (options.signal?.aborted) {
-    throw createSmtpAbortError(options.signal.reason);
-  }
-
-  let timeoutId: ReturnType<typeof setTimeout> | null = null;
-  let onAbort: (() => void) | null = null;
-
-  const guardPromise = new Promise<never>((_, reject) => {
-    timeoutId = setTimeout(() => {
-      reject(
-        new Error(
-          `[EmailProvider/OCI-SMTP] Quá thời gian chờ gửi SMTP (${options.timeoutMs}ms)`
-        )
-      );
-    }, options.timeoutMs);
-
-    if (options.signal) {
-      if (options.signal.aborted) {
-        reject(createSmtpAbortError(options.signal.reason));
-        return;
-      }
-      onAbort = () => {
-        reject(createSmtpAbortError(options.signal?.reason));
-      };
-      options.signal.addEventListener('abort', onAbort, { once: true });
-    }
-  });
-
-  const opPromise = operation();
-  // Chống UnhandledPromiseRejection nếu tác vụ mạng kết thúc muộn sau khi AbortSignal/Timeout đã thắng
-  opPromise.catch(() => undefined);
-
-  try {
-    return await Promise.race([opPromise, guardPromise]);
-  } finally {
-    if (timeoutId !== null) {
-      clearTimeout(timeoutId);
-    }
-    if (options.signal && onAbort) {
-      options.signal.removeEventListener('abort', onAbort);
-    }
-  }
-}
-
-function getOrCreatePooledOciSmtpTransporter(payload: {
-  host: string;
-  port: number;
-  secure: boolean;
-  user: string;
-  pass: string;
-}): Transporter {
-  const fingerprint = buildSmtpConfigFingerprint(payload);
-  if (
-    cachedOciSmtpPool &&
-    !cachedOciSmtpPool.closed &&
-    cachedOciSmtpPool.configFingerprint === fingerprint &&
-    cachedOciSmtpPool.pass === payload.pass
-  ) {
-    return cachedOciSmtpPool.transporter;
-  }
-
-  if (cachedOciSmtpPool) {
-    closeSmtpTransportPool();
-  }
-
-  const transporter = nodemailer.createTransport({
-    pool: true,
-    maxConnections: 3,
-    maxMessages: 100,
-    host: payload.host,
-    port: payload.port,
-    secure: payload.secure,
-    requireTLS: payload.port === 587,
-    auth: {
-      user: payload.user,
-      pass: payload.pass,
-    },
-    connectionTimeout: 4_000,
-    greetingTimeout: 4_000,
-    socketTimeout: 6_000,
-  });
-
-  const entry: CachedOciSmtpPoolEntry = {
-    configFingerprint: fingerprint,
-    pass: payload.pass,
-    transporter,
-    closed: false,
-  };
-
-  if (typeof transporter.on === 'function') {
-    transporter.on('error', (err: unknown) => {
-      if (cachedOciSmtpPool === entry && isSevereSmtpTransportError(err)) {
-        closeSmtpTransportPool();
-      }
-    });
-  }
-
-  cachedOciSmtpPool = entry;
-  return transporter;
-}
-
-function hasOciSmtpConfigured(env: ServerEnv): boolean {
-  return (
-    env.OCI_SMTP_HOST.trim().length > 0 &&
-    env.OCI_SMTP_USER.trim().length > 0 &&
-    env.OCI_SMTP_PASS.trim().length > 0
-  );
-}
-
-async function sendViaOciSmtp(params: {
-  input: SendEmailInput;
-  senderName: string;
-  senderEmail: string;
-  replyTo: string;
-  env: ServerEnv;
-  smtpSendImpl?: (
-    payload: OciSmtpSendPayload
-  ) => Promise<{ messageId?: string }>;
-  signal?: AbortSignal;
-  smtpTimeoutMs?: number;
-}): Promise<{ messageId?: string }> {
-  if (params.signal?.aborted) {
-    throw createSmtpAbortError(params.signal.reason);
-  }
-
-  const host = params.env.OCI_SMTP_HOST.trim();
-  const parsedPort = Number.parseInt(params.env.OCI_SMTP_PORT.trim() || '587', 10);
-  const port =
-    Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535
-      ? parsedPort
-      : 587;
-  const secure = port === 465;
-  const user = params.env.OCI_SMTP_USER.trim();
-  const pass = params.env.OCI_SMTP_PASS.trim();
-  const from = `${params.senderName} <${params.senderEmail}>`;
-  const timeoutMs = Math.max(
-    50,
-    Math.min(
-      params.smtpTimeoutMs ?? OCI_SMTP_HARD_TIMEOUT_MS,
-      OCI_SMTP_HARD_TIMEOUT_MS
-    )
-  );
-
-  const payload: OciSmtpSendPayload = {
-    host,
-    port,
-    secure,
-    user,
-    pass,
-    from,
-    replyTo: params.replyTo,
-    to: params.input.to,
-    subject: params.input.subject,
-    html: params.input.html,
-    tag: params.input.tag,
-  };
-
-  const smtpSendImpl = params.smtpSendImpl;
-  if (smtpSendImpl) {
-    return raceWithAbortAndTimeout(() => smtpSendImpl(payload), {
-      signal: params.signal,
-      timeoutMs,
-    });
-  }
-
-  const transporter = getOrCreatePooledOciSmtpTransporter(payload);
-
-  try {
-    const info = await raceWithAbortAndTimeout(
-      () =>
-        transporter.sendMail({
-          from: payload.from,
-          replyTo: payload.replyTo,
-          to: payload.to,
-          subject: payload.subject,
-          html: payload.html,
-          headers: {
-            'X-CamPass-Tag': payload.tag,
-          },
-        }),
-      {
-        signal: params.signal,
-        timeoutMs,
-      }
-    );
-    return {
-      messageId:
-        typeof info.messageId === 'string' && info.messageId.trim().length > 0
-          ? info.messageId
-          : undefined,
-    };
-  } catch (err) {
-    if (isSevereSmtpTransportError(err)) {
-      closeSmtpTransportPool();
-    }
-    throw err;
-  }
-}
-
-/**
- * EmailProvider Abstraction (CamPass v5.1 — OCI Email Delivery + Serverless-Safe Quota & Multi-Provider Failover):
- * - `EMAIL_MODE=console`: Local development default — logs OTP + rendered payload without hitting external quota.
- * - `EMAIL_MODE=oci_smtp_live`: Oracle Cloud Infrastructure Email Delivery SMTP TLS (3,000 emails/month Always Free).
- * - `EMAIL_MODE=brevo_live`: Brevo HTTP REST API with strict 2-attempt exponential backoff,
- *   PostgreSQL atomic daily quota guard (`180 / 240 / 300`), Wishlist cut-switch, and Resend / OCI SMTP failover.
- * - `EMAIL_MODE=resend_live`: Direct Resend HTTP REST API.
+ * EmailProvider Abstraction (CamPass Managed Cloud):
+ * - `EMAIL_MODE=console`: Chỉ cho phép cục bộ/test — ghi vào buffer kiểm thử, tuyệt đối cấm trên Production thật.
+ * - `EMAIL_MODE=resend_live`: Resend HTTP REST API (có retry backoff).
+ * - `EMAIL_MODE=brevo_live`: Brevo HTTP REST API với bộ gác hạn ngạch PostgreSQL + tự chuyển mạch sang Resend nếu có `RESEND_API_KEY`.
  */
 export async function sendTransactionalEmail(
   input: SendEmailInput,
@@ -592,10 +267,18 @@ export async function sendTransactionalEmail(
   const replyTo = input.replyTo ?? env.NEXT_PUBLIC_SUPPORT_EMAIL;
 
   if (options?.signal?.aborted) {
-    throw createSmtpAbortError(options.signal.reason);
+    const err = new Error('[EmailProvider] Yêu cầu gửi email đã bị hủy.');
+    err.name = 'AbortError';
+    throw err;
   }
 
   if (env.EMAIL_MODE === 'console') {
+    if (env.NODE_ENV === 'production' && !isLocalDemoAuthEnabled(env)) {
+      throw new Error(
+        '[EmailProvider] Cấm sử dụng EMAIL_MODE=console trên môi trường Production.'
+      );
+    }
+
     const textPreview = stripHtmlToPreview(input.html);
     const otpMatch = /\b(\d{6})\b/.exec(`${input.subject} ${textPreview}`);
     const extractedOtp = otpMatch?.[1];
@@ -613,15 +296,11 @@ export async function sendTransactionalEmail(
     }
 
     const durationMs = Date.now() - startedAt;
-    if (process.env.NODE_ENV !== 'test') {
-      console.info('[EMAIL_CONSOLE_PREVIEW]', {
-        from: `${env.BREVO_SENDER_NAME} <${env.BREVO_SENDER_EMAIL}>`,
-        replyTo,
-        to: input.to,
+    if (process.env.NODE_ENV === 'development') {
+      console.info('[EMAIL_DEV_PREVIEW]', {
+        toDomain: recipientDomain,
         tag: input.tag,
         subject: input.subject,
-        otp: extractedOtp ?? null,
-        preview: textPreview,
       });
     }
 
@@ -645,7 +324,6 @@ export async function sendTransactionalEmail(
     };
   }
 
-  // Cắt bỏ tiêu hao quota Wishlist trên môi trường thật theo khuyến nghị Hội đồng Thẩm định
   if (input.tag === 'WISHLIST_MATCH' && !env.ENABLE_WISHLIST_EMAILS) {
     const durationMs = Date.now() - startedAt;
     recordDeliveryLog({
@@ -657,7 +335,8 @@ export async function sendTransactionalEmail(
       status: 'SKIPPED_QUOTA',
       attempts: 0,
       durationMs,
-      errorMessage: 'Wishlist email disabled by ENABLE_WISHLIST_EMAILS=false to protect OTP quota',
+      errorMessage:
+        'Wishlist email disabled by ENABLE_WISHLIST_EMAILS=false to protect OTP quota',
     });
     return {
       delivered: false,
@@ -686,17 +365,15 @@ export async function sendTransactionalEmail(
   }
 
   const fetchFn = options?.fetchImpl ?? fetch;
-  const maxAttempts = Math.min(Math.max(options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS, 1), 2);
+  const maxAttempts = Math.min(
+    Math.max(options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS, 1),
+    2
+  );
   const baseBackoffMs = options?.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
   const sleepFn = options?.sleepImpl ?? defaultSleep;
 
-  // Kiểm tra bộ gác hạn ngạch bền vững trên PostgreSQL (nếu không tắt trong unit test thuần)
   let currentCount = 0;
-  if (
-    !options?.skipDbQuotaTracking &&
-    options?.fetchImpl === undefined &&
-    options?.smtpSendImpl === undefined
-  ) {
+  if (!options?.skipDbQuotaTracking && options?.fetchImpl === undefined) {
     const quota = await reserveDailyEmailQuotaSlot({
       tag: input.tag,
       database: options?.database,
@@ -704,7 +381,6 @@ export async function sendTransactionalEmail(
     currentCount = quota.currentCount;
 
     if (!quota.allowed) {
-      // Nếu có cấu hình Resend dự phòng thì tự động chuyển mạch sang Resend
       if (env.RESEND_API_KEY.trim().length > 0) {
         const resendRes = await sendViaResendApi({
           input,
@@ -713,6 +389,7 @@ export async function sendTransactionalEmail(
           replyTo,
           resendApiKey: env.RESEND_API_KEY,
           fetchFn,
+          signal: options?.signal,
         });
         const durationMs = Date.now() - startedAt;
         recordDeliveryLog({
@@ -731,39 +408,6 @@ export async function sendTransactionalEmail(
           delivered: true,
           mode: 'resend_live',
           messageId: resendRes.messageId,
-          attempts: 1,
-          durationMs,
-        };
-      }
-
-      // Hoặc chuyển mạch sang Oracle Cloud Email Delivery SMTP nếu đã cấu hình
-      if (hasOciSmtpConfigured(env)) {
-        const ociRes = await sendViaOciSmtp({
-          input,
-          senderName: env.BREVO_SENDER_NAME,
-          senderEmail: env.BREVO_SENDER_EMAIL,
-          replyTo,
-          env,
-          smtpSendImpl: options?.smtpSendImpl,
-          signal: options?.signal,
-          smtpTimeoutMs: options?.smtpTimeoutMs,
-        });
-        const durationMs = Date.now() - startedAt;
-        recordDeliveryLog({
-          timestamp: new Date().toISOString(),
-          mode: 'oci_smtp_live',
-          tag: input.tag,
-          recipientDomain,
-          sender: env.BREVO_SENDER_EMAIL,
-          status: 'DELIVERED',
-          attempts: 1,
-          durationMs,
-          messageId: ociRes.messageId,
-        });
-        return {
-          delivered: true,
-          mode: 'oci_smtp_live',
-          messageId: ociRes.messageId,
           attempts: 1,
           durationMs,
         };
@@ -791,142 +435,75 @@ export async function sendTransactionalEmail(
     }
   }
 
-  // Nhánh chính Oracle Cloud Infrastructure Email Delivery (3.000 email/tháng Always Free)
-  if (env.EMAIL_MODE === 'oci_smtp_live') {
-    if (!hasOciSmtpConfigured(env)) {
-      const msg =
-        '[EmailProvider] OCI_SMTP_HOST, OCI_SMTP_USER và OCI_SMTP_PASS bắt buộc phải có khi EMAIL_MODE=oci_smtp_live';
-      recordDeliveryLog({
-        timestamp: new Date().toISOString(),
-        mode: 'oci_smtp_live',
-        tag: input.tag,
-        recipientDomain,
-        sender: env.BREVO_SENDER_EMAIL,
-        status: 'FAILED',
-        attempts: 0,
-        durationMs: Date.now() - startedAt,
-        errorMessage: msg,
-      });
-      throw new Error(msg);
-    }
-
-    let lastSmtpError: Error | null = null;
-    let smtpAttempts = 0;
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-      if (options?.signal?.aborted) {
-        lastSmtpError = createSmtpAbortError(options.signal.reason);
-        break;
-      }
-      smtpAttempts = attempt;
-      try {
-        const ociRes = await sendViaOciSmtp({
-          input,
-          senderName: env.BREVO_SENDER_NAME,
-          senderEmail: env.BREVO_SENDER_EMAIL,
-          replyTo,
-          env,
-          smtpSendImpl: options?.smtpSendImpl,
-          signal: options?.signal,
-          smtpTimeoutMs: options?.smtpTimeoutMs,
-        });
-        const durationMs = Date.now() - startedAt;
-        recordDeliveryLog({
-          timestamp: new Date().toISOString(),
-          mode: 'oci_smtp_live',
-          tag: input.tag,
-          recipientDomain,
-          sender: env.BREVO_SENDER_EMAIL,
-          status: 'DELIVERED',
-          attempts: smtpAttempts,
-          durationMs,
-          messageId: ociRes.messageId,
-        });
-        return {
-          delivered: true,
-          mode: 'oci_smtp_live',
-          messageId: ociRes.messageId,
-          attempts: smtpAttempts,
-          durationMs,
-        };
-      } catch (error) {
-        lastSmtpError =
-          error instanceof Error
-            ? error
-            : new Error('[EmailProvider/OCI-SMTP] Lỗi kết nối SMTP tới Oracle Email Delivery');
-        if (
-          attempt >= maxAttempts ||
-          options?.signal?.aborted ||
-          isAbortSignalError(error)
-        ) {
-          break;
-        }
-        await raceWithAbortAndTimeout(
-          () => sleepFn(baseBackoffMs * Math.pow(2, attempt - 1)),
-          {
-            signal: options?.signal,
-            timeoutMs: OCI_SMTP_HARD_TIMEOUT_MS,
-          }
-        );
-      }
-    }
-
-    const finalSmtpError =
-      lastSmtpError ??
-      new Error('[EmailProvider/OCI-SMTP] Không thể gửi email qua Oracle Email Delivery');
-
-    recordDeliveryLog({
-      timestamp: new Date().toISOString(),
-      mode: 'oci_smtp_live',
-      tag: input.tag,
-      recipientDomain,
-      sender: env.BREVO_SENDER_EMAIL,
-      status: 'FAILED',
-      attempts: smtpAttempts,
-      durationMs: Date.now() - startedAt,
-      errorMessage: finalSmtpError.message,
-    });
-
-    throw finalSmtpError;
-  }
-
-  // Nếu chọn trực tiếp resend_live hoặc Brevo đã vượt mốc cảnh báo 250/300 và có RESEND_API_KEY
   if (
     env.EMAIL_MODE === 'resend_live' ||
     (currentCount > 250 && env.RESEND_API_KEY.trim().length > 0)
   ) {
-    const resendRes = await sendViaResendApi({
-      input,
-      senderName: env.BREVO_SENDER_NAME,
-      senderEmail: env.BREVO_SENDER_EMAIL,
-      replyTo,
-      resendApiKey: env.RESEND_API_KEY,
-      fetchFn,
-    });
-    const durationMs = Date.now() - startedAt;
+    let lastResendError: Error | null = null;
+    let resendAttempts = 0;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      resendAttempts = attempt;
+      try {
+        const resendRes = await sendViaResendApi({
+          input,
+          senderName: env.BREVO_SENDER_NAME,
+          senderEmail: env.BREVO_SENDER_EMAIL,
+          replyTo,
+          resendApiKey: env.RESEND_API_KEY,
+          fetchFn,
+          signal: options?.signal,
+        });
+        const durationMs = Date.now() - startedAt;
+        recordDeliveryLog({
+          timestamp: new Date().toISOString(),
+          mode: 'resend_live',
+          tag: input.tag,
+          recipientDomain,
+          sender: env.BREVO_SENDER_EMAIL,
+          status: 'DELIVERED',
+          attempts: resendAttempts,
+          durationMs,
+          httpStatus: resendRes.httpStatus,
+          messageId: resendRes.messageId,
+        });
+        return {
+          delivered: true,
+          mode: 'resend_live',
+          messageId: resendRes.messageId,
+          attempts: resendAttempts,
+          durationMs,
+        };
+      } catch (err) {
+        lastResendError =
+          err instanceof Error
+            ? err
+            : new Error('[EmailProvider/Resend] Lỗi kết nối mạng.');
+        if (attempt >= maxAttempts || options?.signal?.aborted) {
+          break;
+        }
+        await sleepFn(baseBackoffMs * Math.pow(2, attempt - 1));
+      }
+    }
+
+    const finalResendErr =
+      lastResendError ?? new Error('[EmailProvider/Resend] Không thể gửi email.');
     recordDeliveryLog({
       timestamp: new Date().toISOString(),
       mode: 'resend_live',
       tag: input.tag,
       recipientDomain,
       sender: env.BREVO_SENDER_EMAIL,
-      status: 'DELIVERED',
-      attempts: 1,
-      durationMs,
-      httpStatus: resendRes.httpStatus,
-      messageId: resendRes.messageId,
+      status: 'FAILED',
+      attempts: resendAttempts,
+      durationMs: Date.now() - startedAt,
+      errorMessage: finalResendErr.message,
     });
-    return {
-      delivered: true,
-      mode: 'resend_live',
-      messageId: resendRes.messageId,
-      attempts: 1,
-      durationMs,
-    };
+    throw finalResendErr;
   }
 
   if (!env.BREVO_API_KEY) {
-    const msg = '[EmailProvider] BREVO_API_KEY bắt buộc phải có khi EMAIL_MODE=brevo_live';
+    const msg =
+      '[EmailProvider] BREVO_API_KEY bắt buộc phải có khi EMAIL_MODE=brevo_live';
     recordDeliveryLog({
       timestamp: new Date().toISOString(),
       mode: 'brevo_live',
@@ -1005,7 +582,6 @@ export async function sendTransactionalEmail(
         `[EmailProvider] Brevo API trả mã lỗi ${response.status}: ${errBody}`
       );
 
-      // Failover tức thì sang Resend hoặc OCI Email Delivery SMTP nếu Brevo trả 429 (chạm trần ngày)
       if (response.status === 429 && env.RESEND_API_KEY.trim().length > 0) {
         const resendRes = await sendViaResendApi({
           input,
@@ -1014,6 +590,7 @@ export async function sendTransactionalEmail(
           replyTo,
           resendApiKey: env.RESEND_API_KEY,
           fetchFn,
+          signal: options?.signal,
         });
         const durationMs = Date.now() - startedAt;
         recordDeliveryLog({
@@ -1037,38 +614,6 @@ export async function sendTransactionalEmail(
         };
       }
 
-      if (response.status === 429 && hasOciSmtpConfigured(env)) {
-        const ociRes = await sendViaOciSmtp({
-          input,
-          senderName: env.BREVO_SENDER_NAME,
-          senderEmail: env.BREVO_SENDER_EMAIL,
-          replyTo,
-          env,
-          smtpSendImpl: options?.smtpSendImpl,
-          signal: options?.signal,
-          smtpTimeoutMs: options?.smtpTimeoutMs,
-        });
-        const durationMs = Date.now() - startedAt;
-        recordDeliveryLog({
-          timestamp: new Date().toISOString(),
-          mode: 'oci_smtp_live',
-          tag: input.tag,
-          recipientDomain,
-          sender: env.BREVO_SENDER_EMAIL,
-          status: 'DELIVERED',
-          attempts: attemptsMade,
-          durationMs,
-          messageId: ociRes.messageId,
-        });
-        return {
-          delivered: true,
-          mode: 'oci_smtp_live',
-          messageId: ociRes.messageId,
-          attempts: attemptsMade,
-          durationMs,
-        };
-      }
-
       if (!isRetryableHttpStatus(response.status) || attempt >= maxAttempts) {
         break;
       }
@@ -1087,7 +632,8 @@ export async function sendTransactionalEmail(
   }
 
   const finalError =
-    lastError ?? new Error('[EmailProvider] Không thể gửi email qua Brevo REST API');
+    lastError ??
+    new Error('[EmailProvider] Không thể gửi email qua Brevo REST API');
 
   recordDeliveryLog({
     timestamp: new Date().toISOString(),
@@ -1133,15 +679,15 @@ export function buildEduOtpEmailHtml(params: {
   const safeSupport = escapeHtml(DOMAIN_TOPOLOGY.supportEmail);
 
   return `
-    <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
-      <h2 style="color:#065f46;margin:0 0 12px;">Xác thực Huy hiệu Sinh viên .edu.vn — CamPass Hà Nội</h2>
+    <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e7e5e0;border-radius:16px;">
+      <h2 style="color:#065f46;margin:0 0 12px;">Xác thực Sinh viên .edu.vn — CamPass Hà Nội</h2>
       <p>Chào <strong>${safeFullName}</strong>,</p>
-      <p>Bạn vừa yêu cầu gắn Huy hiệu Sinh viên xác thực cho hộp thư <code>${safeEduEmail}</code> (Chính sách Zero-ID-Card: không thu thập ảnh thẻ sinh viên).</p>
+      <p>Bạn vừa yêu cầu xác thực email sinh viên <code>${safeEduEmail}</code>.</p>
       <div style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:12px;padding:16px;text-align:center;margin:20px 0;">
-        <span style="font-size:28px;font-weight:800;letter-spacing:6px;color:#047857;">${safeOtp}</span>
+        <span style="font-size:28px;font-weight:800;letter-spacing:6px;color:#065f46;">${safeOtp}</span>
       </div>
-      <p style="font-size:13px;color:#475569;">Mã có hiệu lực trong 10 phút. Huy hiệu xanh giúp tin đăng của bạn được ưu tiên hiển thị trên bảng tin cụm trường.</p>
-      <p style="font-size:12px;color:#64748b;margin-top:16px;border-top:1px solid #e2e8f0;padding-top:12px;">Hỗ trợ &amp; khiếu nại dữ liệu cá nhân: <a href="mailto:${safeSupport}">${safeSupport}</a></p>
+      <p style="font-size:13px;color:#57534e;">Mã có hiệu lực trong 10 phút. Huy hiệu sinh viên xác thực giúp tăng độ tin cậy khi trao đổi đồ quanh cụm trường.</p>
+      <p style="font-size:12px;color:#78716c;margin-top:16px;border-top:1px solid #e7e5e0;padding-top:12px;">Hỗ trợ &amp; bảo vệ dữ liệu cá nhân: <a href="mailto:${safeSupport}">${safeSupport}</a></p>
     </div>
   `.trim();
 }
@@ -1160,15 +706,15 @@ export function buildNewChatInquiryEmailHtml(params: {
   const safeUrl = sanitizeEmailHref(params.conversationUrl);
 
   return `
-    <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
+    <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e7e5e0;border-radius:16px;">
       <h2 style="color:#065f46;margin:0 0 12px;">Bạn có tin nhắn mới trên CamPass Hà Nội</h2>
       <p>Chào <strong>${safeRecipient}</strong>,</p>
       <p><strong>${safeSender}</strong> vừa nhắn cho bạn về món đồ <strong>${safeTitle}</strong>:</p>
-      <blockquote style="background:#f8fafc;border-left:4px solid #059669;margin:16px 0;padding:12px 14px;color:#334155;">
+      <blockquote style="background:#faf9f6;border-left:4px solid #065f46;margin:16px 0;padding:12px 14px;color:#1c1917;">
         ${safePreview}
       </blockquote>
-      <a href="${safeUrl}" style="display:inline-block;background:#059669;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600;">Trả lời &amp; Chốt Lịch Hẹn Xem Đồ</a>
-      <p style="font-size:12px;color:#64748b;margin-top:14px;">(Hệ thống tự động gộp tối đa 1 email thông báo mỗi 30 phút để không làm phiền bạn).</p>
+      <a href="${safeUrl}" style="display:inline-block;background:#065f46;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600;">Trả lời &amp; Hẹn xem đồ</a>
+      <p style="font-size:12px;color:#78716c;margin-top:14px;">Hệ thống tự động gộp thông báo để tránh làm phiền hộp thư của bạn.</p>
     </div>
   `.trim();
 }
@@ -1187,16 +733,16 @@ export function buildAppointmentReminderEmailHtml(params: {
   const safeCode = escapeHtml(params.appointmentCode);
 
   return `
-    <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
-      <h2 style="color:#0f172a;margin:0 0 12px;">Nhắc lịch hẹn xem đồ sau 2 giờ — Mã #${safeCode}</h2>
+    <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e7e5e0;border-radius:16px;">
+      <h2 style="color:#1c1917;margin:0 0 12px;">Nhắc lịch hẹn xem đồ sau 2 giờ — Mã #${safeCode}</h2>
       <p>Chào <strong>${safeRecipient}</strong>,</p>
       <p>Bạn có lịch hẹn trực tiếp cho món đồ <strong>${safeTitle}</strong>:</p>
       <ul>
-        <li><strong>Điểm hẹn an toàn:</strong> ${safeLandmark}</li>
+        <li><strong>Điểm hẹn:</strong> ${safeLandmark}</li>
         <li><strong>Thời gian:</strong> ${safeScheduledAt}</li>
       </ul>
       <p style="font-size:13px;color:#b45309;background:#fffbeb;padding:10px;border-radius:8px;">
-        Lưu ý an toàn: Tuyệt đối không chuyển khoản đặt cọc tiền mặt trước khi gặp mặt kiểm tra đồ trực tiếp.
+        Lưu ý an toàn: Không chuyển khoản đặt cọc trước khi gặp mặt kiểm tra đồ trực tiếp.
       </p>
     </div>
   `.trim();
@@ -1218,15 +764,37 @@ export function buildWishlistMatchEmailHtml(params: {
   const safeUrl = sanitizeEmailHref(params.listingUrl);
 
   return `
-    <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
-      <h2 style="color:#065f46;margin:0 0 12px;">Đã có người đăng đúng sách/đồ bạn đang tìm!</h2>
+    <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e7e5e0;border-radius:16px;">
+      <h2 style="color:#065f46;margin:0 0 12px;">Đã có người đăng đúng đồ bạn đang tìm</h2>
       <p>Chào <strong>${safeRecipient}</strong>,</p>
-      <p>Wishlist từ khóa <strong>"${safeKeyword}"</strong> vừa khớp với tin đăng mới tại ${safeDistrict}:</p>
-      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:12px;padding:14px;margin:16px 0;">
+      <p>Cảnh báo săn đồ cho từ khóa <strong>"${safeKeyword}"</strong> vừa khớp với tin mới tại ${safeDistrict}:</p>
+      <div style="background:#faf9f6;border:1px solid #e7e5e0;border-radius:12px;padding:14px;margin:16px 0;">
         <p style="margin:0 0 6px;font-weight:700;">${safeTitle}</p>
-        <p style="margin:0;color:#059669;font-weight:700;">Giá pass tham khảo: ${safePrice}</p>
+        <p style="margin:0;color:#065f46;font-weight:700;">Giá tham khảo: ${safePrice}</p>
       </div>
-      <a href="${safeUrl}" style="display:inline-block;background:#059669;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600;">Xem chi tiết &amp; Đặt Lịch Hẹn Xem Đồ</a>
+      <a href="${safeUrl}" style="display:inline-block;background:#065f46;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600;">Xem chi tiết &amp; Đặt hẹn</a>
+    </div>
+  `.trim();
+}
+
+export function buildPasswordResetOtpEmailHtml(params: {
+  email: string;
+  otpCode: string;
+}): string {
+  const safeEmail = escapeHtml(params.email);
+  const safeOtp = escapeHtml(params.otpCode);
+
+  return `
+    <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e7e5e0;border-radius:16px;">
+      <h2 style="color:#065f46;margin:0 0 12px;">Đặt lại mật khẩu tài khoản CamPass</h2>
+      <p>Chúng tôi nhận được yêu cầu đặt lại mật khẩu cho tài khoản <strong>${safeEmail}</strong>.</p>
+      <div style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:12px;padding:16px;margin:16px 0;text-align:center;">
+        <p style="margin:0 0 6px;font-size:12px;color:#065f46;">Mã xác nhận 1 lần (hiệu lực 15 phút):</p>
+        <p style="margin:0;font-size:28px;font-weight:800;letter-spacing:6px;color:#047857;">${safeOtp}</p>
+      </div>
+      <p style="font-size:12px;color:#57534e;">
+        Nếu bạn không thực hiện yêu cầu này, vui lòng bỏ qua email — mật khẩu hiện tại của bạn vẫn an toàn.
+      </p>
     </div>
   `.trim();
 }
@@ -1243,8 +811,8 @@ export function buildDeliverabilityTestEmailHtml(params: {
   const safeProdUrl = escapeHtml(DOMAIN_TOPOLOGY.productionUrl);
 
   return `
-    <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;">
-      <h2 style="color:#065f46;margin:0 0 12px;">CamPass v4.1 — Kiểm tra khả năng gửi thư .edu.vn (SPF/DKIM/DMARC)</h2>
+    <div style="font-family:system-ui,-apple-system,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e7e5e0;border-radius:16px;">
+      <h2 style="color:#065f46;margin:0 0 12px;">CamPass — Kiểm tra khả năng gửi thư .edu.vn (SPF/DKIM/DMARC)</h2>
       <p>Thư kiểm thử được gửi từ <code>${safeSender}</code> tới <code>${safeTarget}</code>.</p>
       <ul>
         <li><strong>Người kích hoạt:</strong> ${safeTestedBy}</li>

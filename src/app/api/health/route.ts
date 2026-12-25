@@ -1,9 +1,13 @@
-import crypto from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { resolveClientIp } from '@/lib/client-ip';
-import { probeDatabaseHealth } from '@/lib/dal/health';
+import { timingSafeEqualStrings } from '@/lib/crypto';
+import {
+  getOutboxDeadLetterCount,
+  probeDatabaseHealth,
+} from '@/lib/dal/health';
 import { CAMPASS_VERSION, DOMAIN_TOPOLOGY } from '@/lib/domain';
 import { getEnv } from '@/lib/env';
+import { logStructured, resolveRequestId } from '@/lib/logger';
 import { getTelemetryMetricsSnapshot } from '@/lib/telemetry';
 
 let lastPublicDeepProbeAtMs = 0;
@@ -13,26 +17,16 @@ function isValidHealthcheckSecretHeader(
   configuredSecret: string
 ): boolean {
   const expected = configuredSecret.trim();
-  if (!providedSecret || providedSecret.length === 0 || expected.length === 0) {
+  const provided = (providedSecret ?? '').trim();
+  if (provided.length === 0 || expected.length === 0) {
     return false;
   }
-  const providedDigest = crypto
-    .createHash('sha256')
-    .update(providedSecret, 'utf8')
-    .digest();
-  const expectedDigest = crypto
-    .createHash('sha256')
-    .update(expected, 'utf8')
-    .digest();
-  const sameByteLength =
-    Buffer.byteLength(providedSecret, 'utf8') ===
-    Buffer.byteLength(expected, 'utf8');
-  return (
-    crypto.timingSafeEqual(providedDigest, expectedDigest) && sameByteLength
-  );
+  return timingSafeEqualStrings(provided, expected);
 }
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
+  const startedAt = performance.now();
+  const requestId = resolveRequestId(request.headers);
   const env = getEnv();
   const wantsDeepProbe = request.nextUrl.searchParams.get('deep') === '1';
 
@@ -50,16 +44,23 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     probed: false,
     alive: true,
   };
+  let outboxDeadLetterCount: number | undefined;
 
   if (wantsDeepProbe) {
+    // MED-05: Trên Production, bắt buộc x-health-secret khớp HEALTHCHECK_SECRET mới chạy ?deep=1 DB probe
+    const isProduction = env.NODE_ENV === 'production';
     const nowMs = Date.now();
     const cooldownElapsed = nowMs - lastPublicDeepProbeAtMs >= 30_000;
+    const canExecuteDeepProbe =
+      hasValidHealthSecret || (!isProduction && cooldownElapsed);
 
-    if (hasValidHealthSecret || cooldownElapsed) {
+    if (canExecuteDeepProbe) {
       const dbStart = performance.now();
       try {
         await probeDatabaseHealth();
-        if (!hasValidHealthSecret) {
+        if (hasValidHealthSecret) {
+          outboxDeadLetterCount = await getOutboxDeadLetterCount();
+        } else {
           lastPublicDeepProbeAtMs = Date.now();
         }
         databaseProbe = {
@@ -73,12 +74,23 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
           alive: false,
           latencyMs: Number((performance.now() - dbStart).toFixed(2)),
         };
+        logStructured({
+          level: 'error',
+          event: 'health.database_probe_failed',
+          requestId,
+          durationMs: performance.now() - startedAt,
+          meta: { deep: wantsDeepProbe, authenticated: hasValidHealthSecret },
+        });
       }
     }
   }
 
   const timestamp = new Date().toISOString();
   const httpStatus = databaseProbe.alive ? 200 : 503;
+  const responseHeaders = {
+    'Cache-Control': 'no-store, max-age=0',
+    'x-request-id': requestId,
+  };
 
   if (!hasValidHealthSecret) {
     return NextResponse.json(
@@ -89,9 +101,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       },
       {
         status: httpStatus,
-        headers: {
-          'Cache-Control': 'no-store, max-age=0',
-        },
+        headers: responseHeaders,
       }
     );
   }
@@ -102,10 +112,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     {
       ok: databaseProbe.alive,
       status: databaseProbe.alive ? 'ok' : 'degraded',
-      service: 'campass-hn-v5',
+      service: 'campass-hanoi',
       version: CAMPASS_VERSION,
-      edition: 'cloudflare-custom-domain',
-      legalPositioning: 'NON_COMMERCIAL_COMMUNITY_BULLETIN',
+      edition: 'managed-cloud',
       domain: {
         appUrl: env.NEXT_PUBLIC_APP_URL,
         productionHost: DOMAIN_TOPOLOGY.productionHost,
@@ -118,6 +127,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
         clientIpSource: ipResolution.source,
       },
       database: databaseProbe,
+      ...(outboxDeadLetterCount !== undefined ? { outboxDeadLetterCount } : {}),
       emailMode: env.EMAIL_MODE,
       emailSender: env.BREVO_SENDER_EMAIL,
       mediaStorageProvider: env.MEDIA_STORAGE_PROVIDER,
@@ -132,9 +142,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     },
     {
       status: httpStatus,
-      headers: {
-        'Cache-Control': 'no-store, max-age=0',
-      },
+      headers: responseHeaders,
     }
   );
 }

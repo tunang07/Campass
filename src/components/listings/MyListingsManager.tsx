@@ -120,9 +120,6 @@ export function MyListingsManager({
           <h1 className="text-xl font-bold tracking-tight text-slate-900 tabular-nums">
             Tin đăng của tôi ({items.length})
           </h1>
-          <p className="text-xs text-slate-600">
-            Theo dõi trạng thái tin, đẩy tin ưu tiên 24 giờ bằng CamCoin hoặc gỡ tin khi hoàn tất.
-          </p>
         </div>
 
         <Button asChild size="sm">
@@ -140,7 +137,7 @@ export function MyListingsManager({
           </span>
           <div>
             <p className="text-xs font-medium text-zinc-500">
-              Số dư điểm uy tín CamCoin (phi tiền tệ)
+              Số dư CamCoin
             </p>
             <div className="mt-0.5 flex flex-wrap items-center gap-2.5 text-sm">
               <span className="font-bold text-[#047857] tabular-nums">
@@ -159,7 +156,7 @@ export function MyListingsManager({
         </div>
 
         <Button asChild variant="outline" size="sm">
-          <Link href="/dashboard/camcoin">Xem sổ cái CamCoin →</Link>
+          <Link href="/dashboard/camcoin">Lịch sử CamCoin →</Link>
         </Button>
       </div>
 

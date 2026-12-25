@@ -69,7 +69,7 @@ export function SellPricingAndOfferSection({
     <>
       {onListingLaneChange && !isGiveaway ? (
         <div className="space-y-1.5">
-          <Label>Phân làn hiển thị trên bảng tin</Label>
+          <Label>Loại tin</Label>
           <div className="grid gap-2 sm:grid-cols-2">
             <button
               type="button"
@@ -81,9 +81,9 @@ export function SellPricingAndOfferSection({
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
               )}
             >
-              <p className="font-bold">Chợ Pass Cộng Đồng P2P (Mặc định)</p>
+              <p className="font-bold">Đồ cá nhân pass lại</p>
               <p className="mt-0.5 text-[11px] opacity-85">
-                Đồ cá nhân thanh lý, giáo trình, nội thất chuyển trọ
+                Giáo trình, đồ dùng đã qua sử dụng
               </p>
             </button>
             <button
@@ -96,9 +96,9 @@ export function SellPricingAndOfferSection({
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
               )}
             >
-              <p className="font-bold">Tiện Ích Trọ Mới 100%</p>
+              <p className="font-bold">Tiện ích trọ mới</p>
               <p className="mt-0.5 text-[11px] opacity-85">
-                Đồ mới nguyên hộp (tối đa 3 tin đang mở/tài khoản cá nhân)
+                Đồ mới nguyên hộp chưa sử dụng
               </p>
             </button>
           </div>
@@ -122,10 +122,10 @@ export function SellPricingAndOfferSection({
           </span>
           <div>
             <p className="text-sm font-semibold text-slate-900">
-              Tặng miễn phí 0đ cho khóa dưới
+              Tặng miễn phí 0đ
             </p>
             <p className="text-xs text-slate-600">
-              Đặt giá 0đ và ưu tiên sinh viên .edu.vn trong 15 phút đầu
+              Chia sẻ lại đồ dùng không còn nhu cầu
             </p>
           </div>
         </div>
@@ -220,66 +220,49 @@ export function SellPricingAndOfferSection({
                 onChange={onToggleNegotiable}
                 className="h-4 w-4 rounded border-slate-300 accent-[#047857]"
               />
-              Cho phép người mua gửi đề nghị trả giá văn minh (-5% / -10% / -15%)
+              Cho phép người mua trả giá
             </label>
           ) : null}
 
           {numericPrice >= 20_000 && isNegotiable ? (
-            <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+            <div className="space-y-1.5 rounded-xl border border-[#E7E5E0] bg-[#FAF9F6] p-3">
               <Label htmlFor="sell-secret-floor" className="text-xs">
-                Giá sàn tự chốt bí mật (tùy chọn — ẩn hoàn toàn với người mua)
+                Giá tự động đồng ý (tùy chọn)
               </Label>
               <Input
                 id="sell-secret-floor"
                 type="number"
                 min={Math.ceil(numericPrice * 0.5)}
                 max={Math.max(0, numericPrice - 1000)}
-                step={5000}
+                step={1000}
                 value={autoAcceptFloorPriceVnd}
                 onChange={(e) => onAutoAcceptFloorChange(e.target.value)}
                 placeholder={`VD: ${Math.max(
                   Math.ceil(numericPrice * 0.5),
-                  Math.round((numericPrice * 0.9) / 5000) * 5000
+                  Math.round((numericPrice * 0.9) / 1000) * 1000
                 )}`}
                 className="bg-white tabular-nums"
               />
-              <p className="text-[11px] text-slate-500">
-                Khi người mua bấm trả giá 1 chạm (-5% / -10% / -15%) đạt từ mức này trở lên, hệ
-                thống tự chốt hẹn ngay (50% đến &lt; 100% giá niêm yết).
+              <p className="text-[11px] text-[#57534E]">
+                Tự chốt khi người mua trả từ mức này trở lên (ẩn với người mua).
               </p>
             </div>
-          ) : onFlashDropStartsAtChange ? (
-        <div className="space-y-1.5 rounded-xl border border-emerald-200 bg-[#ECFDF5]/60 p-3">
-          <Label htmlFor="sell-flash-drop-at" className="text-xs text-emerald-950">
-            Hẹn giờ mở phiên Flash-Drop 0đ (tùy chọn — bỏ trống nếu mở nhận ngay)
-          </Label>
-          <input
-            id="sell-flash-drop-at"
-            type="datetime-local"
-            value={flashDropStartsAtLocal}
-            onChange={(e) => onFlashDropStartsAtChange(e.target.value)}
-            className="w-full rounded-lg border border-emerald-300 bg-white px-3 py-2 text-xs text-slate-900"
-          />
-          <p className="text-[11px] text-emerald-800">
-            Đúng giờ hẹn, đồng hồ đếm ngược sẽ mở khóa nút Giữ suất 15 phút (ưu tiên huy hiệu .edu.vn 15 phút đầu).
-          </p>
-        </div>
-      ) : null}
+          ) : null}
         </div>
       ) : onFlashDropStartsAtChange ? (
         <div className="space-y-1.5 rounded-xl border border-emerald-200 bg-[#ECFDF5]/60 p-3">
-          <Label htmlFor="sell-flash-drop-at" className="text-xs text-emerald-950">
-            Hẹn giờ mở phiên Flash-Drop 0đ (tùy chọn — bỏ trống nếu mở nhận ngay)
+          <Label htmlFor="sell-flash-drop-at" className="text-xs text-[#065F46]">
+            Hẹn giờ mở nhận (tùy chọn)
           </Label>
           <input
             id="sell-flash-drop-at"
             type="datetime-local"
             value={flashDropStartsAtLocal}
             onChange={(e) => onFlashDropStartsAtChange(e.target.value)}
-            className="w-full rounded-lg border border-emerald-300 bg-white px-3 py-2 text-xs text-slate-900"
+            className="min-h-11 w-full rounded-lg border border-emerald-300 bg-white px-3 py-2 text-base text-[#1C1917] sm:min-h-10 sm:text-sm"
           />
-          <p className="text-[11px] text-emerald-800">
-            Đúng giờ hẹn, đồng hồ đếm ngược sẽ mở khóa nút Giữ suất 15 phút (ưu tiên huy hiệu .edu.vn 15 phút đầu).
+          <p className="text-[11px] text-[#065F46]">
+            Bỏ trống để mở nhận ngay.
           </p>
         </div>
       ) : null}

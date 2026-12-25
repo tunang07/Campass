@@ -1,8 +1,8 @@
 {
   "name": "campass",
-  "version": "4.1.0",
+  "version": "5.0.0",
   "private": true,
-  "description": "CamPass v4.1 (Hanoi Hyperlocal Campus Pass — Cloudflare & Custom Domain Edition)",
+  "description": "CamPass — Nền tảng Trao đổi Giáo trình & Combo Dọn Phòng Sinh viên Hà Nội",
   "scripts": {
     "dev": "next dev",
     "build": "next build --webpack",
@@ -41,7 +41,6 @@
     "lucide-react": "^1.8.0",
     "motion": "^15.0.2",
     "next": "^16.5.1",
-    "nodemailer": "^10.6.7",
     "nuqs": "^2.10.3",
     "postgres": "^3.4.8",
     "qrcode": "^1.5.4",
@@ -59,7 +58,6 @@
     "@playwright/test": "^1.58.0",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^24.10.0",
-    "@types/nodemailer": "^8.0.2",
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",

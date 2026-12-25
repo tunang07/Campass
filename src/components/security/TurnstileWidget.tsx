@@ -7,6 +7,7 @@ import React, {
   useId,
   useImperativeHandle,
   useRef,
+  useState,
 } from 'react';
 
 interface TurnstileApi {
@@ -39,6 +40,7 @@ export interface TurnstileWidgetProps {
   onTokenChange: (token: string) => void;
   className?: string;
   resetKey?: number;
+  siteKey?: string;
 }
 
 const TURNSTILE_SCRIPT_ID = 'cf-turnstile-api-script';
@@ -80,17 +82,24 @@ export const TurnstileWidget = forwardRef<
   TurnstileWidgetHandle,
   TurnstileWidgetProps
 >(function TurnstileWidget(
-  { onTokenChange, className, resetKey },
+  { onTokenChange, className, resetKey, siteKey: explicitSiteKey },
   ref
 ): React.JSX.Element | null {
   const siteKey = (
-    process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? ''
+    explicitSiteKey ??
+    process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ??
+    ''
   ).trim();
+  const [mounted, setMounted] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const widgetIdRef = useRef<string | null>(null);
   const callbackRef = useRef(onTokenChange);
   const prevResetKeyRef = useRef<number | undefined>(resetKey);
   const reactId = useId();
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   useEffect(() => {
     callbackRef.current = onTokenChange;
@@ -132,7 +141,7 @@ export const TurnstileWidget = forwardRef<
   }, [resetKey, performReset]);
 
   useEffect(() => {
-    if (!siteKey) {
+    if (!mounted || !siteKey) {
       return;
     }
 
@@ -175,9 +184,9 @@ export const TurnstileWidget = forwardRef<
         widgetIdRef.current = null;
       }
     };
-  }, [siteKey]);
+  }, [mounted, siteKey]);
 
-  if (!siteKey) {
+  if (!mounted || !siteKey) {
     return null;
   }
 

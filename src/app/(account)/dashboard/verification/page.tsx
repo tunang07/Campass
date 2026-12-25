@@ -1,21 +1,9 @@
-import { redirect } from 'next/navigation';
 import { EduVerificationForm } from '@/components/auth/EduVerificationForm';
-import {
-  getAuthenticatedIdentity,
-  getCurrentUserProfile,
-} from '@/lib/auth/session';
+import { requireAccountPageUser } from '@/lib/dal/page-guard';
 import { getEnv } from '@/lib/env';
 
 export default async function DashboardVerificationPage(): Promise<React.JSX.Element> {
-  const identity = await getAuthenticatedIdentity();
-  if (!identity) {
-    redirect('/login?next=/dashboard/verification');
-  }
-
-  const profile = await getCurrentUserProfile();
-  if (!profile) {
-    redirect('/onboarding');
-  }
+  const profile = await requireAccountPageUser('/dashboard/verification');
 
   const env = getEnv();
 

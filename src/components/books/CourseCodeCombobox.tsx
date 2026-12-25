@@ -36,7 +36,7 @@ export function CourseCodeCombobox({
   draft,
   onDraftChange,
   maxCourses = 10,
-  placeholder = 'Gõ tên môn (Giải tích 1), tiếng lóng (gt1) hoặc mã môn (MI1111)...',
+  placeholder = 'Nhập tên môn hoặc mã học phần (VD: Giải tích 1, MI1111)...',
   chipPrefix,
   chipTone = 'emerald',
   ariaLabel = 'Chọn mã môn học phần',

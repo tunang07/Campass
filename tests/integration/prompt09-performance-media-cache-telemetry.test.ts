@@ -32,7 +32,7 @@ import {
   buildResponsiveListingImageAttrs,
   getOptimizedImageKitUrl,
 } from '@/lib/imagekit-url';
-import type { OciS3Config } from '@/lib/oci/s3-sigv4';
+import type { S3StorageConfig } from '@/lib/storage/s3-sigv4';
 import {
   captureServerException,
   logStructuredEvent,
@@ -41,7 +41,7 @@ import {
   resetTelemetryMetricsForTest,
 } from '@/lib/telemetry';
 import {
-  createOciObjectStorageAdapter,
+  createCloudflareR2StorageAdapter,
   generateWebpCardVariantIfBeneficial,
   sanitizeWebpRiffBuffer,
 } from '@/modules/media';
@@ -49,9 +49,9 @@ import { searchListings } from '@/modules/search';
 
 const WORKSPACE_ROOT = process.cwd();
 
-const SAMPLE_OCI_S3_CONFIG: OciS3Config = {
-  endpoint: 'https://compat.objectstorage.ap-singapore-1.oraclecloud.com',
-  region: 'ap-singapore-1',
+const SAMPLE_R2_S3_CONFIG: S3StorageConfig = {
+  endpoint: 'https://demo-account.r2.cloudflarestorage.com',
+  region: 'auto',
   bucket: 'campass-media-test',
   accessKeyId: 'test-access-key',
   secretAccessKey: 'test-secret-key',
@@ -197,8 +197,8 @@ describe('Prompt 09 — Dual-Variant WebP OCI S3, Cache, Client Bundle Hygiene, 
       return new Response('unexpected', { status: 500 });
     };
 
-    const adapter = createOciObjectStorageAdapter({
-      config: SAMPLE_OCI_S3_CONFIG,
+    const adapter = createCloudflareR2StorageAdapter({
+      config: SAMPLE_R2_S3_CONFIG,
       publicCdnUrl: 'https://media.campass.test',
       fetchImpl: mockFetch,
     });
@@ -211,7 +211,7 @@ describe('Prompt 09 — Dual-Variant WebP OCI S3, Cache, Client Bundle Hygiene, 
       ownerId: 'student-1',
     });
 
-    expect(uploaded.provider).toBe('oci_s3');
+    expect(uploaded.provider).toBe('cf_r2');
     expect(uploaded.storageKey).toBe('listings/abc-dv.webp');
     expect(uploaded.url).toBe('https://media.campass.test/listings/abc-dv.webp');
 
@@ -228,7 +228,7 @@ describe('Prompt 09 — Dual-Variant WebP OCI S3, Cache, Client Bundle Hygiene, 
     const deleted = await adapter.deleteByStorageKeys([
       'listings/abc-dv.webp',
     ]);
-    expect(deleted.mode).toBe('oci_s3_live');
+    expect(deleted.mode).toBe('cf_r2_live');
     expect(deleted.deletedCount).toBe(1);
 
     const deleteUrls = calls

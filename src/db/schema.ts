@@ -466,6 +466,12 @@ export const meetupAppointments = pgTable(
     noShowReportedBy: uuid('no_show_reported_by').references(() => users.id),
     idempotencyKey: text('idempotency_key').notNull().unique(),
     stakedCamcoinEach: integer('staked_camcoin_each').notNull().default(0),
+    buyerStakeConsent: boolean('buyer_stake_consent').notNull().default(false),
+    listingTitleSnapshot: text('listing_title_snapshot'),
+    listingPriceVndSnapshot: integer('listing_price_vnd_snapshot'),
+    listingCoverUrlSnapshot: text('listing_cover_url_snapshot'),
+    landmarkNameSnapshot: text('landmark_name_snapshot'),
+    landmarkSafeSpotHintSnapshot: text('landmark_safe_spot_hint_snapshot'),
     handoverPinEncrypted: text('handover_pin_encrypted'),
     pinFailedAttempts: integer('pin_failed_attempts').notNull().default(0),
     buyerConfirmedPassedAt: timestamp('buyer_confirmed_passed_at', {
@@ -549,6 +555,7 @@ export const meetupAppointments = pgTable(
     index('idx_appointments_confirmed_scheduled')
       .on(table.meetupScheduledAt.asc())
       .where(sql`${table.status} = 'CONFIRMED_RESERVED'`),
+    index('idx_appointments_listing_status').on(table.listingId, table.status),
   ]
 );
 
@@ -873,6 +880,11 @@ export const mediaAssets = pgTable(
     index('idx_media_assets_gc_queue')
       .on(table.createdAt.asc())
       .where(sql`${table.status} IN ('STAGED', 'PENDING_DELETE')`),
+    index('idx_media_assets_chat_attached_created')
+      .on(table.createdAt.asc())
+      .where(
+        sql`${table.status} = 'ATTACHED' AND ${table.attachedEntityType} = 'CHAT_MESSAGE'`
+      ),
   ]
 );
 
@@ -1009,6 +1021,8 @@ export const priceOffers = pgTable(
       .notNull()
       .references(() => users.id),
     listPriceVnd: integer('list_price_vnd').notNull(),
+    listingTitleSnapshot: text('listing_title_snapshot'),
+    listingPriceVndSnapshot: integer('listing_price_vnd_snapshot'),
     discountPercent: integer('discount_percent').notNull(),
     offeredPriceVnd: integer('offered_price_vnd').notNull(),
     status: varchar('status', { length: 24 })

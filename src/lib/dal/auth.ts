@@ -6,6 +6,7 @@ import { ensureDatabaseReady } from '@/db/ensure-ready';
 import { db, type AppDatabase } from '@/db';
 import { users } from '@/db/schema';
 import { evaluateDynamicAgeTier, type AgeTier } from '@/lib/age-guard';
+import { SAFE_DAL_USER_COLUMNS } from '@/lib/auth/safe-user-columns';
 import {
   getAuthenticatedIdentity,
   type AuthenticatedIdentity,
@@ -46,16 +47,19 @@ export interface VerifiedSession {
 }
 
 /**
- * Server-safe User DTO: loại bỏ hoàn toàn `phoneEncrypted` (AES-256-GCM ciphertext)
- * để ngăn rò rỉ dữ liệu nhạy cảm xuống RSC payload theo chuẩn Data Access Layer.
+ * Server-safe User DTO: loại bỏ hoàn toàn cả `phoneEncrypted` lẫn `bankAccountEncrypted` (AES-256-GCM ciphertext)
+ * ngay từ tầng SQL projection để ngăn rò rỉ dữ liệu nhạy cảm xuống RSC payload theo chuẩn Data Access Layer.
  */
 export type AuthenticatedDalUser = Omit<
   typeof users.$inferSelect,
-  'phoneEncrypted'
+  'phoneEncrypted' | 'bankAccountEncrypted'
 > & {
   ageTier: AgeTier;
   hasPhoneOnFile: boolean;
+  hasPayoutBankOnFile?: boolean;
 };
+
+export { SAFE_DAL_USER_COLUMNS };
 
 export interface DalAuthContextOptions {
   database?: AppDatabase;
@@ -68,18 +72,6 @@ type FreshUserLookupOutcome =
   | { status: 'BANNED'; identity: VerifiedSession }
   | { status: 'UNDER_16'; identity: VerifiedSession }
   | { status: 'OK'; identity: VerifiedSession; user: AuthenticatedDalUser };
-
-function toAuthenticatedDalUser(
-  row: typeof users.$inferSelect,
-  ageTier: AgeTier
-): AuthenticatedDalUser {
-  const { phoneEncrypted, ...safeFields } = row;
-  return {
-    ...safeFields,
-    ageTier,
-    hasPhoneOnFile: Boolean(phoneEncrypted && phoneEncrypted.trim().length > 0),
-  };
-}
 
 /**
  * Lớp 2 Defense-in-Depth: Xác minh chữ ký phiên đăng nhập (Supabase SSR hoặc Local Demo HMAC).
@@ -113,7 +105,7 @@ async function evaluateFreshUserOutcome(
   }
 
   const rows = await database
-    .select()
+    .select(SAFE_DAL_USER_COLUMNS)
     .from(users)
     .where(and(eq(users.id, session.userId), isNull(users.deletedAt)))
     .limit(1);
@@ -143,7 +135,12 @@ async function evaluateFreshUserOutcome(
   return {
     status: 'OK',
     identity: session,
-    user: toAuthenticatedDalUser(row, ageTier),
+    user: {
+      ...row,
+      ageTier,
+      hasPhoneOnFile: Boolean(row.hasPhoneOnFile),
+      hasPayoutBankOnFile: Boolean(row.hasPayoutBankOnFile),
+    },
   };
 }
 

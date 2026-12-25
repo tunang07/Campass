@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, asc, eq, gt, gte, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { db, type AppDatabase } from '@/db';
 import { listings, listingWishlists, users } from '@/db/schema';
 import {
@@ -40,10 +40,12 @@ export interface NewListingMatchCandidate {
 
 export const WISHLIST_MATCH_BATCH_LIMIT = 250;
 export const WISHLIST_MAX_SCAN_ROWS = 2_500;
+export const WISHLIST_NOTIFY_COOLDOWN_MS = 15 * 60 * 1000;
 
 export interface NotifyMatchingWishlistsOptions {
   limit?: number;
   maxScanRows?: number;
+  cooldownMs?: number;
   emailSender?: typeof sendTransactionalEmail;
   telegramSender?: TelegramMessageSender;
   signal?: AbortSignal;
@@ -97,6 +99,9 @@ export async function notifyMatchingWishlistsForNewListing(
   ].join(' ');
 
   const env = getEnv();
+  const effectiveNow = options?.now ?? new Date();
+  const cooldownMs = Math.max(0, options?.cooldownMs ?? WISHLIST_NOTIFY_COOLDOWN_MS);
+  const cooldownCutoff = new Date(effectiveNow.getTime() - cooldownMs);
   const notifiedUserIds = new Set<string>();
   let notifiedCount = 0;
   let scannedRows = 0;
@@ -122,6 +127,12 @@ export async function notifyMatchingWishlistsForNewListing(
           ne(listingWishlists.userId, candidate.sellerId),
           eq(users.isBanned, false),
           isNull(users.deletedAt),
+          cooldownMs > 0
+            ? or(
+                isNull(listingWishlists.lastNotifiedAt),
+                lt(listingWishlists.lastNotifiedAt, cooldownCutoff)
+              )
+            : undefined,
           or(
             isNull(listingWishlists.district),
             eq(listingWishlists.district, candidate.hanoiDistrict)

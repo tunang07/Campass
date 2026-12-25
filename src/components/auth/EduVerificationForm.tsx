@@ -3,7 +3,7 @@
 import React, { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { CheckCircle2, GraduationCap, IdCard, MailCheck } from 'lucide-react';
+import { CheckCircle2, GraduationCap, MailCheck } from 'lucide-react';
 import {
   requestEduVerificationOtpAction,
   verifyEduVerificationOtpAction,
@@ -22,7 +22,7 @@ export function EduVerificationForm({
 }: {
   isEduVerified: boolean;
   currentEduEmail: string | null;
-  emailMode: 'console' | 'brevo_live' | 'resend_live' | 'oci_smtp_live';
+  emailMode: 'console' | 'brevo_live' | 'resend_live';
   enableEduOtpUi: boolean;
 }): React.JSX.Element {
   const router = useRouter();
@@ -82,18 +82,15 @@ export function EduVerificationForm({
     <div className="space-y-5">
       <Card>
         <CardHeader>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Badge variant="edu">Không yêu cầu ảnh CCCD hay thẻ sinh viên</Badge>
-            {emailMode === 'console' ? (
-              <Badge variant="neutral">Thử nghiệm cục bộ</Badge>
-            ) : null}
-          </div>
+          {emailMode === 'console' ? (
+            <Badge variant="neutral" className="w-fit">Thử nghiệm cục bộ</Badge>
+          ) : null}
           <CardTitle className="mt-1 flex items-center gap-2">
-            <GraduationCap className="h-6 w-6 text-sky-600" />
+            <GraduationCap className="h-6 w-6 text-[#065F46]" />
             Xác thực email sinh viên .edu.vn
           </CardTitle>
           <CardDescription>
-            Tăng độ tin cậy trên hồ sơ cá nhân và nhận điểm thưởng cộng đồng chỉ qua hộp thư trường.
+            Nhận huy hiệu sinh viên .edu.vn bằng mã xác thực gửi về email trường.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -169,14 +166,6 @@ export function EduVerificationForm({
               ) : null}
             </>
           )}
-
-          <div className="flex items-start gap-2 rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
-            <IdCard className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
-            <span>
-              Theo nguyên tắc bảo mật CamPass, chúng tôi không lưu mật khẩu email trường và không bao
-              giờ yêu cầu ảnh chụp CCCD/Thẻ học sinh.
-            </span>
-          </div>
         </CardContent>
       </Card>
     </div>

@@ -54,6 +54,7 @@ import {
 } from '@/lib/auth/local-session';
 import {
   buildNativeSessionCookieOptions,
+  decodeSignedNativeSession,
   encodeSignedNativeSession,
   hashNativePasswordScrypt,
   NATIVE_SESSION_COOKIE_NAME,
@@ -69,11 +70,13 @@ import {
   decryptUserPhone,
   encryptSensitiveText,
   hmacSha256Hex,
+  maskVietnamPhone,
   normalizeVietnamPhone,
   verifyHmacSha256,
 } from '@/lib/crypto';
 import {
   buildEduOtpEmailHtml,
+  buildPasswordResetOtpEmailHtml,
   sendTransactionalEmail,
 } from '@/lib/email';
 import { getEnv, isLocalDemoAuthEnabled } from '@/lib/env';
@@ -92,7 +95,6 @@ import {
   verifyAndAttachMediaAssetsInTx,
 } from '@/modules/media';
 import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/lib/outbox';
-import { emitRealtimePgNotify } from '@/lib/realtime/pg-notify';
 import { grantEduVerifiedMannerTempInTx } from '@/modules/trust';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
 
@@ -264,7 +266,27 @@ export async function completeOnboardingForIdentity(
     // Bỏ qua trên Supabase Cloud vì auth.users đã có sẵn bản ghi của phiên đăng nhập
   }
 
-  const upsertedUsers = await database
+  // Khóa INSERT-ONLY tuyệt đối: chặn tái gọi completeOnboarding để sửa ngày sinh (lách MINOR_16_17 -> ADULT_18_PLUS) hoặc đổi username sau khi đã lập hồ sơ
+  const existingProfileRows = await database
+    .select({ id: users.id, deletedAt: users.deletedAt })
+    .from(users)
+    .where(eq(users.id, identity.id))
+    .limit(1);
+
+  if (existingProfileRows[0]) {
+    if (existingProfileRows[0].deletedAt !== null) {
+      return actionErr(
+        'FORBIDDEN',
+        'Tài khoản này đã được xóa vĩnh viễn và không thể kích hoạt lại.'
+      );
+    }
+    return actionErr(
+      'CONFLICT',
+      'Hồ sơ thành viên của bạn đã được thiết lập trước đó. Vui lòng cập nhật thông tin tại mục Hồ sơ.'
+    );
+  }
+
+  const insertedUsers = await database
     .insert(users)
     .values({
       id: identity.id,
@@ -281,30 +303,13 @@ export async function completeOnboardingForIdentity(
       privacyAcceptedAt: new Date(),
       termsAcceptedAt: new Date(),
     })
-    .onConflictDoUpdate({
-      target: users.id,
-      set: {
-        username: input.username,
-        email: identity.email,
-        fullName: input.fullName,
-        dateOfBirth: input.dateOfBirth,
-        phoneEncrypted,
-        persona: input.persona,
-        hanoiDistrict: input.hanoiDistrict,
-        primaryLandmarkId: input.primaryLandmarkId ?? null,
-        consentVersion: '2026.1',
-        privacyAcceptedAt: new Date(),
-        termsAcceptedAt: new Date(),
-        updatedAt: new Date(),
-      },
-      setWhere: isNull(users.deletedAt),
-    })
+    .onConflictDoNothing({ target: users.id })
     .returning({ id: users.id });
 
-  if (upsertedUsers.length === 0) {
+  if (insertedUsers.length === 0) {
     return actionErr(
-      'FORBIDDEN',
-      'Tài khoản này đã được xóa vĩnh viễn và không thể kích hoạt lại.'
+      'CONFLICT',
+      'Hồ sơ tài khoản này đã tồn tại hoặc không thể khởi tạo lại.'
     );
   }
 
@@ -1265,7 +1270,7 @@ export async function requestEduVerificationOtpForUser(
 ): Promise<
   ActionResult<{
     sentTo: string;
-    mode: 'console' | 'brevo_live' | 'resend_live' | 'oci_smtp_live';
+    mode: 'console' | 'brevo_live' | 'resend_live';
     devPreviewOtp?: string;
   }>
 > {
@@ -1582,10 +1587,7 @@ export async function verifyEduVerificationOtpForUser(
 }
 
 export const signInLocalDemoSchema = z.object({
-  demoKey: z
-    .enum(['minhHust', 'linhFpt', 'namMinor17', 'adminHanoi'])
-    .optional(),
-  customEmail: z.string().trim().max(254).optional(),
+  demoKey: z.enum(['minhHust', 'linhFpt', 'namMinor17', 'adminHanoi']),
   turnstileToken: z.string().max(4096).optional(),
 });
 
@@ -1599,104 +1601,70 @@ export async function signInLocalDemoAccount(
   if (!isLocalDemoAuthEnabled(env)) {
     return actionErr(
       'FORBIDDEN',
-      'Chế độ đăng nhập thử nghiệm cục bộ đã khóa cứng trên Production & Vercel.'
+      'Chế độ đăng nhập thử nghiệm cục bộ chỉ hoạt động trên môi trường phát triển cục bộ (development + pglite).'
     );
   }
 
-  const cookieStore = await cookies();
-
-  if (params.demoKey && DEMO_USERS[params.demoKey]) {
-    const target = DEMO_USERS[params.demoKey];
-    const existingDemo = await database
-      .select({
-        isBanned: users.isBanned,
-        deletedAt: users.deletedAt,
-      })
-      .from(users)
-      .where(eq(users.id, target.id))
-      .limit(1);
-
-    if (existingDemo[0]?.deletedAt != null) {
-      return actionErr(
-        'FORBIDDEN',
-        'Tài khoản này đã được xóa vĩnh viễn và không thể kích hoạt lại.'
-      );
-    }
-    if (existingDemo[0]?.isBanned) {
-      return actionErr(
-        'FORBIDDEN',
-        'Tài khoản này đã bị khóa do vi phạm quy tắc cộng đồng.'
-      );
-    }
-
-    const token = encodeSignedLocalSession({
-      userId: target.id,
-      email: target.email,
-      issuedAt: Date.now(),
-    });
-    cookieStore.set(
-      LOCAL_DEMO_COOKIE_NAME,
-      token,
-      buildLocalSessionCookieOptions(process.env.NODE_ENV === 'production')
-    );
-    return actionOk({ redirectTo: '/' });
+  const parsed = signInLocalDemoSchema.safeParse(params);
+  if (!parsed.success) {
+    return actionErr('VALIDATION_ERROR', 'Tài khoản thử nghiệm không hợp lệ.');
   }
 
-  const email = z
-    .string()
-    .trim()
-    .toLowerCase()
-    .email()
-    .safeParse(params.customEmail);
-  if (!email.success) {
-    return actionErr('VALIDATION_ERROR', 'Vui lòng nhập email hợp lệ.');
-  }
-
-  const existing = await database
+  const target = DEMO_USERS[parsed.data.demoKey];
+  const existingDemo = await database
     .select({
-      id: users.id,
       isBanned: users.isBanned,
       deletedAt: users.deletedAt,
     })
     .from(users)
-    .where(eq(users.email, email.data))
+    .where(eq(users.id, target.id))
     .limit(1);
 
-  if (existing[0]?.deletedAt != null) {
+  if (existingDemo[0]?.deletedAt != null) {
     return actionErr(
       'FORBIDDEN',
       'Tài khoản này đã được xóa vĩnh viễn và không thể kích hoạt lại.'
     );
   }
-
-  if (existing[0]?.isBanned) {
+  if (existingDemo[0]?.isBanned) {
     return actionErr(
       'FORBIDDEN',
       'Tài khoản này đã bị khóa do vi phạm quy tắc cộng đồng.'
     );
   }
 
-  const userId = existing[0]?.id ?? crypto.randomUUID();
+  const cookieStore = await cookies();
+  // Dọn cookie phiên Native PG cũ để tránh xung đột ưu tiên phiên
+  cookieStore.delete(NATIVE_SESSION_COOKIE_NAME);
+
   const token = encodeSignedLocalSession({
-    userId,
-    email: email.data,
+    userId: target.id,
+    email: target.email,
     issuedAt: Date.now(),
   });
   cookieStore.set(
     LOCAL_DEMO_COOKIE_NAME,
     token,
-    buildLocalSessionCookieOptions(process.env.NODE_ENV === 'production')
+    buildLocalSessionCookieOptions(false)
   );
-
-  return actionOk({
-    redirectTo: existing.length > 0 ? '/' : '/onboarding',
-  });
+  return actionOk({ redirectTo: '/' });
 }
 
 export async function signOutCurrentSession(): Promise<
   ActionResult<{ signedOut: true }>
 > {
   const cookieStore = await cookies();
+  const rawNativeCookie = cookieStore.get(NATIVE_SESSION_COOKIE_NAME)?.value;
+  if (rawNativeCookie) {
+    const parsedNative = decodeSignedNativeSession(rawNativeCookie);
+    if (parsedNative) {
+      // Tăng session_version phía DB ngay khi đăng xuất để vô hiệu hóa cookie bị đánh cắp trước đó
+      await revokeAllUserSessionsInDatabase(parsedNative.userId, db, {
+        clearCurrentCookie: false,
+      }).catch(() => undefined);
+    }
+  }
+
   cookieStore.delete(NATIVE_SESSION_COOKIE_NAME);
   cookieStore.delete(LOCAL_DEMO_COOKIE_NAME);
 
@@ -1711,6 +1679,483 @@ export async function signOutCurrentSession(): Promise<
   }
 
   return actionOk({ signedOut: true });
+}
+
+export async function getOwnMaskedPhoneSummaryForUser(
+  userId: string,
+  database: AppDatabase = db
+): Promise<{ maskedPhone: string | null; hasPhoneOnFile: boolean }> {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+
+  const rows = await database
+    .select({ phoneEncrypted: users.phoneEncrypted })
+    .from(users)
+    .where(and(eq(users.id, userId), isNull(users.deletedAt)))
+    .limit(1);
+
+  const phoneEncrypted = rows[0]?.phoneEncrypted ?? null;
+  if (!phoneEncrypted || phoneEncrypted.trim().length === 0) {
+    return { maskedPhone: null, hasPhoneOnFile: false };
+  }
+
+  let maskedPhone: string | null = '***';
+  try {
+    const plain = decryptUserPhone(userId, phoneEncrypted);
+    maskedPhone = maskVietnamPhone(plain);
+  } catch {
+    maskedPhone = '***';
+  }
+
+  return {
+    maskedPhone,
+    hasPhoneOnFile: true,
+  };
+}
+
+export const requestPasswordResetSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .email('Vui lòng nhập địa chỉ email hợp lệ.')
+    .max(254, 'Email tối đa 254 ký tự.'),
+  turnstileToken: z.string().max(4096).optional(),
+});
+
+export type RequestPasswordResetInput = z.input<
+  typeof requestPasswordResetSchema
+>;
+
+const NATIVE_PWD_RESET_OTP_TTL_SECONDS = 15 * 60;
+
+function buildNativePwdResetOtpStorageKey(params: {
+  accountId: string;
+  sessionVersion: number;
+  otpCode: string;
+}): string {
+  const digest = hmacSha256Hex(
+    `${params.accountId}:${params.sessionVersion}:${params.otpCode}`,
+    'native_pwd_reset_otp_v1'
+  );
+  return `pwd_reset:otp:${digest.slice(0, 48)}`;
+}
+
+export async function requestPasswordResetForEmail(
+  rawInput: RequestPasswordResetInput,
+  database: AppDatabase = db,
+  options?: { now?: Date }
+): Promise<ActionResult<{ message: string }>> {
+  const parsed = requestPasswordResetSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return actionErr(
+      'VALIDATION_ERROR',
+      parsed.error.issues[0]?.message ?? 'Email không hợp lệ.'
+    );
+  }
+
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+
+  const normalizedEmail = parsed.data.email;
+  const now = options?.now ?? new Date();
+  const emailHash = hmacSha256Hex(normalizedEmail, 'pwd_reset_rl').slice(0, 24);
+  const perEmailRl = await consumeRateLimit({
+    key: `auth:pwd_reset_email:${emailHash}`,
+    limit: 3,
+    windowSeconds: 3600,
+    database,
+    now,
+  });
+  if (!perEmailRl.allowed) {
+    return actionErr(
+      'RATE_LIMITED',
+      'Email này đã yêu cầu đặt lại mật khẩu quá nhiều lần trong 1 giờ. Vui lòng thử lại sau.'
+    );
+  }
+
+  const env = getEnv();
+  const genericMessage =
+    'Nếu email này đã đăng ký trên CamPass, chúng tôi đã gửi mã xác nhận (6 chữ số, hiệu lực 15 phút) hoặc liên kết đặt lại mật khẩu tới hộp thư của bạn.';
+
+  // Luồng 1: Tài khoản mật khẩu nội bộ PostgreSQL (`auth_accounts`) -> OTP 6 số lưu trên `rate_limits` TTL 15 phút (0 bảng mới)
+  const nativeRows = await database
+    .select({
+      id: authAccounts.id,
+      loginEmail: authAccounts.loginEmail,
+      sessionVersion: authAccounts.sessionVersion,
+      deletedAt: authAccounts.deletedAt,
+    })
+    .from(authAccounts)
+    .where(eq(authAccounts.loginEmail, normalizedEmail))
+    .limit(1);
+
+  const nativeAccount = nativeRows[0];
+  if (nativeAccount && nativeAccount.deletedAt === null) {
+    const profileRows = await database
+      .select({ isBanned: users.isBanned, deletedAt: users.deletedAt })
+      .from(users)
+      .where(eq(users.id, nativeAccount.id))
+      .limit(1);
+    const profile = profileRows[0];
+
+    if (!profile || (!profile.isBanned && profile.deletedAt === null)) {
+      const otpCode = String(crypto.randomInt(100_000, 1_000_000));
+      const storageKey = buildNativePwdResetOtpStorageKey({
+        accountId: nativeAccount.id,
+        sessionVersion: nativeAccount.sessionVersion,
+        otpCode,
+      });
+      const expiresAtIso = new Date(
+        now.getTime() + NATIVE_PWD_RESET_OTP_TTL_SECONDS * 1000
+      ).toISOString();
+
+      await database.execute(sql`
+        INSERT INTO public.rate_limits (key, count, reset_at)
+        VALUES (${storageKey}, 1, ${expiresAtIso}::timestamptz)
+        ON CONFLICT (key) DO UPDATE
+        SET count = 1, reset_at = ${expiresAtIso}::timestamptz
+      `);
+
+      try {
+        await sendTransactionalEmail(
+          {
+            to: normalizedEmail,
+            subject: '[CamPass] Mã xác nhận đặt lại mật khẩu (hiệu lực 15 phút)',
+            html: buildPasswordResetOtpEmailHtml({
+              email: normalizedEmail,
+              otpCode,
+            }),
+            tag: 'PASSWORD_RESET',
+          },
+          { database }
+        );
+      } catch {
+        // Không tiết lộ trạng thái tồn tại email hay lỗi hộp thư ra phía client
+      }
+    }
+  } else if (!env.NEXT_PUBLIC_SUPABASE_URL.includes('campass-demo.supabase.co')) {
+    try {
+      const supabase = await createSupabaseServerClient();
+      await supabase.auth.resetPasswordForEmail(normalizedEmail, {
+        redirectTo: `${env.NEXT_PUBLIC_APP_URL}/auth/callback?next=/dashboard/profile`,
+      });
+    } catch {
+      // Không tiết lộ trạng thái tồn tại email (chống user enumeration)
+    }
+  }
+
+  return actionOk({ message: genericMessage });
+}
+
+export const confirmNativePasswordResetSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .email('Vui lòng nhập địa chỉ email hợp lệ.')
+    .max(254, 'Email tối đa 254 ký tự.'),
+  otpCode: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, 'Mã xác nhận phải gồm đúng 6 chữ số.'),
+  newPassword: z
+    .string()
+    .min(8, 'Mật khẩu mới cần tối thiểu 8 ký tự.')
+    .max(128, 'Mật khẩu mới tối đa 128 ký tự.'),
+  turnstileToken: z.string().max(4096).optional(),
+});
+
+export type ConfirmNativePasswordResetInput = z.input<
+  typeof confirmNativePasswordResetSchema
+>;
+
+export async function confirmNativePasswordResetInDatabase(
+  rawInput: ConfirmNativePasswordResetInput,
+  database: AppDatabase = db,
+  options?: { now?: Date }
+): Promise<ActionResult<{ reset: true; nextSessionVersion: number }>> {
+  const parsed = confirmNativePasswordResetSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return actionErr(
+      'VALIDATION_ERROR',
+      parsed.error.issues[0]?.message ?? 'Thông tin đặt lại mật khẩu chưa hợp lệ.'
+    );
+  }
+
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+
+  const normalizedEmail = parsed.data.email;
+  const now = options?.now ?? new Date();
+  const emailHash = hmacSha256Hex(normalizedEmail, 'pwd_reset_verify_rl').slice(
+    0,
+    24
+  );
+
+  const verifyRl = await consumeRateLimit({
+    key: `auth:pwd_reset_verify:${emailHash}`,
+    limit: 5,
+    windowSeconds: 900,
+    database,
+    now,
+  });
+  if (!verifyRl.allowed) {
+    return actionErr(
+      'RATE_LIMITED',
+      'Bạn đã nhập sai mã xác nhận quá nhiều lần. Vui lòng chờ 15 phút rồi thử lại.'
+    );
+  }
+
+  const accountRows = await database
+    .select({
+      id: authAccounts.id,
+      sessionVersion: authAccounts.sessionVersion,
+      deletedAt: authAccounts.deletedAt,
+    })
+    .from(authAccounts)
+    .where(eq(authAccounts.loginEmail, normalizedEmail))
+    .limit(1);
+
+  const account = accountRows[0];
+  if (!account || account.deletedAt !== null) {
+    await getDummyScryptHash();
+    return actionErr(
+      'UNAUTHORIZED',
+      'Mã xác nhận không đúng hoặc đã hết hạn.'
+    );
+  }
+
+  const profileRows = await database
+    .select({
+      id: users.id,
+      isBanned: users.isBanned,
+      deletedAt: users.deletedAt,
+      sessionVersion: users.sessionVersion,
+    })
+    .from(users)
+    .where(eq(users.id, account.id))
+    .limit(1);
+  const profile = profileRows[0];
+  if (profile?.isBanned || profile?.deletedAt != null) {
+    return actionErr(
+      'FORBIDDEN',
+      'Tài khoản này hiện không thể khôi phục mật khẩu.'
+    );
+  }
+
+  const expectedKey = buildNativePwdResetOtpStorageKey({
+    accountId: account.id,
+    sessionVersion: account.sessionVersion,
+    otpCode: parsed.data.otpCode,
+  });
+  const nowIso = now.toISOString();
+  const nextPasswordHash = await hashNativePasswordScrypt(
+    parsed.data.newPassword
+  );
+
+  return database.transaction(async (tx) => {
+    // Tiêu thụ 1 lần duy nhất OTP đặt lại mật khẩu nguyên tử trên rate_limits
+    const consumed = await tx.execute(sql`
+      DELETE FROM public.rate_limits
+      WHERE key = ${expectedKey}
+        AND reset_at > ${nowIso}::timestamptz
+      RETURNING key
+    `);
+    const consumedRows = extractQueryRows<{ key: string }>(consumed);
+    if (consumedRows.length === 0) {
+      return actionErr(
+        'UNAUTHORIZED',
+        'Mã xác nhận không đúng hoặc đã hết hạn.'
+      );
+    }
+
+    const nextSessionVersion =
+      Math.max(account.sessionVersion, profile?.sessionVersion ?? 1) + 1;
+
+    await tx
+      .update(authAccounts)
+      .set({
+        passwordHash: nextPasswordHash,
+        sessionVersion: nextSessionVersion,
+        updatedAt: now,
+      })
+      .where(eq(authAccounts.id, account.id));
+
+    if (profile) {
+      await tx
+        .update(users)
+        .set({
+          sessionVersion: nextSessionVersion,
+          updatedAt: now,
+        })
+        .where(eq(users.id, account.id));
+    }
+
+    recordTelemetryEvent('auth.native_password_reset');
+    return actionOk({ reset: true, nextSessionVersion });
+  });
+}
+
+export const changeNativePasswordSchema = z.object({
+  currentPassword: z
+    .string()
+    .min(1, 'Vui lòng nhập mật khẩu hiện tại.')
+    .max(128, 'Mật khẩu tối đa 128 ký tự.'),
+  newPassword: z
+    .string()
+    .min(8, 'Mật khẩu mới cần tối thiểu 8 ký tự.')
+    .max(128, 'Mật khẩu mới tối đa 128 ký tự.'),
+});
+
+export type ChangeNativePasswordInput = z.input<
+  typeof changeNativePasswordSchema
+>;
+
+export async function hasNativePasswordAccountForUser(
+  userId: string,
+  database: AppDatabase = db
+): Promise<boolean> {
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+  const rows = await database
+    .select({ id: authAccounts.id })
+    .from(authAccounts)
+    .where(and(eq(authAccounts.id, userId), isNull(authAccounts.deletedAt)))
+    .limit(1);
+  return rows.length > 0;
+}
+
+export async function changeNativePasswordInDatabase(
+  userId: string,
+  rawInput: ChangeNativePasswordInput,
+  database: AppDatabase = db,
+  options?: { setSessionCookie?: boolean; now?: Date }
+): Promise<ActionResult<{ changed: true; nextSessionVersion: number }>> {
+  const parsed = changeNativePasswordSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return actionErr(
+      'VALIDATION_ERROR',
+      parsed.error.issues[0]?.message ?? 'Thông tin đổi mật khẩu chưa hợp lệ.'
+    );
+  }
+
+  if (parsed.data.currentPassword === parsed.data.newPassword) {
+    return actionErr(
+      'VALIDATION_ERROR',
+      'Mật khẩu mới phải khác với mật khẩu hiện tại.'
+    );
+  }
+
+  if (database === db) {
+    await ensureDatabaseReady();
+  }
+
+  const now = options?.now ?? new Date();
+  const accountRows = await database
+    .select({
+      id: authAccounts.id,
+      loginEmail: authAccounts.loginEmail,
+      passwordHash: authAccounts.passwordHash,
+      sessionVersion: authAccounts.sessionVersion,
+      deletedAt: authAccounts.deletedAt,
+    })
+    .from(authAccounts)
+    .where(eq(authAccounts.id, userId))
+    .limit(1);
+
+  const account = accountRows[0];
+  if (!account || account.deletedAt !== null) {
+    return actionErr(
+      'CONFLICT',
+      'Tài khoản này đăng nhập bằng Google OAuth và không sử dụng mật khẩu nội bộ.'
+    );
+  }
+
+  const validCurrent = await verifyNativePasswordScrypt(
+    parsed.data.currentPassword,
+    account.passwordHash
+  );
+  if (!validCurrent) {
+    return actionErr('UNAUTHORIZED', 'Mật khẩu hiện tại không chính xác.');
+  }
+
+  const nextPasswordHash = await hashNativePasswordScrypt(
+    parsed.data.newPassword
+  );
+
+  const txResult = await database.transaction(async (tx) => {
+    const userRows = await tx
+      .select({
+        id: users.id,
+        sessionVersion: users.sessionVersion,
+        isBanned: users.isBanned,
+        deletedAt: users.deletedAt,
+      })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1)
+      .for('update');
+
+    const userRow = userRows[0];
+    if (userRow?.isBanned || userRow?.deletedAt != null) {
+      return actionErr(
+        'FORBIDDEN',
+        'Tài khoản hiện đang bị hạn chế nên không thể đổi mật khẩu.'
+      );
+    }
+
+    const nextSessionVersion =
+      Math.max(account.sessionVersion, userRow?.sessionVersion ?? 1) + 1;
+
+    await tx
+      .update(authAccounts)
+      .set({
+        passwordHash: nextPasswordHash,
+        sessionVersion: nextSessionVersion,
+        updatedAt: now,
+      })
+      .where(eq(authAccounts.id, userId));
+
+    if (userRow) {
+      await tx
+        .update(users)
+        .set({
+          sessionVersion: nextSessionVersion,
+          updatedAt: now,
+        })
+        .where(eq(users.id, userId));
+    }
+
+    return actionOk({ changed: true as const, nextSessionVersion });
+  });
+
+  if (!txResult.ok) {
+    return txResult;
+  }
+
+  if (options?.setSessionCookie !== false) {
+    const freshToken = encodeSignedNativeSession({
+      userId: account.id,
+      email: account.loginEmail,
+      sessionVersion: txResult.data.nextSessionVersion,
+      nowMs: now.getTime(),
+    });
+    const cookieStore = await cookies();
+    cookieStore.delete(LOCAL_DEMO_COOKIE_NAME);
+    cookieStore.set(
+      NATIVE_SESSION_COOKIE_NAME,
+      freshToken,
+      buildNativeSessionCookieOptions(process.env.NODE_ENV === 'production')
+    );
+  }
+
+  recordTelemetryEvent('auth.native_password_changed');
+  return txResult;
 }
 
 export async function getUserAuthCallbackStatus(
@@ -1799,6 +2244,22 @@ export async function registerNativeAccountInDatabase(
   const normalizedEmail = parsed.data.email;
   const now = options?.now ?? new Date();
 
+  // HIGH-05: Tách riêng bucket rate-limit đăng ký khỏi đăng nhập (chống Cross-Action Lockout DoS)
+  const emailRlKey = `auth:register_email:${hmacSha256Hex(normalizedEmail, 'register_email_rl').slice(0, 24)}`;
+  const emailRl = await consumeRateLimit({
+    key: emailRlKey,
+    limit: 10,
+    windowSeconds: 900,
+    database,
+    now,
+  });
+  if (!emailRl.allowed) {
+    return actionErr(
+      'RATE_LIMITED',
+      'Địa chỉ email này đang có quá nhiều lượt thử đăng ký liên tiếp. Vui lòng chờ 15 phút rồi thử lại.'
+    );
+  }
+
   const [existingAuth, existingProfile] = await Promise.all([
     database
       .select({ id: authAccounts.id, deletedAt: authAccounts.deletedAt })
@@ -1812,14 +2273,16 @@ export async function registerNativeAccountInDatabase(
       .limit(1),
   ]);
 
+  // Chạy scrypt đồng đều kể cả khi email đã tồn tại để ngăn Timing-based User Enumeration
+  const passwordHash = await hashNativePasswordScrypt(parsed.data.password);
+
   if (existingAuth.length > 0 || existingProfile.length > 0) {
     return actionErr(
       'CONFLICT',
-      'Email này đã được đăng ký trên CamPass. Bạn vui lòng chuyển sang Đăng nhập.'
+      'Không thể hoàn tất đăng ký với thông tin này. Nếu bạn đã có tài khoản, vui lòng đăng nhập hoặc sử dụng Quên mật khẩu.'
     );
   }
 
-  const passwordHash = await hashNativePasswordScrypt(parsed.data.password);
   const newUserId = crypto.randomUUID();
 
   try {
@@ -1846,7 +2309,7 @@ export async function registerNativeAccountInDatabase(
     if (pgCode === '23505') {
       return actionErr(
         'CONFLICT',
-        'Email này đã được đăng ký trên CamPass. Bạn vui lòng chuyển sang Đăng nhập.'
+        'Không thể hoàn tất đăng ký với thông tin này. Nếu bạn đã có tài khoản, vui lòng đăng nhập hoặc sử dụng Quên mật khẩu.'
       );
     }
     throw err;
@@ -1861,6 +2324,7 @@ export async function registerNativeAccountInDatabase(
 
   if (options?.setSessionCookie !== false) {
     const cookieStore = await cookies();
+    cookieStore.delete(LOCAL_DEMO_COOKIE_NAME);
     cookieStore.set(
       NATIVE_SESSION_COOKIE_NAME,
       sessionToken,
@@ -1907,6 +2371,22 @@ export async function signInNativeAccountInDatabase(
 
   const normalizedEmail = parsed.data.email;
   const now = options?.now ?? new Date();
+
+  // Chặn brute-force phân tán theo từng email mục tiêu (10 lần thử / 15 phút)
+  const emailRlKey = `auth:signin_email:${hmacSha256Hex(normalizedEmail, 'signin_email_rl').slice(0, 24)}`;
+  const emailRl = await consumeRateLimit({
+    key: emailRlKey,
+    limit: 10,
+    windowSeconds: 900,
+    database,
+    now,
+  });
+  if (!emailRl.allowed) {
+    return actionErr(
+      'RATE_LIMITED',
+      'Tài khoản này đang có quá nhiều lượt thử đăng nhập thất bại. Vui lòng chờ 15 phút rồi thử lại.'
+    );
+  }
 
   const authRows = await database
     .select()
@@ -1982,6 +2462,7 @@ export async function signInNativeAccountInDatabase(
 
   if (options?.setSessionCookie !== false) {
     const cookieStore = await cookies();
+    cookieStore.delete(LOCAL_DEMO_COOKIE_NAME);
     cookieStore.set(
       NATIVE_SESSION_COOKIE_NAME,
       sessionToken,
@@ -2029,12 +2510,6 @@ export async function revokeAllUserSessionsInDatabase(
         updatedAt: now,
       })
       .where(eq(authAccounts.id, userId));
-
-    await emitRealtimePgNotify(tx, {
-      type: 'FORCE_DISCONNECT',
-      targetUserIds: [userId],
-      reason: 'SESSION_REVOKED',
-    });
 
     return nextVer;
   });

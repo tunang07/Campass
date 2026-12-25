@@ -31,9 +31,8 @@ export function PriceOfferSelectorCard({
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
           <Tag className="h-3.5 w-3.5 text-[#047857]" />
-          Trả giá văn minh (1 chạm)
+          Trả giá nhanh
         </span>
-        <span className="text-[10px] text-slate-500">Làm tròn 5.000đ</span>
       </div>
 
       <div className="grid grid-cols-3 gap-1.5">
@@ -65,8 +64,8 @@ export function PriceOfferSelectorCard({
 
       {agreedOfferPriceVnd ? (
         <p className="rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-[#047857] tabular-nums">
-          ✓ Đã tự chốt mức giá{' '}
-          {formatReferencePriceVnd(agreedOfferPriceVnd, false)} — bấm Đặt lịch hẹn để giữ món!
+          ✓ Đã chốt giá{' '}
+          {formatReferencePriceVnd(agreedOfferPriceVnd, false)} — đặt lịch hẹn ngay.
         </p>
       ) : pendingOfferLabel ? (
         <p className="rounded-lg bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-600">

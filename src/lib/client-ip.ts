@@ -1,4 +1,8 @@
 import { isIP } from 'node:net';
+import { timingSafeEqualStrings } from '@/lib/crypto';
+import { logStructured } from '@/lib/logger';
+
+let hasWarnedMissingCfOriginSecret = false;
 
 export type ClientIpSource =
   | 'x-vercel-forwarded-for'
@@ -109,10 +113,12 @@ export function normalizeAndValidateIp(
 }
 
 /**
- * Zero-Trust Client IP Extractor (CamPass v5.1 Lean-Production):
+ * Zero-Trust Client IP Extractor (CamPass v5.1 Lean-Production — HIGH-01 Hardened):
  * - Mặc định CHỈ tin `x-vercel-forwarded-for` do hạ tầng biên Vercel ghi đè trực tiếp từ TCP peer.
- * - Khi `TRUST_CLOUDFLARE_PROXY === 'true'`: CHỈ chấp nhận `cf-connecting-ip` nếu là IP chuẩn (`node:net.isIP`)
- *   VÀ đi kèm `cf-ray` khác rỗng.
+ * - Khi `TRUST_CLOUDFLARE_PROXY === 'true'`: CHỈ chấp nhận `cf-connecting-ip` nếu:
+ *   1. Có `cf-ray` khác rỗng,
+ *   2. Đã cấu hình `CLOUDFLARE_ORIGIN_SECRET` và header `x-campass-cf-origin-secret` khớp timing-safe,
+ *   3. `cf-connecting-ip` là IP chuẩn (`node:net.isIP`).
  * - Bác bỏ hoàn toàn `x-forwarded-for`, `x-real-ip` và mọi chuỗi bẩn/giả mạo.
  */
 export function resolveClientIp(headers: HeaderReadable): ClientIpResolution {
@@ -135,18 +141,45 @@ export function resolveClientIp(headers: HeaderReadable): ClientIpResolution {
   }
 
   if (process.env.TRUST_CLOUDFLARE_PROXY === 'true' && cfRay !== null) {
-    const cfConnectingIp = normalizeAndValidateIp(
-      headers.get('cf-connecting-ip')
-    );
-    if (cfConnectingIp) {
-      return {
-        ip: cfConnectingIp,
-        source: 'cf-connecting-ip',
-        isVercelEdgeVerified: Boolean(trustedVercelHop),
-        isCloudflareProxied: true,
-        cfRay,
-        cfCountry,
-      };
+    const expectedOriginSecret = (
+      process.env.CLOUDFLARE_ORIGIN_SECRET ?? ''
+    ).trim();
+    const providedOriginSecret = (
+      headers.get('x-campass-cf-origin-secret') ?? ''
+    ).trim();
+
+    if (expectedOriginSecret.length === 0) {
+      if (
+        process.env.NODE_ENV === 'production' &&
+        !hasWarnedMissingCfOriginSecret
+      ) {
+        hasWarnedMissingCfOriginSecret = true;
+        logStructured({
+          level: 'warn',
+          event: 'security.cloudflare_origin_secret_missing',
+          meta: {
+            detail:
+              'TRUST_CLOUDFLARE_PROXY=true nhưng thiếu CLOUDFLARE_ORIGIN_SECRET — từ chối tin cf-connecting-ip (fail-closed).',
+          },
+        });
+      }
+    } else if (
+      providedOriginSecret.length > 0 &&
+      timingSafeEqualStrings(providedOriginSecret, expectedOriginSecret)
+    ) {
+      const cfConnectingIp = normalizeAndValidateIp(
+        headers.get('cf-connecting-ip')
+      );
+      if (cfConnectingIp) {
+        return {
+          ip: cfConnectingIp,
+          source: 'cf-connecting-ip',
+          isVercelEdgeVerified: Boolean(trustedVercelHop),
+          isCloudflareProxied: true,
+          cfRay,
+          cfCountry,
+        };
+      }
     }
   }
 

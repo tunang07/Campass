@@ -1,7 +1,15 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { LOCAL_DEMO_COOKIE_NAME } from '@/lib/auth/local-session';
+import { NATIVE_SESSION_COOKIE_NAME } from '@/lib/auth/native-session';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
 import { sanitizeInternalRedirectPath } from '@/lib/utils';
 import { getUserAuthCallbackStatus } from '@/modules/identity';
+
+function clearCompetingSessionCookies(response: NextResponse): NextResponse {
+  response.cookies.delete(NATIVE_SESSION_COOKIE_NAME);
+  response.cookies.delete(LOCAL_DEMO_COOKIE_NAME);
+  return response;
+}
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
   const requestUrl = new URL(request.url);
@@ -25,17 +33,25 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const existingProfile = await getUserAuthCallbackStatus(data.user.id);
   if (existingProfile?.isBanned) {
     await supabase.auth.signOut();
-    return NextResponse.redirect(new URL('/login?error=account_banned', request.url));
+    return clearCompetingSessionCookies(
+      NextResponse.redirect(new URL('/login?error=account_banned', request.url))
+    );
   }
 
   if (existingProfile && existingProfile.deletedAt !== null) {
     await supabase.auth.signOut();
-    return NextResponse.redirect(new URL('/login?error=account_deleted', request.url));
+    return clearCompetingSessionCookies(
+      NextResponse.redirect(new URL('/login?error=account_deleted', request.url))
+    );
   }
 
   if (!existingProfile) {
-    return NextResponse.redirect(new URL('/onboarding', request.url));
+    return clearCompetingSessionCookies(
+      NextResponse.redirect(new URL('/onboarding', request.url))
+    );
   }
 
-  return NextResponse.redirect(new URL(safeNext, request.url));
+  return clearCompetingSessionCookies(
+    NextResponse.redirect(new URL(safeNext, request.url))
+  );
 }

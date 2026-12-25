@@ -9,6 +9,7 @@ import {
   gt,
   gte,
   inArray,
+  isNull,
   lte,
   ne,
   or,
@@ -25,6 +26,7 @@ import {
   listings,
   meetupAppointments,
   messages,
+  outboxEvents,
   phoneRevealAuditLogs,
   priceOffers,
   users,
@@ -40,13 +42,13 @@ import {
   evaluateDynamicAgeTier,
 } from '@/lib/age-guard';
 import { invalidateListingCaches } from '@/lib/cache';
-import { emitRealtimePgNotify } from '@/lib/realtime/pg-notify';
 import {
   buildAppointmentHandoverPinAad,
   buildUserPhoneAad,
   decryptSensitiveText,
   encryptSensitiveText,
   hmacSha256Hex,
+  isLegacyUnboundPiiV1Allowed,
   maskVietnamPhone,
   verifyEncryptedPin,
 } from '@/lib/crypto';
@@ -59,6 +61,7 @@ import {
   type AppointmentDetailActorDto,
   type AppointmentTransitionActorDto,
 } from './dto';
+import { cancelPendingSiblingAppointmentsInTx } from './helpers';
 import { buildBuyerHandshakeQrForViewer } from './qr-handshake';
 import { enqueueOutboxEvent, OUTBOX_TOPICS } from '@/lib/outbox';
 import {
@@ -76,7 +79,26 @@ import {
   settleLateCancelSlashedStakeInTx,
   settleNoShowAppointmentStakeInTx,
 } from '@/modules/camcoin';
+import { verifyAndAttachMediaAssetsInTx } from '@/modules/media';
 import { actionErr, actionOk, type ActionResult } from '@/types/actions';
+
+function hasVerifiedPhysicalCheckIn(
+  proof: SpotCheckInProofMeta | null | undefined
+): boolean {
+  if (!proof) {
+    return false;
+  }
+  if (proof.method === 'LANDMARK_GEOFENCE') {
+    return proof.verifiedWithinRadius === true;
+  }
+  if (proof.method === 'PHOTO_ASSET') {
+    return (
+      typeof proof.proofAssetId === 'string' &&
+      proof.proofAssetId.trim().length > 0
+    );
+  }
+  return false;
+}
 
 export const THREE_HOURS_MS = 3 * 60 * 60 * 1000;
 export const EARLIEST_HANDOVER_LEAD_MS = 2 * 60 * 60 * 1000;
@@ -260,6 +282,12 @@ export async function createAppointmentInDatabase(
     .limit(1);
 
   if (existingIdem[0]) {
+    if (existingIdem[0].buyerId !== params.buyerId) {
+      return actionErr(
+        'CONFLICT',
+        'Mã định danh lịch hẹn này đã được sử dụng. Vui lòng thử lại.'
+      );
+    }
     return actionOk({
       appointmentId: existingIdem[0].id,
       appointmentCode: existingIdem[0].appointmentCode,
@@ -340,9 +368,29 @@ export async function createAppointmentInDatabase(
   }
 
   const [buyerRows, landmarkRows] = await Promise.all([
-    database.select().from(users).where(eq(users.id, params.buyerId)).limit(1),
     database
-      .select()
+      .select({
+        id: users.id,
+        deletedAt: users.deletedAt,
+        isBanned: users.isBanned,
+        mannerTempCelsius: users.mannerTempCelsius,
+        isEduVerified: users.isEduVerified,
+        trustScore: users.trustScore,
+        completedPassesCount: users.completedPassesCount,
+        noShowFlags: users.noShowFlags,
+        dateOfBirth: users.dateOfBirth,
+      })
+      .from(users)
+      .where(eq(users.id, params.buyerId))
+      .limit(1),
+    database
+      .select({
+        id: hanoiLandmarks.id,
+        name: hanoiLandmarks.name,
+        shortName: hanoiLandmarks.shortName,
+        safeSpotHint: hanoiLandmarks.safeSpotHint,
+        isMinorSafeSpot: hanoiLandmarks.isMinorSafeSpot,
+      })
       .from(hanoiLandmarks)
       .where(eq(hanoiLandmarks.id, params.meetupLandmarkId))
       .limit(1),
@@ -431,8 +479,13 @@ export async function createAppointmentInDatabase(
         'FORBIDDEN',
         'Không thể đặt lịch hẹn thấp hơn giá niêm yết khi chưa có đề nghị trả giá được người bán chấp nhận.'
       );
+    } else if (params.agreedReferencePriceVnd > bundle.listing.priceVnd) {
+      return actionErr(
+        'VALIDATION_ERROR',
+        'Giá hẹn gặp không được cao hơn giá niêm yết của tin đăng.'
+      );
     } else {
-      agreedPrice = params.agreedReferencePriceVnd;
+      agreedPrice = bundle.listing.priceVnd;
     }
   }
 
@@ -456,150 +509,229 @@ export async function createAppointmentInDatabase(
     .toString('hex')
     .toUpperCase()}`;
 
-  const createdOutcome = await database.transaction(
-    async (
-      tx
-    ): Promise<
-      | { ok: true; row: typeof meetupAppointments.$inferSelect }
-      | { ok: false; error: ActionResult<never> }
-    > => {
-      if (
-        !bundle.listing.isGiveaway &&
-        bundle.listing.priceVnd > 0 &&
-        agreedPrice < bundle.listing.priceVnd
-      ) {
-        const txAcceptedRows = await tx
-          .select({
-            id: priceOffers.id,
-            offeredPriceVnd: priceOffers.offeredPriceVnd,
-            status: priceOffers.status,
-            createdAt: priceOffers.createdAt,
-            respondedAt: priceOffers.respondedAt,
-          })
-          .from(priceOffers)
-          .where(
-            and(
-              eq(priceOffers.listingId, bundle.listing.id),
-              eq(priceOffers.buyerId, buyer.id),
-              inArray(priceOffers.status, ['ACCEPTED', 'AUTO_ACCEPTED'])
-            )
-          )
-          .orderBy(desc(priceOffers.createdAt))
-          .limit(5);
+  let createdOutcome:
+    | { ok: true; row: typeof meetupAppointments.$inferSelect }
+    | { ok: false; error: ActionResult<never> };
 
-        const validAcceptedInTx = txAcceptedRows.find(
-          (row) =>
-            row.offeredPriceVnd === agreedPrice &&
-            computePriceOfferExpiresAt(row).getTime() > now.getTime()
-        );
-        if (!validAcceptedInTx) {
+  try {
+    createdOutcome = await database.transaction(
+      async (
+        tx
+      ): Promise<
+        | { ok: true; row: typeof meetupAppointments.$inferSelect }
+        | { ok: false; error: ActionResult<never> }
+      > => {
+        // Khóa dòng listings FOR UPDATE trong transaction để chống TOCTOU race khi tin vừa bị giữ chỗ hoặc gỡ
+        const lockedListingRows = await tx
+          .select()
+          .from(listings)
+          .where(and(eq(listings.id, bundle.listing.id), isNull(listings.deletedAt)))
+          .limit(1)
+          .for('update');
+
+        const lockedListing = lockedListingRows[0];
+        if (!lockedListing) {
           return {
             ok: false,
-            error: actionErr(
-              'FORBIDDEN',
-              'Đề nghị trả giá của bạn đã hết hạn hoặc không hợp lệ.'
-            ),
+            error: actionErr('VALIDATION_ERROR', 'Tin đăng không tồn tại hoặc đã bị gỡ.'),
           };
         }
-      }
-
-      if (bundle.listing.isGiveaway) {
-        const convertedClaims = await tx
-          .update(giveawayClaims)
-          .set({
-            status: 'CONVERTED_TO_APPOINTMENT',
-          })
-          .where(
-            and(
-              eq(giveawayClaims.listingId, bundle.listing.id),
-              eq(giveawayClaims.claimerId, buyer.id),
-              eq(giveawayClaims.status, 'HOLDING'),
-              gt(giveawayClaims.expiresAt, now)
-            )
-          )
-          .returning({ id: giveawayClaims.id });
 
         if (
-          bundle.listing.status === 'RESERVED' &&
-          convertedClaims.length === 0
+          !lockedListing.isGiveaway &&
+          lockedListing.priceVnd > 0 &&
+          agreedPrice < lockedListing.priceVnd
+        ) {
+          const txAcceptedRows = await tx
+            .select({
+              id: priceOffers.id,
+              offeredPriceVnd: priceOffers.offeredPriceVnd,
+              status: priceOffers.status,
+              createdAt: priceOffers.createdAt,
+              respondedAt: priceOffers.respondedAt,
+            })
+            .from(priceOffers)
+            .where(
+              and(
+                eq(priceOffers.listingId, lockedListing.id),
+                eq(priceOffers.buyerId, buyer.id),
+                inArray(priceOffers.status, ['ACCEPTED', 'AUTO_ACCEPTED'])
+              )
+            )
+            .orderBy(desc(priceOffers.createdAt))
+            .limit(5);
+
+          const validAcceptedInTx = txAcceptedRows.find(
+            (row) =>
+              row.offeredPriceVnd === agreedPrice &&
+              computePriceOfferExpiresAt(row).getTime() > now.getTime()
+          );
+          if (!validAcceptedInTx) {
+            return {
+              ok: false,
+              error: actionErr(
+                'FORBIDDEN',
+                'Đề nghị trả giá của bạn đã hết hạn hoặc không hợp lệ.'
+              ),
+            };
+          }
+        }
+
+        let convertedClaimCount = 0;
+        if (lockedListing.isGiveaway) {
+          const convertedClaims = await tx
+            .update(giveawayClaims)
+            .set({
+              status: 'CONVERTED_TO_APPOINTMENT',
+            })
+            .where(
+              and(
+                eq(giveawayClaims.listingId, lockedListing.id),
+                eq(giveawayClaims.claimerId, buyer.id),
+                eq(giveawayClaims.status, 'HOLDING'),
+                gt(giveawayClaims.expiresAt, now)
+              )
+            )
+            .returning({ id: giveawayClaims.id });
+          convertedClaimCount = convertedClaims.length;
+        }
+
+        if (
+          lockedListing.status !== 'ACTIVE' &&
+          !(
+            lockedListing.status === 'RESERVED' &&
+            lockedListing.isGiveaway &&
+            convertedClaimCount > 0
+          )
         ) {
           return {
             ok: false,
             error: actionErr(
               'CONFLICT',
-              'Suất giữ chỗ 15 phút của bạn đã hết hạn. Vui lòng kiểm tra lại tình trạng tin đăng.'
+              lockedListing.isGiveaway
+                ? 'Suất giữ chỗ 15 phút của bạn đã hết hạn hoặc tin đăng đã được giữ chỗ.'
+                : 'Món đồ này hiện đã có người đặt hẹn giữ chỗ hoặc đã pass xong.'
             ),
           };
         }
-      }
 
-      const inserted = await tx
-        .insert(meetupAppointments)
-        .values({
-          appointmentCode,
-          listingId: bundle.listing.id,
-          buyerId: buyer.id,
-          sellerId: bundle.seller.id,
-          agreedReferencePriceVnd: agreedPrice,
-          status: 'PENDING_ACCEPT',
-          meetupLandmarkId: landmark.id,
-          meetupLocationNote: params.meetupLocationNote?.trim() || null,
-          meetupScheduledAt: params.meetupScheduledAt,
-          idempotencyKey: idemKey,
-        })
-        .returning();
+        const coverUrlSnapshot = lockedListing.images[0]?.url ?? null;
 
-      const convRows = await tx
-        .insert(conversations)
-        .values({
-          listingId: bundle.listing.id,
-          buyerId: buyer.id,
-          sellerId: bundle.seller.id,
-          lastMessageAt: now,
-        })
-        .onConflictDoUpdate({
-          target: [conversations.listingId, conversations.buyerId],
-          set: { lastMessageAt: now },
-        })
-        .returning();
-
-      const conv = convRows[0];
-      if (conv) {
-        // Tuyệt đối chỉ lưu appointmentId + metadata công khai vào messages (KHÔNG bao giờ lưu SĐT plaintext!)
-        await tx.insert(messages).values({
-          conversationId: conv.id,
-          senderId: buyer.id,
-          messageType: 'MEETUP_PROPOSAL',
-          content: `Đã gửi lời mời hẹn xem đồ #${appointmentCode} tại ${landmark.shortName}.`,
-          metadata: {
-            appointmentId: inserted[0]!.id,
+        const inserted = await tx
+          .insert(meetupAppointments)
+          .values({
             appointmentCode,
-            landmarkId: landmark.id,
-            landmarkName: landmark.name,
-            landmarkShortName: landmark.shortName,
-            meetupScheduledAtIso: params.meetupScheduledAt.toISOString(),
+            listingId: lockedListing.id,
+            buyerId: buyer.id,
+            sellerId: bundle.seller.id,
             agreedReferencePriceVnd: agreedPrice,
-            stakeCamCoinRequested: Boolean(params.stakeCamCoin),
+            buyerStakeConsent: Boolean(params.stakeCamCoin),
+            listingTitleSnapshot: lockedListing.title,
+            listingPriceVndSnapshot: lockedListing.priceVnd,
+            listingCoverUrlSnapshot: coverUrlSnapshot,
+            landmarkNameSnapshot: landmark.name,
+            landmarkSafeSpotHintSnapshot: landmark.safeSpotHint,
+            status: 'PENDING_ACCEPT',
+            meetupLandmarkId: landmark.id,
+            meetupLocationNote: params.meetupLocationNote?.trim() || null,
+            meetupScheduledAt: params.meetupScheduledAt,
+            idempotencyKey: idemKey,
+          })
+          .returning();
+
+        const proposalContent = `Đã gửi lời mời hẹn xem đồ #${appointmentCode} tại ${landmark.shortName}.`;
+        const proposalPreview = proposalContent.slice(0, 140);
+
+        const convRows = await tx
+          .insert(conversations)
+          .values({
+            listingId: lockedListing.id,
+            buyerId: buyer.id,
+            sellerId: bundle.seller.id,
+            lastMessageAt: now,
+            lastMessagePreview: proposalPreview,
+            lastMessageSenderId: buyer.id,
+            unreadCountSeller: 1,
+          })
+          .onConflictDoUpdate({
+            target: [conversations.listingId, conversations.buyerId],
+            set: {
+              lastMessageAt: now,
+              lastMessagePreview: proposalPreview,
+              lastMessageSenderId: buyer.id,
+              unreadCountSeller: sql`${conversations.unreadCountSeller} + 1`,
+            },
+          })
+          .returning();
+
+        const conv = convRows[0];
+        if (conv) {
+          // Tuyệt đối chỉ lưu appointmentId + metadata công khai vào messages (KHÔNG bao giờ lưu SĐT plaintext!)
+          await tx.insert(messages).values({
+            conversationId: conv.id,
+            senderId: buyer.id,
+            messageType: 'MEETUP_PROPOSAL',
+            content: proposalContent,
+            metadata: {
+              appointmentId: inserted[0]!.id,
+              appointmentCode,
+              landmarkId: landmark.id,
+              landmarkName: landmark.name,
+              landmarkShortName: landmark.shortName,
+              meetupScheduledAtIso: params.meetupScheduledAt.toISOString(),
+              agreedReferencePriceVnd: agreedPrice,
+              stakeCamCoinRequested: Boolean(params.stakeCamCoin),
+            },
+            createdAt: now,
+          });
+        }
+
+        const createdRow = inserted[0]!;
+
+        await enqueueOutboxEvent(tx, {
+          topic: OUTBOX_TOPICS.APPOINTMENT_NOTIFY,
+          aggregateId: createdRow.id,
+          idempotencyKey: `appt-notify:created:${createdRow.id}`,
+          payload: {
+            appointmentId: createdRow.id,
+            eventType: 'CREATED',
           },
-          createdAt: now,
+        });
+
+        return { ok: true, row: createdRow };
+      }
+    );
+  } catch (err) {
+    const pgCode =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code ?? '')
+        : '';
+    const errMsg = err instanceof Error ? err.message : '';
+    if (pgCode === '23505' || errMsg.includes('idempotency_key')) {
+      const racedRows = await database
+        .select()
+        .from(meetupAppointments)
+        .where(
+          and(
+            eq(meetupAppointments.idempotencyKey, idemKey),
+            eq(meetupAppointments.buyerId, params.buyerId)
+          )
+        )
+        .limit(1);
+      if (racedRows[0]) {
+        return actionOk({
+          appointmentId: racedRows[0].id,
+          appointmentCode: racedRows[0].appointmentCode,
+          status: racedRows[0].status,
         });
       }
-
-      const createdRow = inserted[0]!;
-
-      await enqueueOutboxEvent(tx, {
-        topic: OUTBOX_TOPICS.APPOINTMENT_NOTIFY,
-        aggregateId: createdRow.id,
-        idempotencyKey: `appt-notify:created:${createdRow.id}`,
-        payload: {
-          appointmentId: createdRow.id,
-          eventType: 'CREATED',
-        },
-      });
-
-      return { ok: true, row: createdRow };
+      return actionErr(
+        'CONFLICT',
+        'Yêu cầu đặt lịch hẹn bị trùng lặp, vui lòng tải lại trang và thử lại.'
+      );
     }
-  );
+    throw err;
+  }
 
   if (!createdOutcome.ok) {
     return createdOutcome.error;
@@ -653,13 +785,6 @@ export async function transitionAppointmentState(params: {
   }
 
   let slugToInvalidateAfterCommit: string | null = null;
-  const notifyPartiesHolder: {
-    value: {
-      buyerId: string;
-      sellerId: string;
-      listingId: string;
-    } | null;
-  } = { value: null };
 
   try {
     const txOutcome = await database.transaction(async (tx) => {
@@ -693,17 +818,14 @@ export async function transitionAppointmentState(params: {
       if (!listing) {
         return actionErr('VALIDATION_ERROR', 'Tin đăng gốc không tồn tại.');
       }
-      notifyPartiesHolder.value = {
-        buyerId: appt.buyerId,
-        sellerId: appt.sellerId,
-        listingId: listing.id,
-      };
 
       const [buyerRows, sellerRows, landmarkRows] = await Promise.all([
         tx
           .select({
             id: users.id,
             dateOfBirth: users.dateOfBirth,
+            isBanned: users.isBanned,
+            deletedAt: users.deletedAt,
           })
           .from(users)
           .where(eq(users.id, appt.buyerId))
@@ -712,6 +834,8 @@ export async function transitionAppointmentState(params: {
           .select({
             id: users.id,
             dateOfBirth: users.dateOfBirth,
+            isBanned: users.isBanned,
+            deletedAt: users.deletedAt,
           })
           .from(users)
           .where(eq(users.id, appt.sellerId))
@@ -743,7 +867,7 @@ export async function transitionAppointmentState(params: {
 
       const effectivePriceVnd = Math.max(
         appt.agreedReferencePriceVnd,
-        listing.priceVnd
+        appt.listingPriceVndSnapshot ?? listing.priceVnd
       );
       const requiresPinByPolicy =
         involvesMinor1617 || effectivePriceVnd > ONE_TAP_HANDOVER_MAX_PRICE_VND;
@@ -760,6 +884,37 @@ export async function transitionAppointmentState(params: {
           return actionErr(
             'CONFLICT',
             `Không thể chấp nhận lịch hẹn đang ở trạng thái ${appt.status}.`
+          );
+        }
+        if (listing.deletedAt !== null) {
+          return actionErr(
+            'CONFLICT',
+            'Tin đăng đã bị gỡ nên không thể xác nhận giữ chỗ.'
+          );
+        }
+        if (
+          !buyerParty ||
+          buyerParty.isBanned ||
+          buyerParty.deletedAt !== null ||
+          !sellerParty ||
+          sellerParty.isBanned ||
+          sellerParty.deletedAt !== null
+        ) {
+          return actionErr(
+            'FORBIDDEN',
+            'Một trong hai tài khoản tham gia lịch hẹn hiện không còn hoạt động.'
+          );
+        }
+        if (appt.meetupScheduledAt.getTime() <= now.getTime()) {
+          return actionErr(
+            'CONFLICT',
+            'Thời gian hẹn gặp của đề xuất này đã trôi qua, không thể xác nhận giữ chỗ. Vui lòng tạo lịch hẹn mới.'
+          );
+        }
+        if (params.enableCamCoinStakeOnAccept && !appt.buyerStakeConsent) {
+          return actionErr(
+            'FORBIDDEN',
+            'Người mua chưa đồng ý đặt cọc CamCoin khi tạo lịch hẹn này. Không thể đơn phương khóa CamCoin của đối phương.'
           );
         }
         let allowedBecauseBuyerGiveawayClaim = false;
@@ -1119,7 +1274,7 @@ export async function transitionAppointmentState(params: {
             appt.handoverPinEncrypted,
             {
               aad: buildAppointmentHandoverPinAad(appt.id),
-              allowLegacyUnboundV1: true,
+              allowLegacyUnboundV1: isLegacyUnboundPiiV1Allowed(),
             }
           );
           if (!pinValid) {
@@ -1229,6 +1384,14 @@ export async function transitionAppointmentState(params: {
           })
           .where(eq(listings.id, listing.id));
 
+        // Đóng các lời mời PENDING_ACCEPT khác trên cùng tin đăng để không treo lời mời mồ côi
+        await cancelPendingSiblingAppointmentsInTx(tx, {
+          listingId: listing.id,
+          excludeAppointmentId: appt.id,
+          cancelledByUserId: appt.sellerId,
+          now,
+        });
+
         for (const partyId of orderedPartyIds) {
           await tx
             .update(users)
@@ -1288,6 +1451,63 @@ export async function transitionAppointmentState(params: {
           );
         }
 
+        // Chặn dùng MET_NO_DEAL trước cửa sổ gặp mặt (T - 15p) để né đường cong phạt hủy sát giờ
+        if (
+          now.getTime() <
+          appt.meetupScheduledAt.getTime() - CHECK_IN_EARLY_LEAD_MS
+        ) {
+          return actionErr(
+            'CONFLICT',
+            'Chỉ có thể ghi nhận "Đã gặp nhưng không chốt" từ 15 phút trước giờ hẹn trở đi. Nếu muốn hủy trước giờ gặp, vui lòng chọn Hủy lịch hẹn.'
+          );
+        }
+
+        const actorCheckedInAt = isBuyer
+          ? appt.buyerCheckedInAt
+          : appt.sellerCheckedInAt;
+        const bothCheckedIn =
+          appt.buyerCheckedInAt !== null && appt.sellerCheckedInAt !== null;
+
+        // CRIT-01:
+        // - Lịch hẹn có cọc CamCoin: bắt buộc CẢ HAI bên đều đã Check-in với bằng chứng thực tế
+        //   (LANDMARK_GEOFENCE hoặc PHOTO_ASSET) — chấm dứt 1 bên ngồi ở nhà tự check-in rồi đóng MET_NO_DEAL né phạt.
+        // - Lịch hẹn không cọc: yêu cầu cả hai bên đã check-in, HOẶC đã tới giờ hẹn T và chính bên yêu cầu đã check-in
+        //   (không cho bên chưa check-in vượt mặt quyền báo FLAG_NO_SHOW của đối phương).
+        if (appt.stakedCamcoinEach > 0) {
+          const buyerHasVerifiedProof = hasVerifiedPhysicalCheckIn(
+            appt.checkInProofBuyerMeta
+          );
+          const sellerHasVerifiedProof = hasVerifiedPhysicalCheckIn(
+            appt.checkInProofSellerMeta
+          );
+          if (
+            !bothCheckedIn ||
+            !buyerHasVerifiedProof ||
+            !sellerHasVerifiedProof
+          ) {
+            return actionErr(
+              'CONFLICT',
+              'Lịch hẹn có cọc CamCoin yêu cầu cả người mua và người bán đều đã Check-in có mặt thực tế tại điểm hẹn (GPS trong bán kính hoặc ảnh xác thực) trước khi xác nhận đã gặp nhưng không chốt.'
+            );
+          }
+        } else {
+          if (actorCheckedInAt === null) {
+            return actionErr(
+              'CONFLICT',
+              'Bạn cần Check-in xác nhận có mặt tại điểm hẹn trước khi ghi nhận "Đã gặp nhưng không chốt".'
+            );
+          }
+          if (
+            !bothCheckedIn &&
+            now.getTime() < appt.meetupScheduledAt.getTime()
+          ) {
+            return actionErr(
+              'CONFLICT',
+              'Cần đợi cả hai bên cùng Check-in hoặc đã tới giờ hẹn chính thức mới có thể ghi nhận "Đã gặp nhưng không chốt".'
+            );
+          }
+        }
+
         if (appt.stakedCamcoinEach > 0) {
           await refundAppointmentStakeIfAnyInTx(tx, appt.id, 'MET_NO_DEAL');
         }
@@ -1306,6 +1526,18 @@ export async function transitionAppointmentState(params: {
           listing,
           buyerId: appt.buyerId,
           now,
+        });
+
+        const counterpartyUserId = isBuyer ? appt.sellerId : appt.buyerId;
+        await enqueueOutboxEvent(tx, {
+          topic: OUTBOX_TOPICS.APPOINTMENT_NOTIFY,
+          aggregateId: appt.id,
+          idempotencyKey: `appt-notify:met-no-deal:${appt.id}`,
+          payload: {
+            appointmentId: appt.id,
+            eventType: 'MET_NO_DEAL',
+            recipientUserId: counterpartyUserId,
+          },
         });
 
         slugToInvalidateAfterCommit = listing.slug;
@@ -1343,10 +1575,22 @@ export async function transitionAppointmentState(params: {
           );
         }
 
-        let proofMeta: SpotCheckInProofMeta = {
-          method: 'ONE_TAP',
-          checkedInAtIso: now.toISOString(),
-        };
+        let verifiedProofAssetId: string | undefined;
+        const rawProofAssetId = params.checkInProofAssetId?.trim();
+        if (rawProofAssetId && rawProofAssetId.length > 0) {
+          const attachRes = await verifyAndAttachMediaAssetsInTx(tx, {
+            actorUserId: params.actorUserId,
+            entityType: 'APPOINTMENT_CHECKIN',
+            entityId: appt.id,
+            refs: [{ assetId: rawProofAssetId }],
+          });
+          if (!attachRes.ok) {
+            return attachRes;
+          }
+          verifiedProofAssetId = attachRes.data.assets[0]?.id;
+        }
+
+        let proofMeta: SpotCheckInProofMeta | null = null;
 
         if (
           typeof params.checkInClientLat === 'number' &&
@@ -1372,15 +1616,25 @@ export async function transitionAppointmentState(params: {
             method: 'LANDMARK_GEOFENCE',
             verifiedWithinRadius: true,
             distanceBucketMeters: Math.round(distMeters / 50) * 50,
+            ...(verifiedProofAssetId
+              ? { proofAssetId: verifiedProofAssetId }
+              : {}),
             checkedInAtIso: now.toISOString(),
           };
-        } else if (
-          params.checkInProofAssetId &&
-          params.checkInProofAssetId.trim().length > 0
-        ) {
+        } else if (verifiedProofAssetId) {
           proofMeta = {
             method: 'PHOTO_ASSET',
-            proofAssetId: params.checkInProofAssetId.trim(),
+            proofAssetId: verifiedProofAssetId,
+            checkedInAtIso: now.toISOString(),
+          };
+        } else if (appt.stakedCamcoinEach > 0) {
+          return actionErr(
+            'VALIDATION_ERROR',
+            'Lịch hẹn có cọc CamCoin yêu cầu bằng chứng Check-in thực tế (vị trí GPS trong bán kính điểm hẹn hoặc ảnh Check-in đã tải lên), không chấp nhận Check-in 1 chạm không bằng chứng.'
+          );
+        } else {
+          proofMeta = {
+            method: 'ONE_TAP',
             checkedInAtIso: now.toISOString(),
           };
         }
@@ -1552,6 +1806,40 @@ export async function transitionAppointmentState(params: {
           })
           .where(eq(meetupAppointments.id, appt.id));
 
+        // Hủy nhắc lịch 2 giờ cũ và lên lịch nhắc mới khớp giờ hẹn sau khi dời
+        await tx
+          .update(outboxEvents)
+          .set({
+            status: 'PROCESSED',
+            processedAt: now,
+            lastError: 'SUPERSEDED_BY_RESCHEDULE',
+          })
+          .where(
+            and(
+              eq(outboxEvents.topic, OUTBOX_TOPICS.APPOINTMENT_REMINDER_2H),
+              eq(outboxEvents.aggregateId, appt.id),
+              eq(outboxEvents.status, 'PENDING')
+            )
+          );
+
+        const nextReminderAt = new Date(
+          acceptedTime.getTime() - 2 * 60 * 60 * 1000
+        );
+        await enqueueOutboxEvent(tx, {
+          topic: OUTBOX_TOPICS.APPOINTMENT_REMINDER_2H,
+          aggregateId: appt.id,
+          idempotencyKey: `appt-rem-2h:${appt.id}:resched:${acceptedTime.getTime()}`,
+          nextRetryAt: nextReminderAt,
+          payload: {
+            appointmentId: appt.id,
+            appointmentCode: appt.appointmentCode,
+            listingId: listing.id,
+            buyerId: appt.buyerId,
+            sellerId: appt.sellerId,
+            meetupScheduledAtIso: acceptedTime.toISOString(),
+          },
+        });
+
         await enqueueOutboxEvent(tx, {
           topic: OUTBOX_TOPICS.APPOINTMENT_NOTIFY,
           aggregateId: appt.id,
@@ -1691,6 +1979,18 @@ export async function transitionAppointmentState(params: {
           );
         }
 
+        if (appt.stakedCamcoinEach > 0) {
+          const actorCheckInProof = isBuyer
+            ? appt.checkInProofBuyerMeta
+            : appt.checkInProofSellerMeta;
+          if (!hasVerifiedPhysicalCheckIn(actorCheckInProof)) {
+            return actionErr(
+              'VALIDATION_ERROR',
+              'Lịch hẹn có cọc CamCoin yêu cầu bằng chứng Check-in thực tế (GPS trong bán kính điểm hẹn hoặc ảnh xác thực) trước khi báo cáo đối phương bùng hẹn.'
+            );
+          }
+        }
+
         const absentUserId = isSeller ? appt.buyerId : appt.sellerId;
         const orderedNoShowPartyIds = Array.from(
           new Set([appt.buyerId, appt.sellerId])
@@ -1777,18 +2077,6 @@ export async function transitionAppointmentState(params: {
     if (txOutcome.ok) {
       if (slugToInvalidateAfterCommit) {
         invalidateListingCaches(slugToInvalidateAfterCommit);
-      }
-      if (notifyPartiesHolder.value) {
-        await emitRealtimePgNotify(database, {
-          type: 'APPOINTMENT_UPDATED',
-          targetUserIds: [
-            notifyPartiesHolder.value.buyerId,
-            notifyPartiesHolder.value.sellerId,
-          ],
-          appointmentId: params.appointmentId,
-          listingId: notifyPartiesHolder.value.listingId,
-          newStatus: txOutcome.data.newStatus,
-        });
       }
     }
 
@@ -1922,7 +2210,7 @@ export async function revealAppointmentPhoneForParticipant(params: {
     try {
       decryptedPhone = decryptSensitiveText(cp.phoneEncrypted, {
         aad: buildUserPhoneAad(cp.id),
-        allowLegacyUnboundV1: true,
+        allowLegacyUnboundV1: isLegacyUnboundPiiV1Allowed(),
       });
     } catch (err) {
       captureServerException(err, {
@@ -2043,16 +2331,35 @@ export async function getAppointmentDetailForParticipant(
     return null;
   }
 
-  const [buyerRows, sellerRows] = await Promise.all([
+  const appointmentActorUserColumns = {
+    id: users.id,
+    username: users.username,
+    fullName: users.fullName,
+    isEduVerified: users.isEduVerified,
+    dateOfBirth: users.dateOfBirth,
+    hasPhoneOnFile: sql<boolean>`(${users.phoneEncrypted} IS NOT NULL AND length(trim(${users.phoneEncrypted})) > 0)`,
+  };
+
+  const [buyerRows, sellerRows, convRows] = await Promise.all([
     database
-      .select()
+      .select(appointmentActorUserColumns)
       .from(users)
       .where(eq(users.id, row.appointment.buyerId))
       .limit(1),
     database
-      .select()
+      .select(appointmentActorUserColumns)
       .from(users)
       .where(eq(users.id, row.appointment.sellerId))
+      .limit(1),
+    database
+      .select({ id: conversations.id })
+      .from(conversations)
+      .where(
+        and(
+          eq(conversations.listingId, row.appointment.listingId),
+          eq(conversations.buyerId, row.appointment.buyerId)
+        )
+      )
       .limit(1),
   ]);
 
@@ -2060,9 +2367,7 @@ export async function getAppointmentDetailForParticipant(
   const seller = sellerRows[0]!;
   const counterparty = isBuyer ? seller : buyer;
 
-  const hasCounterpartyPhone = Boolean(
-    counterparty.phoneEncrypted && counterparty.phoneEncrypted.trim().length > 0
-  );
+  const hasCounterpartyPhone = Boolean(counterparty.hasPhoneOnFile);
   const canRevealCounterpartyPhone =
     row.appointment.status === 'CONFIRMED_RESERVED' && hasCounterpartyPhone;
 
@@ -2083,7 +2388,7 @@ export async function getAppointmentDetailForParticipant(
         row.appointment.handoverPinEncrypted,
         {
           aad: buildAppointmentHandoverPinAad(row.appointment.id),
-          allowLegacyUnboundV1: true,
+          allowLegacyUnboundV1: isLegacyUnboundPiiV1Allowed(),
         }
       );
     } catch (err) {
@@ -2103,7 +2408,7 @@ export async function getAppointmentDetailForParticipant(
 
   const effectivePriceVnd = Math.max(
     row.appointment.agreedReferencePriceVnd,
-    row.listing.priceVnd
+    row.appointment.listingPriceVndSnapshot ?? row.listing.priceVnd
   );
   const requiresPinForCompletion =
     involvesMinor1617 ||
@@ -2116,10 +2421,36 @@ export async function getAppointmentDetailForParticipant(
     now,
   });
 
+  const snapshotImages =
+    row.listing.images.length > 0
+      ? row.listing.images
+      : row.appointment.listingCoverUrlSnapshot
+        ? [
+            {
+              url: row.appointment.listingCoverUrlSnapshot,
+              fileId: `snapshot_${row.appointment.id}`,
+              width: 800,
+              height: 600,
+            },
+          ]
+        : [];
+
   return toAppointmentDetailActorDTO({
     appointment: row.appointment,
-    listing: row.listing,
-    landmark: row.landmark,
+    listing: {
+      ...row.listing,
+      title: row.appointment.listingTitleSnapshot || row.listing.title,
+      priceVnd:
+        row.appointment.listingPriceVndSnapshot ?? row.listing.priceVnd,
+      images: snapshotImages,
+    },
+    landmark: {
+      ...row.landmark,
+      name: row.appointment.landmarkNameSnapshot || row.landmark.name,
+      safeSpotHint:
+        row.appointment.landmarkSafeSpotHintSnapshot ||
+        row.landmark.safeSpotHint,
+    },
     viewerRole: isBuyer ? ('BUYER' as const) : ('SELLER' as const),
     involvesMinor1617,
     requiresPinForCompletion,
@@ -2143,6 +2474,7 @@ export async function getAppointmentDetailForParticipant(
     stakedCamcoinEach,
     buyerHandoverPinToReadInPerson,
     buyerHandshakeQr,
+    conversationId: convRows[0]?.id ?? null,
   });
 }
 
@@ -2163,9 +2495,9 @@ export async function listAppointmentsForUser(
       meetupScheduledAt: meetupAppointments.meetupScheduledAt,
       buyerId: meetupAppointments.buyerId,
       sellerId: meetupAppointments.sellerId,
-      listingTitle: listings.title,
+      listingTitle: sql<string>`COALESCE(${meetupAppointments.listingTitleSnapshot}, ${listings.title})`,
       listingSlug: listings.slug,
-      landmarkName: hanoiLandmarks.shortName,
+      landmarkName: sql<string>`COALESCE(${meetupAppointments.landmarkNameSnapshot}, ${hanoiLandmarks.shortName})`,
     })
     .from(meetupAppointments)
     .innerJoin(listings, eq(meetupAppointments.listingId, listings.id))

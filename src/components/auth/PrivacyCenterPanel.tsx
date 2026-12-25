@@ -15,7 +15,6 @@ import {
   permanentlyDeleteAccountAction,
   signOutAllDevicesAction,
 } from '@/actions/auth.actions';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Card,
@@ -28,12 +27,8 @@ import { Input, Label } from '@/components/ui/input';
 
 export function PrivacyCenterPanel({
   username,
-  consentVersion,
-  sessionVersion,
 }: {
   username: string;
-  consentVersion: string;
-  sessionVersion: number;
 }): React.JSX.Element {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
@@ -69,9 +64,7 @@ export function PrivacyCenterPanel({
         toast.error(res.message);
         return;
       }
-      toast.success(
-        `Đã thu hồi mọi phiên đăng nhập cũ (phiên bản bảo mật v${res.data.nextSessionVersion}).`
-      );
+      toast.success('Đã đăng xuất khỏi tất cả các thiết bị khác.');
       router.push('/login');
       router.refresh();
     });
@@ -95,20 +88,12 @@ export function PrivacyCenterPanel({
     <div className="space-y-6">
       <Card className="border-emerald-200/80">
         <CardHeader>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Badge variant="default">Luật BVDLCN 2025 • Quyền tự chủ dữ liệu</Badge>
-            <Badge variant="neutral">
-              Phiên bản đồng thuận v{consentVersion} • Phiên v{sessionVersion}
-            </Badge>
-          </div>
-          <CardTitle className="mt-1 flex items-center gap-2">
+          <CardTitle className="flex items-center gap-2">
             <ShieldCheck className="h-5 w-5 text-[#047857]" />
-            Trung tâm Quyền riêng tư &amp; Bảo vệ Dữ liệu Cá nhân
+            Quyền riêng tư &amp; Dữ liệu cá nhân
           </CardTitle>
           <CardDescription>
-            CamPass không bao giờ thu thập CCCD, không lưu tọa độ GPS thô khi Check-in điểm hẹn,
-            tự động xóa siêu dữ liệu EXIF trên mọi bức ảnh và tự hủy ảnh đính kèm trong Chat sau
-            60 ngày.
+            Tải bản sao dữ liệu, quản lý phiên đăng nhập hoặc xóa tài khoản của bạn.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -116,11 +101,10 @@ export function PrivacyCenterPanel({
             <div className="space-y-1">
               <p className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
                 <FileJson className="h-4 w-4 text-[#047857]" />
-                Trích xuất toàn bộ dữ liệu của tôi (.JSON)
+                Tải xuống dữ liệu của tôi
               </p>
               <p className="text-xs text-slate-600">
-                Bao gồm hồ sơ, tin đã đăng, lịch hẹn, sổ cái CamCoin và nhận xét do bạn viết (ẩn
-                danh 100% thông tin nhạy cảm của đối phương).
+                Hồ sơ, tin đã đăng, lịch hẹn và nhận xét của bạn dưới định dạng JSON.
               </p>
             </div>
             <Button
@@ -130,18 +114,17 @@ export function PrivacyCenterPanel({
               className="shrink-0"
             >
               <Download className="h-4 w-4" />
-              Tải tệp JSON
+              Tải dữ liệu
             </Button>
           </div>
 
           <div className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center">
             <div className="space-y-1">
               <p className="text-sm font-semibold text-slate-900">
-                Thu hồi toàn bộ phiên đăng nhập trên mọi thiết bị
+                Đăng xuất khỏi tất cả thiết bị
               </p>
               <p className="text-xs text-slate-600">
-                Tăng chỉ số <code className="rounded bg-slate-100 px-1">session_version</code> và
-                ngắt kết nối WebSocket tức thì trên các máy tính/điện thoại khác.
+                Kết thúc phiên đăng nhập trên toàn bộ máy tính và điện thoại khác.
               </p>
             </div>
             <Button
@@ -162,11 +145,11 @@ export function PrivacyCenterPanel({
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base text-red-900">
             <Trash2 className="h-4.5 w-4.5 text-red-600" />
-            Quyền được lãng quên (Xóa &amp; Ẩn danh tài khoản vĩnh viễn)
+            Xóa vĩnh viễn tài khoản
           </CardTitle>
           <CardDescription className="text-xs text-red-800">
-            Xóa vật lý khóa đăng nhập, SĐT mã hóa, kênh thông báo, đưa 100% ảnh đã tải lên vào hàng
-            đợi xóa S3 và ẩn danh toàn bộ tin nhắn cũ. Thao tác này không thể hoàn tác.
+            Xóa toàn bộ thông tin cá nhân, tin đăng và ảnh đã tải lên. Thao tác này không thể hoàn
+            tác.
           </CardDescription>
         </CardHeader>
         <CardContent>

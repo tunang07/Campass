@@ -5,7 +5,6 @@ import { unaccent } from '@electric-sql/pglite/contrib/unaccent';
 import { eq, inArray } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { describe, expect, it } from 'vitest';
-import { POST as legacyImagekitAuthPost } from '@/app/api/upload/imagekit-auth/route';
 import type { AppDatabase } from '@/db';
 import { applyMigrationsToPglite } from '@/db/migrate-runner';
 import * as schema from '@/db/schema';
@@ -262,10 +261,6 @@ describe('Phase 1B — Zero-Trust Media Pipeline (WebP RIFF Sanitizer, Anti-IDOR
       const storage = createMemoryStorageAdapter();
       const userA = DEMO_USERS.minhHust;
       const userB = DEMO_USERS.linhFpt;
-
-      // Legacy unconstrained browser signing endpoint is permanently locked (410 Gone)
-      const legacyResp = await legacyImagekitAuthPost();
-      expect(legacyResp.status).toBe(410);
 
       // User A uploads dirty WebP -> server sanitizes & stages in media_assets
       const stagedListingImg = await stageUploadedWebpMediaForUser({
