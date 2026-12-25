@@ -47,3 +47,5 @@ yarn-error.log*
 
 # Local agent skill cache
 /.agents/
+.vinext/
+.wrangler/
